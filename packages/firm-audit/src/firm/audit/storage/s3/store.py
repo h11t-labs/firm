@@ -575,12 +575,14 @@ class S3View:
         return duplicates
 
     def _existing_ids(self, ids: Iterable[int]) -> set[int]:
-        wanted = sorted(set(ids))
+        """Which of ``ids`` have an event object: one key walk over their id range."""
+        wanted = set(ids)
         if not wanted:
             return set()
+        low, high = min(wanted), max(wanted)
         present = set()
-        for event_id, _, _ in self._event_keys(wanted[0] - 1):
-            if event_id > wanted[-1]:
+        for event_id, _, _ in self._event_keys(low - 1):
+            if event_id > high:
                 break
             if event_id in wanted:
                 present.add(event_id)

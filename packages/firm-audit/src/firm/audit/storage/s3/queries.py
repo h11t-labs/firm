@@ -6,16 +6,20 @@ The integrity half (``row_integrity_context``, ``verify_status_row``, ``integrit
 the same records the shared verifier writes; ``row_status``/``integrity_state`` are re-exported
 unchanged because they are pure.
 
-Cost model, stated rather than hidden: totals and single-filter counts read index keys only (one
-LIST per 1,000 events). The default ``created_at``/``id`` sorts stream from an index, so a page
-costs its own rows plus key reads for the skipped offset. Any other sort, or more than one filter,
-reads the matching rows themselves and is limited to the newest :data:`SORT_WINDOW` matches.
+Cost model, stated rather than hidden: totals and single-filter counts read keys only (one LIST
+per 1,000 events). The default ``created_at``/``id`` sorts stream from an index, unfiltered or
+under one filter, so a page costs its own rows plus key reads for the skipped offset; under a
+filter those key reads cover the filter's index, plus the time index for ``created_at``. Offsets
+count events that exist, as the counts do, so an index entry whose object is gone never shifts a
+page. Any other sort, or more than one filter, reads the matching rows themselves and is limited
+to the newest :data:`SORT_WINDOW` matches.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
-from itertools import groupby
+from itertools import groupby, islice
 from typing import TYPE_CHECKING, Any
 
 from ...events import Reference
@@ -54,6 +58,9 @@ __all__ = [
 
 #: How many matching rows a non-index sort (or a multi-filter search) reads, newest first.
 SORT_WINDOW = 10_000
+
+#: Index entries checked for a live event object per key walk.
+_EXISTS_CHUNK = 1000
 
 
 def _storage(log: AuditLog) -> S3Storage:
@@ -188,18 +195,11 @@ def audit_search(
     if limit == 0:
         return []
     storage = _storage(log)
-    if not wanted and sort in {"id", "created_at"}:
-        entries = _ordered_entries(log, sort, dir)
-        page: list[tuple[int, str]] = []
-        for index, entry in enumerate(entries):
-            if index < offset:
-                continue
-            page.append(entry)
-            if len(page) >= limit + 10:
-                break
-        rows = storage.rows(page)
-        return [_event(row) for row in rows[:limit]]
-    rows = _storage(log).matching(wanted, None, SORT_WINDOW)
+    prefix = _single_index(log, wanted) if wanted else None
+    if sort in {"id", "created_at"} and (not wanted or prefix is not None):
+        entries = _ordered_entries(log, sort, dir, prefix)
+        return [_event(row) for row in _existing_page(storage, entries, offset, limit)]
+    rows = storage.matching(wanted, None, SORT_WINDOW)
     if sort == "id":
         rows.sort(key=lambda row: row["id"], reverse=dir == "desc")
     else:
@@ -224,10 +224,44 @@ def _pair(row: dict[str, Any], name: str) -> tuple[str | None, str | None]:
     return row.get(f"{name}_type"), row.get(f"{name}_id")
 
 
-def _ordered_entries(log: AuditLog, sort: str, dir: str) -> Any:
-    """``(id, entry_id)`` for every event in ``sort`` order, ties broken by id descending."""
+def _existing_page(
+    storage: S3Storage, entries: Iterable[tuple[int, str]], offset: int, limit: int
+) -> list[dict[str, Any]]:
+    """Rows ``offset`` to ``offset + limit`` of the events behind ``entries``, in their order.
+
+    Offset and limit count events, not index entries: an entry whose event object is gone (an
+    interrupted write, a deleted row) neither fills a page nor shifts the next one. Existence
+    comes from event keys, one walk per chunk of entries, the same check the counts use.
+    """
+    view = S3View(storage, None)
+    picked: list[tuple[int, str]] = []
+    skip = offset
+    pending = iter(entries)
+    while chunk := list(islice(pending, _EXISTS_CHUNK)):
+        present = view._existing_ids(event_id for event_id, _ in chunk)
+        for entry in chunk:
+            if entry[0] not in present:
+                continue
+            if skip:
+                skip -= 1
+                continue
+            picked.append(entry)
+            if len(picked) == limit:
+                return storage.rows(picked)
+    return storage.rows(picked)
+
+
+def _ordered_entries(log: AuditLog, sort: str, dir: str, prefix: str | None = None) -> Any:
+    """``(id, entry_id)`` for every event in ``sort`` order, ties broken by id descending, or
+    only for the events in the single-filter index ``prefix`` when one is given."""
     storage = _storage(log)
     layout = storage.layout
+    if prefix is not None:
+        if sort == "id":
+            entries = storage.index_entries(prefix)  # highest id first
+            return entries if dir == "desc" else reversed(list(entries))
+        ids = {event_id for event_id, _ in storage.index_entries(prefix)}
+        return (entry for entry in _ordered_entries(log, sort, dir) if entry[0] in ids)
     if sort == "id":
         if dir == "desc":
             return storage.index_entries(layout.id_index)
