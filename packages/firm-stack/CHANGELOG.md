@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
+### Changed
+
+- Every extra now requires the new module releases: `firm-queue~=1.1`, `firm-cache~=1.2`,
+  `firm-channel~=1.1`, `firm-audit~=1.1` and `firm-ui~=1.1`. In particular `firm-stack[encryption]`
+  and `firm-stack[all]` now deliver AES-256-GCM cache encryption and the `msgpack>=1.2.3` security fix.
+
 ## [1.1.0] - 2026-07-28
 
 ### Changed

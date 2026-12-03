@@ -13,6 +13,6 @@ from __future__ import annotations
 from .serialization import JSONCoder, MsgpackCoder, PickleCoder, generate_key
 from .store import Cache
 
-__version__ = "1.0.0"
+__version__ = "1.2.0"
 
 __all__ = ["Cache", "JSONCoder", "MsgpackCoder", "PickleCoder", "__version__", "generate_key"]

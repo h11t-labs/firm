@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
 ### Security
 
 - The `msgpack` extra now requires `msgpack>=1.2.3`, which carries a security fix.

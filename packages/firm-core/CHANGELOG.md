@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-03
+
 ### Fixed
 
 - `create_engine_for` no longer crashes on in-memory SQLite (`sqlite://`,
