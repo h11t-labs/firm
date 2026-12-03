@@ -24,7 +24,15 @@ firm-ui --queue-url postgresql://db/jobs \
               --audit-url postgresql://db/audit
 ```
 
-It points at existing databases — it never creates or migrates a schema.
+An audit log kept in S3, and audit archives, are read from their buckets instead (needs
+`firm-audit[s3]`):
+
+```bash
+firm-ui --audit-s3-bucket events --audit-s3-stream STREAM_UUID \
+        --audit-archive-bucket cold
+```
+
+It points at existing databases and buckets — it never creates or migrates a schema.
 
 ## What you get
 
@@ -40,9 +48,10 @@ It points at existing databases — it never creates or migrates a schema.
 - **Audit** — total event count, a search/feed over recorded events filterable by subject, actor,
   action, and correlation id, and a detail page per event with the full (pretty-printed)
   `data`/`changes`/`context` payloads. Read-only — there's no delete action in the dashboard;
-  pruning is a deliberate CLI/cron operation, not a click away. An [S3 audit log and verified archives](audit/s3-and-archives.md#cli-and-dashboard)
-  appear as extra views in the same tab, with a Database / S3 / Archive switcher when more than
-  one is configured.
+  pruning is a deliberate CLI/cron operation, not a click away. An S3 audit log gets the same
+  page, and an archive gets a page of batches, each opening as a verified batch of events; with
+  more than one configured, the tab has a Database / S3 / Archive switcher. Flags and paging:
+  [S3 & archives](audit/s3-and-archives.md#cli-and-dashboard).
 
 Queue actions reuse the library's own helpers (`queues.pause/resume`, `maintenance.retry_failed`),
 so the UI applies exactly the same semantics as the library and CLIs.

@@ -82,8 +82,9 @@ checks the stored digest.
 ### Durable retries
 
 With S3 storage, `record()` returns a receipt. SQL keeps its existing `None` return value. For a
-write that must survive a crash or a timeout, prepare the event once, keep its body in your request state, and write it — again and again if needed, from
-any process. Every write of the same body lands on the same event and id.
+write that must survive a crash or a timeout, prepare the event once, keep its body in your
+request state, and write it — again and again if needed, from any process. Every write of the
+same body lands on the same event and id.
 
 ```python
 from dataclasses import asdict
@@ -170,9 +171,9 @@ SQL (seals, and an anchor for whole ranges); Object Lock and versioning prevent 
 
 ## Storage layout and costs
 
-Everything for one stream lives under `{prefix}/streams/v1/{stream}/` in your bucket. S3 lists
-keys in ascending order and cannot query, so each way of finding or ordering events has its own
-index folder, as a SQL table has its own indexes:
+Everything for one stream lives under `{prefix}/streams/v1/{stream}/` in your bucket (`prefix`
+defaults to `firm-audit`). S3 lists keys in ascending order and cannot query, so each way of
+finding or ordering events has its own index folder, as a SQL table has its own indexes:
 
 | Folder | Holds |
 | --- | --- |
@@ -361,9 +362,9 @@ For a SQL log pass `stream=`, and upgrade to audit migration `0003` first (auto-
 it). **Upgrade every pruning process and pause pruning during activation and backfill.**
 `enable()` permanently binds the log to one stream and destination. Copies made with
 `export_sql`/`export_s3` do not satisfy the policy: the archiver keeps its own membership
-ledger (SQL tables, or objects under `archive/` on S3). Discovery selects every unreserved row,
-so late-committing lower ids are included. Delivery is at least once with idempotent
-publication. After each run `log.retention.last_blocked_unarchived` reports how many expired
+ledger (SQL tables, or objects under `archive-ledger/` on S3). Discovery selects every
+unreserved row, so late-committing lower ids are included. Delivery is at least once with
+idempotent publication. After each run `log.retention.last_blocked_unarchived` reports how many expired
 rows the guard kept, and above 1,000 retention routes an "archiver looks stalled" alert through
 `on_error`. With sealing active, one unarchived row holds back its whole seal range.
 
@@ -405,13 +406,17 @@ For the dashboard, `firm-ui --audit-s3-bucket events --audit-s3-stream STREAM_UU
 optional `--audit-s3-prefix`, `--audit-s3-region`, `--audit-s3-endpoint`) shows the S3 log on
 the same audit page as SQL — cards, filters, sorting, pagination, integrity strip and per-row
 status — at `/audit/s3`, under a source strip naming the bucket, prefix and stream.
-`--audit-archive-bucket cold` adds the archive view: pages of 25 batches (pending and unreadable
-ones flagged, signed rows per batch) and, per batch, the verified events with their recorded
-signatures. An archive lists forward only, so the pager shows the page number without a total;
-Prev steps back up to ten pages and First returns to the start. `--audit-archive-prefix` defaults to `firm-audit`, the same as `ObjectStore`. A SQL
-and an S3 log can be shown together: with more than one of Database, S3 and Archive configured,
-the audit tab gets a switcher. `build_dashboard(audit_s3=log, audit_archive=archive)` does the
-same programmatically, alongside any SQL URLs.
+`--audit-archive-bucket cold` adds the archive view at `/audit/archive`: pages of 25 batches
+(pending and unreadable ones flagged, signed rows per batch); click one to see its verified
+events with their recorded signatures. An archive lists forward only, so the pager shows the
+page number without a total; Prev steps back up to ten pages and First returns to the start.
+Both prefixes default to `firm-audit`, the same as `ObjectStore`; `--audit-s3-endpoint` also
+serves the archive bucket. Each flag has an environment variable (`FIRM_AUDIT_S3_BUCKET`,
+`FIRM_AUDIT_S3_STREAM`, `FIRM_AUDIT_S3_PREFIX`, `FIRM_AUDIT_S3_ENDPOINT`, `AWS_REGION`,
+`FIRM_AUDIT_ARCHIVE_BUCKET`, `FIRM_AUDIT_ARCHIVE_PREFIX`). A SQL and an S3 log can be shown
+together: with more than one of Database, S3 and Archive configured, the audit tab gets a
+switcher. `build_dashboard(audit_s3=log, audit_archive=archive)` does the same
+programmatically, alongside any SQL URLs.
 
 ## Kubernetes and provider validation
 
@@ -419,8 +424,8 @@ Replicas need SDK credentials, the bucket/stream/prefix configuration, and `FIRM
 a secret store when rows are signed. Use workload identity and prefix-scoped permissions:
 recording needs GET and PUT on the stream prefix; history, sealing, verification and the
 dashboard also need LIST; only the process that runs retention needs DELETE; exporters need read
-access to the source plus PUT, GET and LIST on the archive destination. Persist retry tokens in application request state,
-never only on the pod filesystem.
+access to the source plus PUT, GET and LIST on the archive destination. Persist retry tokens in
+application request state, never only on the pod filesystem.
 
 The provider must support lexicographic LIST with `StartAfter`, conditional creation
 (`If-None-Match: *`) and compare-and-swap (`If-Match`) on PutObject, with S3-compatible error
