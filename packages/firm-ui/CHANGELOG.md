@@ -17,6 +17,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   switcher (`/audit`, `/audit/s3`, `/audit/archive`) when more than one view is configured.
   `--audit-archive-prefix` defaults to `firm-audit`, matching `ObjectStore`.
 
+## [1.1.0] - 2026-12-03
+
+### Added
+
 - The dashboard can be **mounted inside a host application** — on its domain, in its routing,
   behind its own permissions — instead of running as a second process. One adapter per framework,
   each behind its own extra: `firm.ui.contrib.django.dashboard_urls` (`firm-ui[django]`),
@@ -32,6 +36,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   says where the file lives so you can publish it there.
 
 ### Changed
+
+- Requires the releases that ship the read-query layers it now uses: `firm-queue~=1.1`,
+  `firm-cache~=1.2`, `firm-channel~=1.1` and `firm-audit~=1.1`.
 
 - The `fastapi` extra now requires `fastapi>=0.141.1`, keeping the dashboard adapter on the
   current supported FastAPI line.

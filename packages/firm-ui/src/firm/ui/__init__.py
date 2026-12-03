@@ -20,7 +20,7 @@ can also be mounted inside an application that already serves HTTP — see
 
 from __future__ import annotations
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 from .app import DashboardApp, Headers, UIRequest, UIResponse, static_dir
 from .auth import (

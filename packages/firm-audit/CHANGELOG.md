@@ -41,6 +41,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   is one query per batch or seal range; `Retention.last_blocked_unarchived` counts the expired
   rows a run kept for the guard, with an "archiver looks stalled" `on_error` alert past 1,000.
 
+### Fixed
+
+- The sealer seals only a contiguous run of settled rows. A row created after the grace cutoff
+  now holds back the rows above it instead of being skipped, so a late write with an old
+  `created_at` (a retried prepared event, a delayed outbox relay) or a clock-skewed writer no
+  longer seals over fresher lower ids and produces a permanent false `TAMPERED`.
+
+## [1.1.0] - 2026-12-03
+
+### Added
+
 - `firm.audit.queries`: the read-query layer the dashboard used to keep to itself, now a supported
   surface for your own dashboards, exporters, and health checks. Paginated, sortable
   `audit_search`/`audit_count` (where `history()` is a plain filtered read), `audit_stats`,
@@ -57,10 +68,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Fixed
 
-- The sealer seals only a contiguous run of settled rows. A row created after the grace cutoff
-  now holds back the rows above it instead of being skipped, so a late write with an old
-  `created_at` (a retried prepared event, a delayed outbox relay) or a clock-skewed writer no
-  longer seals over fresher lower ids and produces a permanent false `TAMPERED`.
 - An interrupted anchored prune no longer wedges retention and verify into a permanent false
   `TAMPERED`. Retention appends its anchor `FLOOR` line before its database commit (the anchor
   is the hard gate), so a crash or serialization rollback in between left the anchor floor

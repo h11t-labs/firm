@@ -21,7 +21,7 @@ from .storage import SqlStorage, Storage
 from .storage.s3 import S3Storage
 from .verify import IntegrityAlert
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "AuditLog",

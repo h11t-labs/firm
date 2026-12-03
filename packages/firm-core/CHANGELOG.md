@@ -12,6 +12,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   PostgreSQL reconciles its generated-ID sequence before recording resumes. Audit restores
   using this seam require the updated core and audit distributions to ship together.
 
+## [1.0.1] - 2026-12-03
 
 ### Fixed
 
