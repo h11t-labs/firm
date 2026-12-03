@@ -14,7 +14,7 @@ import os
 import re
 import sys
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
@@ -494,7 +494,7 @@ class _Handler:
         )
 
     @contextmanager
-    def _audit_source(self, s3: bool) -> Iterator[tuple[Any, Any]]:
+    def _audit_source(self, s3: bool) -> Generator[tuple[Any, Any], None, None]:
         """The audit part to read and its query module: SQL tables or an S3 log, one surface."""
         dash = self.dash
         if s3:

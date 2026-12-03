@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import random
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -932,7 +932,7 @@ class S3Storage:
     # -- concurrency scopes ------------------------------------------------------------------------
 
     @contextmanager
-    def _maintenance(self, wait: float | None = None) -> Iterator[S3View]:
+    def _maintenance(self, wait: float | None = None) -> Generator[S3View, None, None]:
         lease = Lease(self.store, self.layout.lease, ttl=self.lease_ttl)
         lease.acquire(self.lease_wait if wait is None else wait)
         try:
@@ -943,19 +943,19 @@ class S3Storage:
             lease.release()
 
     @contextmanager
-    def snapshot(self, *, write: bool = False) -> Iterator[S3View]:
+    def snapshot(self, *, write: bool = False) -> Generator[S3View, None, None]:
         # Verification (the read snapshot) waits out a whole lease rather than fail: sealing and
         # retention skip a busy round instead (see Sealer/Retention), so verify gets its turn.
         with self._maintenance(None if write else self.lease_ttl) as view:
             yield view
 
     @contextmanager
-    def claim(self) -> Iterator[S3View]:
+    def claim(self) -> Generator[S3View, None, None]:
         with self._maintenance() as view:
             yield view
 
     @contextmanager
-    def connect(self) -> Iterator[S3View]:
+    def connect(self) -> Generator[S3View, None, None]:
         yield S3View(self, None)
 
     # -- object helpers ----------------------------------------------------------------------------

@@ -30,7 +30,7 @@ Database drivers and optional features are extras on the module packages:
 | `firm-queue[mysql]` / `firm-cache[mysql]` / … | `pymysql` | running on MySQL / MariaDB |
 | `firm-queue[flask]` | `flask` | the Flask integration ([`firm.queue.contrib.flask`](contrib.md)) |
 | `firm-queue[fastapi]` | `fastapi` | the FastAPI integration ([`firm.queue.contrib.fastapi`](contrib.md)) |
-| `firm-cache[encryption]` | `cryptography` | cache at-rest encryption (Fernet) |
+| `firm-cache[encryption]` | `cryptography` | cache at-rest encryption (AES-256-GCM) |
 | `firm-cache[msgpack]` | `msgpack` | the cache msgpack value coder |
 | `firm-audit[s3]` | `boto3` | [database-free audit and archives](audit/s3-and-archives.md) |
 
@@ -50,6 +50,22 @@ With `uv`:
 ```bash
 uv add "firm-queue[postgres]"
 ```
+
+## Supported versions
+
+What CI tests on every change:
+
+| | Versions |
+|---|---|
+| Python | 3.11 – 3.15 (every version still supported upstream) |
+| PostgreSQL | 15 – 18 (every major still supported upstream) |
+| MySQL | 8.4 (the current LTS) |
+| SQLite | the one bundled with your Python |
+
+Both Python and PostgreSQL follow their upstream support windows (five years per release for
+each): a new version is added once it is released, and a version is dropped once it reaches
+upstream end of life. Dropping a Python version raises `requires-python` and is called out in
+the changelog. MariaDB works through the `mysql` driver but is not tested in CI.
 
 ## What each install gives you
 

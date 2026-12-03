@@ -52,7 +52,8 @@ off: the only thing that switch would do is re-open the misread above.
 | `MsgpackCoder` | the `0xc1` tag, then the msgpack body |
 | `PickleCoder` | a pickle stream |
 
-With `encrypt_key` set, that payload is wrapped in a Fernet token instead — so an encrypted row is
+With `encrypt_key` set, that payload is encrypted instead (AES-256-GCM: a `0xa2` tag byte, a
+12-byte nonce, the ciphertext and a 16-byte authentication tag) — so an encrypted row is
 opaque to any reader without the key, whichever coder produced it.
 
 Reading a msgpack row from outside firm therefore means stripping one byte:
@@ -95,12 +96,12 @@ Cache(database_url=..., coder=GzipJSONCoder())
 
 ## Encryption at rest
 
-Wrap any coder with Fernet encryption by passing an `encrypt_key`:
+Wrap any coder with AES-256-GCM encryption by passing an `encrypt_key`:
 
 ```python
-from cryptography.fernet import Fernet   # pip install "firm-cache[encryption]"
+from firm.cache import Cache, generate_key   # pip install "firm-cache[encryption]"
 
-key = Fernet.generate_key()              # store this securely
+key = generate_key()                         # "aes256gcm:…" — store this securely
 cache = Cache(database_url=..., encrypt_key=key)
 
 cache.set("secret", "s3kr3t")
@@ -118,6 +119,24 @@ cache = Cache(database_url=..., encrypt_key=[new_key, old_key])
 An entry that no configured key can decrypt reads as a miss (and `fetch` recomputes it), so
 dropping a key too early costs recomputation, never a crash.
 
+### Migrating from Fernet keys
+
+Earlier releases used Fernet (AES-128-CBC + HMAC-SHA256). A bare Fernet key still works but is
+deprecated (it raises a `DeprecationWarning`): AES-256 keeps a comfortable margin against future
+quantum attacks on symmetric keys. Migrate the same way you rotate — prepend a new key:
+
+```python
+from cryptography.fernet import Fernet
+
+from firm.cache import Cache, generate_key
+
+old_fernet_key = Fernet.generate_key()   # stands in for your existing key
+cache = Cache(database_url="sqlite://", encrypt_key=[generate_key(), old_fernet_key])
+```
+
+New writes use AES-256-GCM; existing Fernet rows stay readable. Drop the Fernet key once its
+entries have aged out (`max_age`, two weeks by default).
+
 The serialized value is encrypted before it's written and decrypted on read, so the plaintext never
-touches the database. Encryption adds ~170 bytes of overhead per entry, which is accounted for in
-`byte_size` (and therefore in `max_size` eviction).
+touches the database. Encryption adds 29 bytes per entry; `byte_size` accounts for it with a fixed
+170-byte allowance (and therefore in `max_size` eviction).

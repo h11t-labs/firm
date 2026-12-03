@@ -21,7 +21,7 @@ import math
 import os
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -150,9 +150,10 @@ def _parse_seal_record(row: Any) -> SealRecord:
             errors.append("activation from_id is not the reserved -1 value")
         if row_count is not None or row.rows_mac is not None:
             errors.append("activation carries non-canonical range fields")
-    elif kind == "floor":
-        if from_id is not None or row_count is not None or row.rows_mac is not None:
-            errors.append("floor carries non-canonical range fields")
+    elif kind == "floor" and (
+        from_id is not None or row_count is not None or row.rows_mac is not None
+    ):
+        errors.append("floor carries non-canonical range fields")
     return SealRecord(
         id=row.id,
         kind=kind,
@@ -1338,7 +1339,7 @@ class Verifier:
         self.audit.storage.upsert_status(values)
 
     @contextmanager
-    def _snapshot(self) -> Iterator[Any]:
+    def _snapshot(self) -> Generator[Any, None, None]:
         """The run's consistent read view: a SQL snapshot transaction, or the storage's own."""
         with self.audit.storage.snapshot() as view:
             yield view

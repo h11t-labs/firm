@@ -6,7 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Security
+
+- The `msgpack` extra now requires `msgpack>=1.2.3`, which carries a security fix.
+
 ### Changed
+
+- At-rest encryption now uses **AES-256-GCM**. Create keys with the new `firm.cache.generate_key()`
+  (`"aes256gcm:<base64>"`). Fernet keys (AES-128-CBC) still work but raise a
+  `DeprecationWarning`; migrate by prepending a new key (`encrypt_key=[generate_key(), old]`) —
+  existing Fernet rows stay readable and new writes use AES-256-GCM.
 
 - The `encryption` extra now requires `cryptography>=50.0.0`, incorporating the latest
   cryptography fixes and dropping older cryptography releases from the supported install set.

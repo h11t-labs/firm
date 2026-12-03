@@ -190,19 +190,18 @@ cache = Cache(database_url="sqlite:///cache.db", coder=MsgpackCoder())
 cache = Cache(database_url="sqlite:///cache.db", coder=PickleCoder())
 ```
 
-### Encryption at rest (Fernet)
+### Encryption at rest (AES-256-GCM)
 
-Pass `encrypt_key` to encrypt the serialized bytes with Fernet. This needs the `encryption` extra (`cryptography`). The key is a standard Fernet key (str or bytes).
+Pass `encrypt_key` to encrypt the serialized bytes with AES-256-GCM. This needs the `encryption` extra (`cryptography`). Create the key with `firm.cache.generate_key()`; legacy Fernet keys are still read but deprecated (see [Encryption & coders](cache/encryption-and-coders.md#migrating-from-fernet-keys)).
 
 ```bash
 pip install "firm-cache[encryption]"
 ```
 
 ```python
-from cryptography.fernet import Fernet
-from firm.cache import Cache
+from firm.cache import Cache, generate_key
 
-key = Fernet.generate_key()   # persist this somewhere safe; you need it to read the data back
+key = generate_key()          # persist this somewhere safe; you need it to read the data back
 cache = Cache(database_url="sqlite:///cache.db", encrypt_key=key)
 cache.set("secret", "token-123")   # stored encrypted; get() transparently decrypts
 cache.get("secret")                # -> "token-123"

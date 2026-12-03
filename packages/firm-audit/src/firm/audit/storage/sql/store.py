@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import takewhile
@@ -390,19 +390,19 @@ class SqlStorage:
         return SqlView(conn)
 
     @contextmanager
-    def snapshot(self, *, write: bool = False) -> Iterator[SqlView]:
+    def snapshot(self, *, write: bool = False) -> Generator[SqlView, None, None]:
         """One consistent snapshot (``write=True`` for the aligned prune's serializable write)."""
         with snapshot_transaction(self.engine, write=write) as conn:
             yield SqlView(conn)
 
     @contextmanager
-    def claim(self) -> Iterator[SqlView]:
+    def claim(self) -> Generator[SqlView, None, None]:
         """A short write transaction that serializes racing writers (``BEGIN IMMEDIATE`` etc.)."""
         with get_dialect(self.engine).begin_claim_tx(self.engine) as conn:
             yield SqlView(conn)
 
     @contextmanager
-    def connect(self) -> Iterator[SqlView]:
+    def connect(self) -> Generator[SqlView, None, None]:
         """A plain connection for an unlocked read."""
         with self.engine.connect() as conn:
             yield SqlView(conn)

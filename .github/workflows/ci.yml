@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       # setup-uv publishes no floating major/minor tags since v8 (supply-chain hardening),
       # so this is pinned to an exact immutable tag and bumped deliberately.
-      - uses: astral-sh/setup-uv@v10.0.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Check lockfile is current
         run: uv lock --check
       - name: Sync workspace
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.0.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Sync workspace
         run: uv sync --locked
       - name: Run tests with coverage (SQLite)
@@ -48,10 +48,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        # Every Python still supported upstream; keep in sync with docs/installation.md.
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.0.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python }}
       - name: Sync workspace
@@ -59,11 +60,17 @@ jobs:
       - name: Run tests (SQLite)
         run: uv run pytest
 
-  test-live-backends:
+  test-live-backends-matrix:
+    name: test-live-backends (postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every Postgres major still supported upstream; keep in sync with docs/installation.md.
+        postgres: ["15", "16", "17", "18"]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: firm
           POSTGRES_PASSWORD: firm
@@ -94,11 +101,20 @@ jobs:
       FIRM_TEST_MYSQL_URL: mysql://firm:firm@127.0.0.1:3306/firm
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.0.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Sync workspace
         run: uv sync --locked
       - name: Run tests (SQLite + PostgreSQL + MySQL)
         run: uv run pytest
+
+  # Keeps the required check name "test-live-backends": green only if every matrix leg passed.
+  test-live-backends:
+    needs: test-live-backends-matrix
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All live-backend runs passed
+        run: test "${{ needs.test-live-backends-matrix.result }}" = success
 
   # The fake-backed S3 tests already run in every job above (boto3 is a dev dependency). This
   # job adds the real-provider round-trip: audit immutability rests on the provider rejecting
@@ -131,7 +147,7 @@ jobs:
       AWS_REGION: us-east-1
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.0.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Sync workspace
         run: uv sync --locked
       - name: Create versioned test bucket
