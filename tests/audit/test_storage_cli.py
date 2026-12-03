@@ -83,6 +83,17 @@ def test_cli_copy_export_read_restore(object_client, audit, tmp_path, monkeypatc
     result = runner.invoke(main, [*base, "read", key])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)[0]["event"]["action"] == "source"
+    result = runner.invoke(main, [*base, "list"])
+    assert result.exit_code == 0, result.output
+    assert [json.loads(line)["manifest_key"] for line in result.stdout.splitlines()] == [key]
+    dumped = tmp_path / "dump.jsonl"
+    result = runner.invoke(main, [*base, "dump", "-o", str(dumped)])
+    assert result.exit_code == 0, result.output
+    assert "dumped 1 events" in result.stderr
+    (line,) = dumped.read_text().splitlines()
+    assert json.loads(line)["event"]["action"] == "source"
+    result = runner.invoke(main, [*base, "dump"])  # stdout by default
+    assert json.loads(result.stdout)["event"]["action"] == "source"
     target = f"sqlite:///{tmp_path / 'restored.db'}"
     result = runner.invoke(main, [*base, "restore-sql", key, "--target-url", target])
     assert result.exit_code == 0, result.output

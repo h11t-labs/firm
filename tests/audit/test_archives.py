@@ -275,6 +275,29 @@ def test_overlap_rejects_conflicting_original_provenance(audit, archive):
     second = archive.publish([conflicting])
     with pytest.raises(ObjectConflict, match="identity"):
         archive.read_many([first, second])
+    with pytest.raises(ObjectConflict, match="identity"):
+        list(archive.read_all())
+
+
+def test_read_all_yields_every_archived_event_once(audit, archive):
+    for i in range(5):
+        audit.record("event", data={"i": i})
+    entries = [sql_entry(STREAM, row) for row in reversed(audit.history())]
+    archive.publish(entries[:3])
+    archive.publish(entries[1:])  # overlaps the first batch on events 2 and 3
+    # Staged input with no manifest yet: skipped until resume() publishes it.
+    archive.store.put(f"{archive.prefix}{'f' * 8}-ffff-4fff-8fff-{'f' * 12}/input.json", b"{}")
+    dumped = list(archive.read_all())
+    assert sorted(entry["original_id"] for entry in dumped) == [1, 2, 3, 4, 5]
+    assert list(archive.read_all()) == dumped  # a second pass reads the same, in the same order
+
+
+def test_read_all_fails_on_a_damaged_batch(audit, archive):
+    audit.record("event")
+    archive.publish([sql_entry(STREAM, audit.history()[0])])
+    archive.store.put(f"{archive.prefix}{'0' * 8}-0000-4000-8000-{'0' * 12}/manifest.json", b"{")
+    with pytest.raises(ValueError):
+        list(archive.read_all())
 
 
 def _statements(engine, action):

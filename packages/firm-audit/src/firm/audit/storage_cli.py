@@ -335,6 +335,40 @@ def read(storage: Any, manifest: str, sha256: str | None, version_id: str | None
     output(storage.read(Receipt(manifest, sha256, version_id) if sha256 else manifest))
 
 
+@archive.command("list", help="List every batch with its manifest summary, one JSON line each.")
+@click.pass_obj
+def list_batches(storage: Any) -> None:
+    continuation = None
+    while True:
+        batches, continuation = storage.batches(limit=100, continuation=continuation)
+        for batch in batches:
+            output(batch)
+        if continuation is None:
+            return
+
+
+@archive.command(
+    help="Write every archived event once, verified, as JSON lines (the read envelopes). "
+    "Batch order, not time order; pending batches are skipped, a damaged one fails the dump."
+)
+@click.option(
+    "--output",
+    "-o",
+    "target",
+    type=click.File("w", encoding="utf-8"),
+    default="-",
+    show_default=True,
+    help="File to write; - is stdout.",
+)
+@click.pass_obj
+def dump(storage: Any, target: Any) -> None:
+    count = 0
+    for entry in storage.read_all():
+        target.write(json.dumps(entry, default=str, ensure_ascii=True) + "\n")
+        count += 1
+    click.echo(f"dumped {count} events", err=True)
+
+
 @archive.command("inspect", help="Verify the manifest and show source scope/continuation metadata.")
 @click.argument("manifest")
 @click.pass_obj

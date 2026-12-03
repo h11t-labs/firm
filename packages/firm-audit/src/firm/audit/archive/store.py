@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
@@ -97,6 +98,20 @@ def provenance(entry: dict[str, Any]) -> dict[str, Any]:
 
 def entry_key(entry: dict[str, Any]) -> tuple[str, str, str]:
     return entry["source"], entry["stream"], entry["identity"]
+
+
+def content_digest(entry: dict[str, Any]) -> str:
+    """What overlapping batches must agree on for one source identity (see ``read_many``)."""
+    return digest(
+        canonical(
+            {
+                "event": entry["event"],
+                "envelope": entry.get("envelope"),
+                "provenance": provenance(entry),
+                "integrity": entry.get("integrity"),
+            }
+        )
+    )
 
 
 def signed_count(entries: list[dict[str, Any]]) -> int:
@@ -273,6 +288,33 @@ class Archive:
                 if len(entries) > max_events:
                     raise ValueError("archive read exceeds event budget")
         return list(entries.values())
+
+    def read_all(self) -> Iterator[dict[str, Any]]:
+        """Every archived event once, each batch verified as ``read()`` verifies it.
+
+        Batches come in batch-id order, so events are not in time order; sort downstream when
+        that matters. An event that overlapping batches both hold is yielded the first time and
+        must be identical in the others (``ObjectConflict`` otherwise, as in ``read_many()``).
+        Pending batches (staged, never published) are skipped; an unreadable or tampered batch
+        raises. Memory: one batch plus one digest per yielded event.
+        """
+        seen: dict[tuple[str, str, str], str] = {}
+        continuation = None
+        while True:
+            batches, continuation = self.batches(limit=100, continuation=continuation)
+            for batch in batches:
+                if batch["manifest_key"] is None:
+                    continue  # pending: resume() publishes it
+                for entry in self.read(batch["manifest_key"]):
+                    identity, content = entry_key(entry), content_digest(entry)
+                    previous = seen.get(identity)
+                    if previous is None:
+                        seen[identity] = content
+                        yield entry
+                    elif previous != content:
+                        raise ObjectConflict("conflicting archive source identity")
+            if continuation is None:
+                return
 
     def _load(self, locator: Receipt | str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         key = locator.key if isinstance(locator, Receipt) else locator

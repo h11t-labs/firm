@@ -21,7 +21,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   `verify()`, retention and background loops — the sealer, verifier and retention code is shared
   through a storage seam. Ids come from one compare-and-swap counter per stream; maintenance runs
   under one lease (`StorageBusy`). `prepare()`/`write()` give idempotent retries across processes
-  (`UnknownEventOutcome`), and `firm-audit s3` has the SQL commands' counterparts.
+  (`UnknownEventOutcome`), and `firm-audit s3` has the SQL commands' counterparts. Objects live
+  under `{prefix}/streams/v1/{stream}/` (`events/`, `seals/`, `state/`, `index/`,
+  `archive-ledger/`), archives under `{prefix}/archives/v1/`.
 - `AuditLog.prepare()` / `write()` also support SQL with idempotent insertion under the unique
   entry id; retries of changed bytes or provenance are rejected. `get()` and `import_provenance()`
   are available on the same log with either storage.
@@ -35,6 +37,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 - `Archive.batches()` pages through an archive's batches with unverified manifest summaries
   (count, time range, signed rows) and flags staged-but-unpublished (`pending`) batches.
   Manifests record `signed`/`sources`, and `read()` rejects a summary that disagrees with the data.
+  `Archive.read_all()` reads a whole archive out, every event once with each batch verified;
+  `firm-audit archive list` and `firm-audit archive dump` do the same from the CLI (JSON lines).
 - Migration `0003` adds an opt-in persisted archive-before-prune policy; `Archiver` (also
   `SQLArchiver`) enforces it for SQL and S3 logs (`firm-audit archive run-sql`/`run-s3`). Both plain and
   seal-aligned retention keep unarchived rows, including the pre-activation prefix. Eligibility

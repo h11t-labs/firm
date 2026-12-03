@@ -170,21 +170,25 @@ SQL (seals, and an anchor for whole ranges); Object Lock and versioning prevent 
 
 ## Storage layout and costs
 
-Everything lives under `{prefix}/audit/v2/{stream}/` in your bucket:
+Everything for one stream lives under `{prefix}/streams/v1/{stream}/` in your bucket. S3 lists
+keys in ascending order and cannot query, so each way of finding or ordering events has its own
+index folder, as a SQL table has its own indexes:
 
-| Objects | Holds |
+| Folder | Holds |
 | --- | --- |
-| `seq.json` | the id counter |
-| `ev/{id}-{entry}.json` | one event row each |
-| `ix/...` | index entries: by id, by created-at (both directions), one per filter value, unsigned rows, each write's id claim |
-| `seal/...` | activation, seal and floor records |
-| `status.json`, `lease.json`, `prune.json` | verify status, the maintenance lease, a floor advance in progress |
-| `archive/...` | the archive-before-prune ledger, when enabled |
+| `events/` | one object per event: the row itself |
+| `seals/` | activation, seal and floor records |
+| `state/` | the id counter, the maintenance lease, the verify status, a floor advance in progress |
+| `index/` | `by-id/` and `by-time/` (newest first), `by-time-asc/` (oldest first, for retention), `by-field/` (one per filter value), `entries/` (each write's id claim), `unsigned/` (the activation boundary) |
+| `archive-ledger/` | what was archived, for the archive-before-prune guard, when enabled |
+
+Archives live apart, under `{prefix}/archives/v1/{batch}/`.
 
 Request costs, so you can size them against your volumes:
 
-- **Recording:** about 10–12 requests per event (counter read and swap, id claim, the event
-  object, and one index object per indexed value).
+- **Recording:** 10 requests for an event with only an action, up to 17 with a subject, actor
+  and correlation id (counter read and swap, id claim, the event object, and one index object
+  per indexed value).
 - **History:** one LIST per 1,000 index entries plus one GET per row read. A filter with its own
   index reads only matching rows.
 - **Dashboard totals:** one LIST per 1,000 events (keys only). The default `created_at`/`id`
@@ -247,6 +251,25 @@ input without a manifest, or `unreadable`), event count, event time range, and h
 carry a row signature (`signed`, with `sources`). Manifests record that summary and `read()`
 rejects one that disagrees with its data. It costs one LIST plus one manifest GET per batch and
 verifies nothing; pages follow batch-ID order, not creation order.
+
+`archive.read_all()` reads the whole archive out: it iterates every complete batch, verifies
+each as `read()` does, and yields every event once (overlapping batches must agree, as in
+`read_many()`). Pending batches are skipped and a damaged one raises. Events come in batch
+order, not time order, and reading removes nothing: archives are immutable, so expire them with
+a bucket lifecycle rule. To move an archive elsewhere, stream it out:
+
+```python
+import json
+
+from firm.audit.archive import Archive
+from firm.audit.object_store import ObjectStore
+
+archive = Archive(ObjectStore("my-archive-bucket"))
+with open("audit-archive.jsonl", "w", encoding="utf-8") as out:
+    for entry in archive.read_all():
+        out.write(json.dumps(entry, default=str) + "\n")
+archive.close()
+```
 
 ```python
 from firm.audit import AuditLog
@@ -367,6 +390,8 @@ firm-audit archive --bucket cold export-sql --database-url sqlite:///audit.db --
 firm-audit archive --bucket cold export-s3 --source-bucket events --stream STREAM_UUID --batch-id BATCH_UUID
 firm-audit archive --bucket cold run-sql --database-url sqlite:///audit.db --stream STREAM_UUID --enable-prune-guard
 firm-audit archive --bucket cold run-s3 --source-bucket events --stream STREAM_UUID --enable-prune-guard
+firm-audit archive --bucket cold list                      # every batch, one JSON line each
+firm-audit archive --bucket cold dump -o archive.jsonl      # every event once, verified
 firm-audit archive --bucket cold read MANIFEST_KEY
 firm-audit archive --bucket cold inspect MANIFEST_KEY
 firm-audit archive --bucket cold restore-sql MANIFEST_KEY --target-url sqlite:///isolated.db
