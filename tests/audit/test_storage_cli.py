@@ -100,6 +100,43 @@ def test_cli_copy_export_read_restore(object_client, audit, tmp_path, monkeypatc
     assert json.loads(result.output)["restored"] == 1
 
 
+def _archive_cli(object_client, monkeypatch) -> tuple[CliRunner, list[str]]:
+    boto3 = pytest.importorskip("boto3")
+    object_client.close = lambda: None
+    monkeypatch.setattr(boto3, "client", lambda *args, **kwargs: object_client)
+    return CliRunner(), ["archive", "--bucket", "archives"]
+
+
+def test_cli_dump_replaces_the_file_even_when_the_archive_is_empty(
+    object_client, tmp_path, monkeypatch
+):
+    runner, base = _archive_cli(object_client, monkeypatch)
+    dumped = tmp_path / "dump.jsonl"
+    dumped.write_text("an older dump\n")
+    result = runner.invoke(main, [*base, "dump", "-o", str(dumped)])
+    assert result.exit_code == 0, result.output
+    assert "dumped 0 events" in result.stderr
+    assert dumped.read_text() == ""
+
+
+def test_cli_dump_keeps_the_old_file_when_reading_fails(object_client, tmp_path, monkeypatch):
+    from firm.audit.archive import Archive
+    from firm.audit.object_store import ObjectConflict
+
+    def damaged(self: Archive):
+        yield {"event": {"action": "read before the damage"}}
+        raise ObjectConflict("conflicting archive source identity")
+
+    runner, base = _archive_cli(object_client, monkeypatch)
+    monkeypatch.setattr(Archive, "read_all", damaged)
+    dumped = tmp_path / "dump.jsonl"
+    dumped.write_text("an older dump\n")
+    result = runner.invoke(main, [*base, "dump", "-o", str(dumped)])
+    assert result.exit_code != 0
+    assert dumped.read_text() == "an older dump\n"
+    assert [path.name for path in tmp_path.iterdir()] == ["dump.jsonl"]  # no temp file left
+
+
 @pytest.mark.parametrize(
     "args",
     [

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from firm.audit import AuditLog
 from firm.audit.storage.s3 import queries
 
@@ -76,3 +78,52 @@ def test_unfiltered_pages_skip_missing_events_without_repeating(s3_log):
             ]
             assert len(first) == 25 and len(second) == 4
             assert first + second == _expected(s3_log, sort, direction)
+
+
+def _time_index_reads(log: AuditLog, monkeypatch) -> list[int]:
+    """Count the keys a query reads from the time indexes (a LIST returns up to 1,000)."""
+    storage: Any = log.storage
+    store = storage.store
+    indexes = {storage.layout.time_desc, storage.layout.time_asc}
+    read = [0]
+    original = store.iter_keys
+
+    def counting(prefix: str, **kwargs: Any):
+        for key in original(prefix, **kwargs):
+            read[0] += prefix in indexes
+            yield key
+
+    monkeypatch.setattr(store, "iter_keys", counting)
+    return read
+
+
+@pytest.mark.parametrize("direction", ["desc", "asc"])
+@pytest.mark.parametrize(
+    ("matches", "dropped", "page"),
+    [(25, None, 25), (20, None, 20), (25, 0, 24)],
+    ids=["a-full-page", "fewer-than-a-page", "one-match-gone"],
+)
+def test_filtered_time_page_stops_after_the_last_match(
+    s3_log, monkeypatch, direction, matches, dropped, page
+):
+    # The matches come first in the walk's direction, then 200 other events: the page is done
+    # once every filter entry has been seen, so the rest of the time index stays unread.
+    first_in_walk = direction == "asc"
+    if not first_in_walk:
+        for _ in range(200):
+            s3_log.record("other.action")
+    for _ in range(matches):
+        s3_log.record("rare.action")
+    if first_in_walk:
+        for _ in range(200):
+            s3_log.record("other.action")
+    if dropped is not None:
+        rare = sorted(row["id"] for row in s3_log.history(action="rare.action", limit=1000))
+        _drop_event(s3_log, rare[dropped])
+    read = _time_index_reads(s3_log, monkeypatch)
+    rows = queries.audit_search(s3_log, action="rare.action", sort="created_at", dir=direction)
+    assert [row["id"] for row in rows] == _expected(
+        s3_log, "created_at", direction, action="rare.action"
+    )
+    assert len(rows) == page
+    assert read[0] <= matches + 1  # +1: an ascending run of equal stamps ends one key later

@@ -9,10 +9,13 @@ unchanged because they are pure.
 Cost model, stated rather than hidden: totals and single-filter counts read keys only (one LIST
 per 1,000 events). The default ``created_at``/``id`` sorts stream from an index, unfiltered or
 under one filter, so a page costs its own rows plus key reads for the skipped offset; under a
-filter those key reads cover the filter's index, plus the time index for ``created_at``. Offsets
+filter those key reads cover the filter's index, plus the time index for ``created_at`` up to the
+filter's last match on the page (the walk stops there, or once every match has been seen). Offsets
 count events that exist, as the counts do, so an index entry whose object is gone never shifts a
-page. Any other sort, or more than one filter, reads the matching rows themselves and is limited
-to the newest :data:`SORT_WINDOW` matches.
+page. That existence check walks the event keys across each batch's id range, so matches far
+apart in id cost a key read for every event between them; the same holds for a filter's count.
+Any other sort, or more than one filter, reads the matching rows themselves and is limited to the
+newest :data:`SORT_WINDOW` matches.
 """
 
 from __future__ import annotations
@@ -237,7 +240,8 @@ def _existing_page(
     picked: list[tuple[int, str]] = []
     skip = offset
     pending = iter(entries)
-    while chunk := list(islice(pending, _EXISTS_CHUNK)):
+    # Pull only as many entries as the page can still use, so the walk behind them ends with it.
+    while chunk := list(islice(pending, min(_EXISTS_CHUNK, skip + limit - len(picked)))):
         present = view._existing_ids(event_id for event_id, _ in chunk)
         for entry in chunk:
             if entry[0] not in present:
@@ -260,8 +264,7 @@ def _ordered_entries(log: AuditLog, sort: str, dir: str, prefix: str | None = No
         if sort == "id":
             entries = storage.index_entries(prefix)  # highest id first
             return entries if dir == "desc" else reversed(list(entries))
-        ids = {event_id for event_id, _ in storage.index_entries(prefix)}
-        return (entry for entry in _ordered_entries(log, sort, dir) if entry[0] in ids)
+        return _among(_ordered_entries(log, sort, dir), set(storage.index_entries(prefix)))
     if sort == "id":
         if dir == "desc":
             return storage.index_entries(layout.id_index)
@@ -287,6 +290,20 @@ def _ordered_entries(log: AuditLog, sort: str, dir: str, prefix: str | None = No
             yield from sorted((entry for _, entry in group), reverse=True)
 
     return ascending()
+
+
+def _among(entries: Iterable[tuple[int, str]], wanted: set[tuple[int, str]]) -> Any:
+    """The ``entries`` that are in ``wanted``, in order, ending once the last one has been seen:
+    a filter's matches are known up front, so the rest of the walk could only find nothing."""
+    remaining = set(wanted)
+    if not remaining:
+        return
+    for entry in entries:
+        if entry in remaining:
+            remaining.discard(entry)
+            yield entry
+            if not remaining:
+                return
 
 
 def audit_detail(log: AuditLog, event_id: int) -> dict[str, Any] | None:

@@ -193,8 +193,11 @@ Request costs, so you can size them against your volumes:
 - **History:** one LIST per 1,000 index entries plus one GET per row read. A filter with its own
   index reads only matching rows.
 - **Dashboard totals:** one LIST per 1,000 events (keys only). The default `created_at`/`id`
-  sorts stream from an index; any other sort, or more than one filter, reads the newest 10,000
-  matching rows and sorts those.
+  sorts stream from an index and stop at the page's last match; any other sort, or more than one
+  filter, reads the newest 10,000 matching rows and sorts those. A filter's count and pages also
+  check that each match still has its event, with one LIST per 1,000 events between the
+  matches' lowest and highest id: cheap when they are recent or close together, a walk over the
+  events in between when they are years apart.
 - **Sealing:** one GET per row sealed. **Full verification:** one GET per event, read in
   parallel (`workers`, default 16). Incremental verification reads the unsealed tail plus its
   share of sealed ranges, like SQL.
@@ -392,7 +395,8 @@ firm-audit archive --bucket cold export-s3 --source-bucket events --stream STREA
 firm-audit archive --bucket cold run-sql --database-url sqlite:///audit.db --stream STREAM_UUID --enable-prune-guard
 firm-audit archive --bucket cold run-s3 --source-bucket events --stream STREAM_UUID --enable-prune-guard
 firm-audit archive --bucket cold list                      # every batch, one JSON line each
-firm-audit archive --bucket cold dump -o archive.jsonl      # every event once, verified
+firm-audit archive --bucket cold dump -o archive.jsonl      # every event once, verified; the
+                                                            # file is replaced only on success
 firm-audit archive --bucket cold read MANIFEST_KEY
 firm-audit archive --bucket cold inspect MANIFEST_KEY
 firm-audit archive --bucket cold restore-sql MANIFEST_KEY --target-url sqlite:///isolated.db

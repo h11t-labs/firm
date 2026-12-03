@@ -524,7 +524,7 @@ class S3View:
         for key in self.store.iter_keys(self.layout.events, after=start):
             parsed = self.layout.parse_event(key)
             if parsed is None:
-                # A stray object under ev/ cannot be a row; surface it as one that fails.
+                # A stray object under events/ cannot be a row; surface it as one that fails.
                 yield -1, "", key
                 continue
             yield parsed[0], parsed[1], key

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -355,18 +358,37 @@ def list_batches(storage: Any) -> None:
     "--output",
     "-o",
     "target",
-    type=click.File("w", encoding="utf-8"),
+    type=click.Path(dir_okay=False, allow_dash=True, path_type=Path),
     default="-",
     show_default=True,
-    help="File to write; - is stdout.",
+    help="File to write, replaced only once the whole archive is read; - is stdout.",
 )
 @click.pass_obj
-def dump(storage: Any, target: Any) -> None:
+def dump(storage: Any, target: Path) -> None:
+    if str(target) == "-":
+        count = _dump_into(storage, lambda line: click.echo(line, nl=False))
+    else:
+        # Write beside the target and swap it in only after a complete read, so a failed dump
+        # leaves the previous file whole and an empty archive still replaces it.
+        fd, partial = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".partial"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                count = _dump_into(storage, out.write)
+            os.replace(partial, target)
+        except BaseException:
+            Path(partial).unlink(missing_ok=True)
+            raise
+    click.echo(f"dumped {count} events", err=True)
+
+
+def _dump_into(storage: Any, write: Callable[[str], object]) -> int:
     count = 0
     for entry in storage.read_all():
-        target.write(json.dumps(entry, default=str, ensure_ascii=True) + "\n")
+        write(json.dumps(entry, default=str, ensure_ascii=True) + "\n")
         count += 1
-    click.echo(f"dumped {count} events", err=True)
+    return count
 
 
 @archive.command("inspect", help="Verify the manifest and show source scope/continuation metadata.")

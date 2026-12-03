@@ -38,7 +38,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   (count, time range, signed rows) and flags staged-but-unpublished (`pending`) batches.
   Manifests record `signed`/`sources`, and `read()` rejects a summary that disagrees with the data.
   `Archive.read_all()` reads a whole archive out, every event once with each batch verified;
-  `firm-audit archive list` and `firm-audit archive dump` do the same from the CLI (JSON lines).
+  `firm-audit archive list` and `firm-audit archive dump` do the same from the CLI (JSON lines;
+  `dump -o FILE` replaces the file only after the whole archive was read).
 - Migration `0003` adds an opt-in persisted archive-before-prune policy; `Archiver` (also
   `SQLArchiver`) enforces it for SQL and S3 logs (`firm-audit archive run-sql`/`run-s3`). Both plain and
   seal-aligned retention keep unarchived rows, including the pre-activation prefix. Eligibility
