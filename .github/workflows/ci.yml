@@ -115,3 +115,18 @@ jobs:
     steps:
       - name: All live-backend runs passed
         run: test "${{ needs.test-live-backends-matrix.result }}" = success
+
+  # The one check to mark as required on main: green only if every job above passed, so adding a
+  # Python or Postgres version to a matrix never needs a branch-rule change.
+  ci-passed:
+    needs: [lint, coverage, test, test-live-backends-matrix]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All CI jobs passed
+        run: |
+          echo '${{ toJSON(needs) }}'
+          test "${{ needs.lint.result }}" = success
+          test "${{ needs.coverage.result }}" = success
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.test-live-backends-matrix.result }}" = success
