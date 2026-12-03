@@ -59,31 +59,23 @@ jobs:
       - name: Run tests (SQLite)
         run: uv run pytest
 
-  test-live-backends:
+  test-live-backends-matrix:
+    name: test-live-backends (postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest and newest Postgres majors we support.
+        postgres: ["16", "18"]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: firm
           POSTGRES_PASSWORD: firm
           POSTGRES_DB: firm
         ports:
           - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U firm"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      # Newest Postgres major, next to the oldest one we test (16 above).
-      postgres18:
-        image: postgres:18
-        env:
-          POSTGRES_USER: firm
-          POSTGRES_PASSWORD: firm
-          POSTGRES_DB: firm
-        ports:
-          - 5433:5432
         options: >-
           --health-cmd "pg_isready -U firm"
           --health-interval 5s
@@ -111,10 +103,14 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Sync workspace
         run: uv sync --locked
-      - name: Run tests (SQLite + PostgreSQL 16 + MySQL)
+      - name: Run tests (SQLite + PostgreSQL + MySQL)
         run: uv run pytest
-      - name: Run tests (PostgreSQL 18)
-        env:
-          FIRM_TEST_PG_URL: postgresql://firm:firm@127.0.0.1:5433/firm
-          FIRM_TEST_MYSQL_URL: ""
-        run: uv run pytest -k postgres
+
+  # Keeps the required check name "test-live-backends": green only if every matrix leg passed.
+  test-live-backends:
+    needs: test-live-backends-matrix
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All live-backend runs passed
+        run: test "${{ needs.test-live-backends-matrix.result }}" = success
