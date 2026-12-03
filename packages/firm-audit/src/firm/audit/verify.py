@@ -194,9 +194,10 @@ def _parse_seal_record(row: Any) -> SealRecord:
             errors.append("activation from_id is not the reserved -1 value")
         if row_count is not None or row.rows_mac is not None:
             errors.append("activation carries non-canonical range fields")
-    elif kind == "floor":
-        if from_id is not None or row_count is not None or row.rows_mac is not None:
-            errors.append("floor carries non-canonical range fields")
+    elif kind == "floor" and (
+        from_id is not None or row_count is not None or row.rows_mac is not None
+    ):
+        errors.append("floor carries non-canonical range fields")
     return SealRecord(
         id=row.id,
         kind=kind,

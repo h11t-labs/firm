@@ -25,12 +25,12 @@ dev = [
     "ruff>=0.16.2",
     # ty and zensical are pre-1.0 (0.0.x): their output changes between patch releases, so pin
     # exact to keep the pre-commit hook, CI, and every dev on the same version (no silent drift).
-    "ty==0.0.71",
-    "zensical==0.0.53",
+    "ty==1.1.0",
+    "zensical==0.1.5",
     "croniter>=6.2.4",
     "click>=8.1",
     "cryptography>=50.0.0",
-    "msgpack>=1.0",
+    "msgpack>=1.2.3",
     "psycopg[binary]>=3.3.4",
     "pymysql>=1.1",
     "django>=4.2",

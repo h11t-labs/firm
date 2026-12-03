@@ -37,7 +37,7 @@ AuditLog(
 | `background_retention` / `retention_interval` | `False` / `3600.0` | Opt-in timer-based pruning. |
 | `background_verification` / `verify_interval` / `verify_full_every` | `False` / `3600.0` / `24` | Opt-in in-process verify loop — see [Scheduling verification](tamper-evidence.md#scheduling-verification-run-it-continuously). |
 | `on_error` | traceback to stderr | Callback for background-pruning, sealing, and anchor-write failures. |
-| `on_finding` | one stderr line | Callback `(IntegrityAlert)` fired once per verify run whose outcome is `tampered`/`warning` — wire it to your log pipeline. See [Alerting](tamper-evidence.md#alerting--log-stream). |
+| `on_finding` | one stderr line | Callback `(IntegrityAlert)` fired once per verify run whose outcome is `tampered`/`warning` — wire it to your log pipeline. See [Alerting](tamper-evidence.md#alerting-log-stream). |
 
 ## Tamper-evidence
 

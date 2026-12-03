@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
 from firm.queue import configure
@@ -38,7 +38,7 @@ def lifespan(
     worker+dispatcher), tearing the workers down on shutdown."""
 
     @contextlib.asynccontextmanager
-    async def _lifespan(_app: Any) -> AsyncIterator[None]:
+    async def _lifespan(_app: Any) -> AsyncGenerator[None, None]:
         # The queue's own key wins; FIRM_DATABASE_URL is the suite-wide fallback, the same
         # shape `firm-ui` and the Flask extension use.
         url = (

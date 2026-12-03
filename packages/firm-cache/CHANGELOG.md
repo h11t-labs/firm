@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Security
+
+- The `msgpack` extra now requires `msgpack>=1.2.3`, which carries a security fix.
+
 ### Changed
 
 - At-rest encryption now uses **AES-256-GCM**. Create keys with the new `firm.cache.generate_key()`
