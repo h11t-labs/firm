@@ -12,7 +12,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   sorting, pagination, the integrity strip and per-row status, under a source strip naming the
   bucket, prefix and stream. Routes share dashboard authentication, themes, and mount prefixes.
 - A read-only archive view lists the archive's batches (status, event count, time range, signed
-  rows, paged) and opens each as a verified batch with each event's recorded signature.
+  rows) and opens each as a verified batch with each event's recorded signature. Pages of 25
+  show their number and First / Prev / Next; Prev reaches ten pages back, and there is no total
+  because an archive lists forward only.
 - SQL and S3 audit logs can be shown side by side: the audit tab gets a Database / S3 / Archive
   switcher (`/audit`, `/audit/s3`, `/audit/archive`) when more than one view is configured.
   `--audit-archive-prefix` defaults to `firm-audit`, matching `ObjectStore`.

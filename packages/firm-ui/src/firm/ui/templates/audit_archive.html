@@ -1,12 +1,13 @@
 {% extends "layout.html" %}
 {% block content %}
+{% if key %}
+<a class="crumb" href="{{ urls.prefix }}/audit/archive">{{ icons.back }}Archive</a>
+<div class="pagehead"><h1>Batch {{ batch_label }}</h1></div>
+<p class="mono secondary">{{ key }}</p>
+{% else %}
 <h1>Audit</h1>
+{% endif %}
 <Source view={{ source }} />
-<form method="get" action="{{ urls.prefix }}/audit/archive" class="filters">
-<label class="grow">Manifest key<input type="text" name="key" value="{{ key }}" placeholder="…/archives/v1/BATCH_ID/manifest.json" required></label>
-<button type="submit" class="primary">{{ icons.check }}Verify and read</button>
-{% if key %}<a class="btn" href="{{ urls.prefix }}/audit/archive">{{ icons.x }}Clear</a>{% endif %}
-</form>
 {% if key %}
 <Section title="Events"><span class="secondary tnum">{{ rows | length | num }} verified {{ "event" if rows | length == 1 else "events" }}</span></Section>
 {% if rows %}
@@ -42,6 +43,6 @@
 {% else %}
 <Empty text="No batches in this archive yet." />
 {% endif %}
-<div class="pager"><span>{{ batches | length | num }} {{ "batch" if batches | length == 1 else "batches" }} on this page</span><div class="pg-nav">{% if batches_next %}<a href="{{ batches_next }}">Next →</a>{% endif %}</div></div>
+<div class="pager"><span>{{ batches | length | num }} {{ "batch" if batches | length == 1 else "batches" }} on this page</span><div class="pg-nav">{% if pager.first %}<a href="{{ pager.first }}">First</a>{% endif %}{% if pager.prev %}<a href="{{ pager.prev }}">← Prev</a>{% endif %}{% if pager.page %}<span class="pg-current">Page {{ pager.page | num }}</span>{% endif %}{% if pager.next %}<a href="{{ pager.next }}">Next →</a>{% endif %}</div></div>
 {% endif %}
 {% endblock %}

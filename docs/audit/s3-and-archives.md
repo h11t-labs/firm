@@ -380,9 +380,10 @@ For the dashboard, `firm-ui --audit-s3-bucket events --audit-s3-stream STREAM_UU
 optional `--audit-s3-prefix`, `--audit-s3-region`, `--audit-s3-endpoint`) shows the S3 log on
 the same audit page as SQL — cards, filters, sorting, pagination, integrity strip and per-row
 status — at `/audit/s3`, under a source strip naming the bucket, prefix and stream.
-`--audit-archive-bucket cold` adds the archive view: a page of batches (pending and unreadable
+`--audit-archive-bucket cold` adds the archive view: pages of 25 batches (pending and unreadable
 ones flagged, signed rows per batch) and, per batch, the verified events with their recorded
-signatures. `--audit-archive-prefix` defaults to `firm-audit`, the same as `ObjectStore`. A SQL
+signatures. An archive lists forward only, so the pager shows the page number without a total;
+Prev steps back up to ten pages and First returns to the start. `--audit-archive-prefix` defaults to `firm-audit`, the same as `ObjectStore`. A SQL
 and an S3 log can be shown together: with more than one of Database, S3 and Archive configured,
 the audit tab gets a switcher. `build_dashboard(audit_s3=log, audit_archive=archive)` does the
 same programmatically, alongside any SQL URLs.

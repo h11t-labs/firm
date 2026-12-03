@@ -8,7 +8,7 @@ import threading
 from datetime import timedelta
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 from uuid import UUID, uuid4
 
@@ -18,7 +18,7 @@ from firm._core.clock import now_utc
 from firm.audit import AuditLog, S3Storage
 from firm.audit.archive import Archive
 from firm.audit.object_store import ObjectStore
-from firm.ui import build_dashboard, create_server
+from firm.ui import build_dashboard, create_server, render
 from firm.ui.app import DashboardApp, Headers, UIRequest
 from tests.audit.conftest import MemoryS3
 
@@ -154,13 +154,18 @@ def test_archive_view_batch_list_and_bad_cursors(s3_dashboard_url):
         assert "1 verified event<" in body
         assert 'Source</span> <span class="source-word"' in body and ">Archive<" in body
         assert '<span class="sig unsigned"' in body
+        # A batch page leads back to the list and names its batch the way the list does.
+        assert '<a class="crumb" href="/audit/archive">' in body
+        assert f"<h1>Batch {key.rsplit('/', 2)[-2][:8]}</h1>" in body
     with urlopen(base + "/audit/archive") as response:
         listing = response.read().decode()
         assert 'href="/audit/archive?' + urlencode({"key": key}) + '"' in listing
         assert "1 batch on this page" in listing and ">complete<" in listing
-    with pytest.raises(HTTPError) as caught:
-        urlopen(base + "/audit/archive?continuation=bogus")
-    assert caught.value.code == 400
+        assert 'name="key"' not in listing  # batches open from the list, not a key form
+    for bad in ("continuation=bogus", "continuation=x&page=abc"):
+        with pytest.raises(HTTPError) as caught:
+            urlopen(base + "/audit/archive?" + bad)
+        assert caught.value.code == 400
 
 
 def test_cli_archive_prefix_matches_the_library_default(monkeypatch):
@@ -272,6 +277,66 @@ def test_archive_batch_list_pages_and_flags_pending_batches():
         assert ">pending<" in second  # the staged batch sorts last ("ffffffff…")
     finally:
         dash.close()
+
+
+def _pager_links(body: str) -> dict[str, str]:
+    """The archive pager's links by label (First, ← Prev, Next →)."""
+    nav = body.split('<div class="pg-nav">', 1)[1].split("</div>", 1)[0]
+    links = re.findall(r'<a href="([^"]*)">([^<]*)</a>', nav)
+    return {label: html.unescape(href) for href, label in links}
+
+
+def test_archive_pager_walks_forward_and_back_under_a_prefix():
+    client = MemoryS3()
+    log = _log(client)
+    log.record("paged")
+    archive = Archive(ObjectStore("archives", client=client))
+    for _ in range(51):  # three pages of 25
+        archive.export_s3(log, batch_id=str(uuid4()))
+    dash = build_dashboard(audit_archive=archive)
+    try:
+        app = DashboardApp(dash)
+
+        def visit(href: str) -> tuple[str, dict[str, str], list[str]]:
+            path, _, query = href.partition("?")
+            status, body = _get(app, path.removeprefix("/ops"), query, prefix="/ops")
+            assert status == 200
+            ids = re.findall(r'<td class="mono"><a href="[^"]*" title="([^"]+)">', body)
+            return body, _pager_links(body), ids
+
+        one, links1, ids1 = visit("/ops/audit/archive")
+        assert "Page 1<" in one and set(links1) == {"Next →"} and len(ids1) == 25
+        two, links2, ids2 = visit(links1["Next →"])
+        assert "Page 2<" in two and set(links2) == {"← Prev", "Next →"}
+        assert links2["← Prev"] == "/ops/audit/archive"  # Prev already is the first page
+        three, links3, ids3 = visit(links2["Next →"])
+        assert "Page 3<" in three and set(links3) == {"First", "← Prev"} and len(ids3) == 1
+        assert links3["First"] == "/ops/audit/archive"
+        back_two, links_back, ids_back = visit(links3["← Prev"])
+        assert "Page 2<" in back_two and ids_back == ids2 and links_back == links2
+        _, _, ids_first = visit(links_back["← Prev"])
+        assert ids_first == ids1 and not set(ids1) & set(ids2) and not set(ids2) & set(ids3)
+    finally:
+        dash.close()
+
+
+def test_archive_pager_keeps_a_bounded_trail():
+    tokens = [f"t{i}" for i in range(25)]
+    # Page 26 with all 25 earlier pages in its trail: only the last ARCHIVE_TRAIL are kept.
+    pager = render._archive_pager(render.ROOT_URLS, 26, tokens[24], ["~", *tokens[:24]], "t25")
+    nxt = parse_qs(urlsplit(pager["next"]).query)
+    assert nxt["continuation"] == ["t25"] and nxt["page"] == ["27"]
+    assert nxt["back"] == tokens[25 - render.ARCHIVE_TRAIL :]
+    prev = parse_qs(urlsplit(pager["prev"]).query)
+    assert prev["continuation"] == ["t23"] and prev["page"] == ["25"]
+    assert len(prev["back"]) == render.ARCHIVE_TRAIL - 1
+    assert pager["first"] == "/audit/archive"
+    # Once Prev has walked the whole trail, First still leads back.
+    spent = render._archive_pager(render.ROOT_URLS, 16, "t14", [], None)
+    assert spent["prev"] is None and spent["next"] is None and spent["first"] == "/audit/archive"
+    # A bare continuation link has no known page number; the links then carry none.
+    bare = render._archive_pager(render.ROOT_URLS, None, "t3", [], "t4")
+    assert "page" not in parse_qs(urlsplit(bare["next"]).query)
 
 
 def test_archive_shows_recorded_row_signatures(tmp_path):

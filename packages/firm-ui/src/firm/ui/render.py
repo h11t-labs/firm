@@ -366,6 +366,49 @@ def _pagination(page: int, per_page: int, total: int, href_for: Any) -> dict[str
     }
 
 
+# Earlier archive pages Prev can step back through. Each continuation token adds ~220 bytes to
+# the URL, so ten keep it well inside common request-line limits; First always works.
+ARCHIVE_TRAIL = 10
+# Marks the first page in that trail: never a token (those are URL-safe base64), and not blank,
+# which query parsing would drop.
+_FIRST_PAGE = "~"
+
+
+def _archive_pager(
+    urls: Urls,
+    page: int | None,
+    continuation: str | None,
+    trail: list[str],
+    next_token: str | None,
+) -> dict[str, Any]:
+    """The archive batch list's pager as data. An archive lists forward only, so there is no
+    total: Next follows the archive's continuation, and Prev steps back through the tokens of
+    the last ``ARCHIVE_TRAIL`` pages, carried in the URL."""
+    base = urls.path("/audit/archive")
+    trail = trail[-ARCHIVE_TRAIL:]
+
+    def href(token: str, back: list[str], number: int | None) -> Markup:
+        if token == _FIRST_PAGE:
+            return Markup(base)
+        query: dict[str, Any] = {"continuation": token, "back": back}
+        if number is not None:
+            query["page"] = number
+        return Markup(base + "?" + urlencode(query, doseq=True))
+
+    def step(delta: int) -> int | None:
+        return None if page is None else page + delta
+
+    return {
+        "page": page,
+        # Beyond the first page, unless Prev already leads there.
+        "first": Markup(base) if continuation and trail[-1:] != [_FIRST_PAGE] else None,
+        "prev": href(trail[-1], trail[:-1], step(-1)) if trail else None,
+        "next": href(next_token, [*trail, continuation or _FIRST_PAGE][-ARCHIVE_TRAIL:], step(1))
+        if next_token
+        else None,
+    }
+
+
 def _pagesize_options(current: int, href_for: Any) -> list[dict[str, Any]]:
     return [
         {"n": n, "url": Markup(href_for(n)), "active": n == current} for n in TABLE_PER_PAGE_OPTIONS
@@ -1286,12 +1329,16 @@ def archive_page(
     *,
     batches: list[dict[str, Any]] | None = None,
     batches_next: str | None = None,
+    continuation: str | None = None,
+    trail: list[str] | None = None,
+    page: int | None = 1,
     views: list[dict[str, Any]] | None = None,
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
     """One verified batch when ``key`` is set; otherwise a page of the archive's batches (from
-    ``Archive.batches``), each linking to its verified view."""
+    ``Archive.batches``), each linking to its verified view. ``continuation`` is this page's
+    token, ``trail`` the earlier pages' tokens and ``page`` its number (``None`` if unknown)."""
     from firm.audit.event_format import read_event
 
     seen: set[tuple[str, str, str]] = set()
@@ -1336,12 +1383,10 @@ def archive_page(
         source=source,
         rows=rows,
         key=key,
+        # The batch id from ".../archives/v1/<batch id>/manifest.json", shortened like the list.
+        batch_label=key.rsplit("/", 2)[-2][:8] if key.count("/") >= 2 else key,
         batches=[_batch_row(urls, batch) for batch in batches or []],
-        batches_next=Markup(
-            urls.path("/audit/archive") + "?" + urlencode({"continuation": batches_next})
-        )
-        if batches_next
-        else None,
+        pager=_archive_pager(urls, page, continuation, trail or [], batches_next),
     )
 
 

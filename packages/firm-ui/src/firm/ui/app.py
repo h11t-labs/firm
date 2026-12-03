@@ -741,13 +741,21 @@ class _Handler:
         assert dash.audit_archive is not None
         key = params.get("key", [""])[0]
         batches, batches_next = None, None
+        continuation = params.get("continuation", [""])[0] or None
+        trail = params.get("back", [])[-render.ARCHIVE_TRAIL :]
+        page: int | None = 1
         try:
+            if continuation is not None:
+                raw = params.get("page", [""])[0]
+                if raw and not (raw.isascii() and raw.isdigit()):
+                    raise ValueError("invalid page number")
+                page = max(int(raw), 2) if raw else None  # unknown on a bare continuation link
             if key:
                 entries = dash.audit_archive.read(key)
             else:
                 entries = []
                 batches, batches_next = dash.audit_archive.batches(
-                    limit=25, continuation=params.get("continuation", [None])[0]
+                    limit=25, continuation=continuation
                 )
         except FileNotFoundError:
             return self._not_found()
@@ -763,6 +771,9 @@ class _Handler:
                 dash.audit_archive,
                 batches=batches,
                 batches_next=batches_next,
+                continuation=continuation,
+                trail=trail,
+                page=page,
                 views=self._audit_views("archive"),
                 theme=self._theme(),
                 urls=self.urls,
