@@ -2,7 +2,8 @@
 
 JSON is the default coder — decoding it is safe no matter who managed to write the cache
 table, whereas pickle executes code on load. Undecodable/undecryptable entries read as
-misses, and key rotation is supported via a key list (MultiFernet).
+misses, key rotation is supported via a key list, and legacy Fernet (AES-128) rows stay
+readable while new writes use AES-256-GCM.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from firm._core.database import transaction
-from firm.cache import Cache, JSONCoder, MsgpackCoder, PickleCoder, schema
+from firm.cache import Cache, JSONCoder, MsgpackCoder, PickleCoder, generate_key, schema
 from firm.cache.entries import compute_byte_size, write_entry
 from firm.cache.keys import key_hash, normalize_key
 
@@ -97,9 +98,9 @@ def test_msgpack_rows_never_decode_as_json_or_pickle_values(db_url) -> None:
 
 
 def test_msgpack_coder_composes_with_encryption(db_url) -> None:
-    fernet = pytest.importorskip("cryptography.fernet")
+    pytest.importorskip("cryptography")
     pytest.importorskip("msgpack")
-    key = fernet.Fernet.generate_key()
+    key = generate_key()
     with Cache(
         database_url=db_url, coder=MsgpackCoder(), encrypt_key=key, auto_expire=False
     ) as cache:
@@ -143,9 +144,9 @@ def test_undecodable_entry_reads_as_miss_not_error(db_url) -> None:
 
 
 def test_encryption_key_rotation_via_key_list(db_url) -> None:
-    fernet = pytest.importorskip("cryptography.fernet")
-    old_key = fernet.Fernet.generate_key()
-    new_key = fernet.Fernet.generate_key()
+    pytest.importorskip("cryptography")
+    old_key = generate_key()
+    new_key = generate_key()
 
     with Cache(database_url=db_url, encrypt_key=old_key, auto_expire=False) as cache:
         cache.set("secret", "s3kr3t")
@@ -163,9 +164,9 @@ def test_encryption_key_rotation_via_key_list(db_url) -> None:
 
 
 def test_wrong_key_reads_as_miss(db_url) -> None:
-    fernet = pytest.importorskip("cryptography.fernet")
-    key_a = fernet.Fernet.generate_key()
-    key_b = fernet.Fernet.generate_key()
+    pytest.importorskip("cryptography")
+    key_a = generate_key()
+    key_b = generate_key()
 
     with Cache(database_url=db_url, encrypt_key=key_a, auto_expire=False) as cache:
         cache.set("secret", "s3kr3t")
@@ -174,13 +175,12 @@ def test_wrong_key_reads_as_miss(db_url) -> None:
 
 
 def test_encrypted_with_custom_settings(db_url: str) -> None:
-    """Upstream: encryption_test.rb "encrypted with custom settings". A JSON coder + Fernet key
+    """Upstream: encryption_test.rb "encrypted with custom settings". A JSON coder + AES-256 key
     round-trips, the plaintext is absent from the raw DB bytes, and the encrypted byte_size
     overhead differs from the unencrypted overhead."""
     pytest.importorskip("cryptography")
-    from cryptography.fernet import Fernet
 
-    key = Fernet.generate_key()
+    key = generate_key()
     store = Cache(
         database_url=db_url,
         coder=JSONCoder(),
@@ -212,3 +212,78 @@ def test_encrypted_with_custom_settings(db_url: str) -> None:
         assert int(row.byte_size) == encrypted_size
     finally:
         store.close()
+
+
+def _raw_value(cache: Cache, key: str) -> bytes:
+    with transaction(cache.engine) as conn:
+        row = conn.execute(
+            select(_entries.c.value).where(_entries.c.key_hash == key_hash(normalize_key(key)))
+        ).first()
+    assert row is not None
+    return bytes(row.value)
+
+
+def test_aes256_key_writes_aes256_gcm_rows(db_url) -> None:
+    pytest.importorskip("cryptography")
+    key = generate_key()
+    assert key.startswith("aes256gcm:")
+    with Cache(database_url=db_url, encrypt_key=key, auto_expire=False) as cache:
+        cache.set("k", "v")
+        raw = _raw_value(cache, "k")
+        # tag + 12-byte nonce + ciphertext + 16-byte GCM tag
+        assert raw[:1] == b"\xa2"
+        assert len(raw) == 1 + 12 + len(b'"v"') + 16
+        # Each write uses a fresh nonce.
+        cache.set("k2", "v")
+        assert _raw_value(cache, "k2")[1:13] != raw[1:13]
+
+
+def test_tampered_aes256_row_reads_as_miss(db_url) -> None:
+    pytest.importorskip("cryptography")
+    with Cache(database_url=db_url, encrypt_key=generate_key(), auto_expire=False) as cache:
+        cache.set("k", "v")
+        raw = bytearray(_raw_value(cache, "k"))
+        raw[-1] ^= 0x01
+        with transaction(cache.engine) as conn:
+            write_entry(conn, normalize_key("k"), bytes(raw), True)
+        assert cache.get("k") is None
+
+
+def test_legacy_fernet_key_still_works_but_is_deprecated(db_url) -> None:
+    fernet = pytest.importorskip("cryptography.fernet")
+    key = fernet.Fernet.generate_key()
+    with (
+        pytest.warns(DeprecationWarning, match="AES-128"),
+        Cache(database_url=db_url, encrypt_key=key, auto_expire=False) as cache,
+    ):
+        cache.set("k", "v")
+        assert cache.get("k") == "v"
+        assert _raw_value(cache, "k")[:1] != b"\xa2"
+
+
+def test_migrate_from_fernet_to_aes256(db_url) -> None:
+    """Prepending an AES-256 key keeps Fernet rows readable; new writes use AES-256-GCM."""
+    fernet = pytest.importorskip("cryptography.fernet")
+    old_key = fernet.Fernet.generate_key()
+    new_key = generate_key()
+
+    with (
+        pytest.warns(DeprecationWarning),
+        Cache(database_url=db_url, encrypt_key=old_key, auto_expire=False) as cache,
+    ):
+        cache.set("legacy", "old")
+
+    with Cache(database_url=db_url, encrypt_key=[new_key, old_key], auto_expire=False) as cache:
+        assert cache.get("legacy") == "old"
+        cache.set("fresh", "new")
+        assert _raw_value(cache, "fresh")[:1] == b"\xa2"
+
+    with Cache(database_url=db_url, encrypt_key=new_key, auto_expire=False) as cache:
+        assert cache.get("legacy") is None  # Fernet key dropped: a miss, never a crash
+        assert cache.get("fresh") == "new"
+
+
+def test_aes256_key_must_be_32_bytes() -> None:
+    pytest.importorskip("cryptography")
+    with pytest.raises(ValueError, match="32 bytes"):
+        Cache(database_url="sqlite://", encrypt_key="aes256gcm:c2hvcnQ=", create_schema=False)
