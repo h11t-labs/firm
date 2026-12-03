@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
 ### Added
 
 - The dashboard can be **mounted inside a host application** — on its domain, in its routing,
@@ -23,6 +25,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   says where the file lives so you can publish it there.
 
 ### Changed
+
+- Requires the releases that ship the read-query layers it now uses: `firm-queue~=1.1`,
+  `firm-cache~=1.2`, `firm-channel~=1.1` and `firm-audit~=1.1`.
 
 - The `fastapi` extra now requires `fastapi>=0.141.1`, keeping the dashboard adapter on the
   current supported FastAPI line.
