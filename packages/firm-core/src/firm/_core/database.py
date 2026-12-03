@@ -12,7 +12,7 @@ The important SQLite-specific behaviour lives here:
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from sqlalchemy import Engine, create_engine, event, make_url
@@ -128,14 +128,14 @@ def _install_sqlite_pragmas(engine: Engine, busy_timeout_ms: int) -> None:
 
 
 @contextmanager
-def transaction(engine: Engine) -> Iterator[Connection]:
+def transaction(engine: Engine) -> Generator[Connection, None, None]:
     """Run a block inside an ordinary transaction, committing on success."""
     with engine.connect() as conn, conn.begin():
         yield conn
 
 
 @contextmanager
-def immediate_transaction(engine: Engine) -> Iterator[Connection]:
+def immediate_transaction(engine: Engine) -> Generator[Connection, None, None]:
     """Run a block inside ``BEGIN IMMEDIATE`` (SQLite) / an ordinary transaction elsewhere.
 
     Used by the claim path so concurrent claimers serialize on SQLite's write lock instead of
@@ -154,7 +154,9 @@ def immediate_transaction(engine: Engine) -> Iterator[Connection]:
 
 
 @contextmanager
-def snapshot_transaction(engine: Engine, *, write: bool = False) -> Iterator[Connection]:
+def snapshot_transaction(
+    engine: Engine, *, write: bool = False
+) -> Generator[Connection, None, None]:
     """A transaction that sees a **consistent snapshot** for its whole span — so a multi-statement
     read (audit verification) or a check-then-mutate (retention's aligned prune) is never fooled by
     another transaction committing in the middle.
