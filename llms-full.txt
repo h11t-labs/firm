@@ -142,6 +142,22 @@ With `uv`:
 uv add "firm-queue[postgres]"
 ```
 
+## Supported versions
+
+What CI tests on every change:
+
+| | Versions |
+|---|---|
+| Python | 3.11 – 3.15 (every version still supported upstream) |
+| PostgreSQL | 15 – 18 (every major still supported upstream) |
+| MySQL | 8.4 (the current LTS) |
+| SQLite | the one bundled with your Python |
+
+Both Python and PostgreSQL follow their upstream support windows (five years per release for
+each): a new version is added once it is released, and a version is dropped once it reaches
+upstream end of life. Dropping a Python version raises `requires-python` and is called out in
+the changelog. MariaDB works through the `mysql` driver but is not tested in CI.
+
 ## What each install gives you
 
 - **`firm-queue`** → `import firm.queue as bq`, the `@bq.job` decorator, enqueuing, the
