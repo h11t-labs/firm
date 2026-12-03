@@ -166,3 +166,19 @@ jobs:
           EOF
       - name: Run live S3 tests (RustFS)
         run: uv run pytest tests/audit/test_s3_integration.py -rs
+
+  # The one check to mark as required on main: green only if every job above passed, so adding a
+  # Python or Postgres version to a matrix never needs a branch-rule change.
+  ci-passed:
+    needs: [lint, coverage, test, test-live-backends-matrix, test-s3]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All CI jobs passed
+        run: |
+          echo '${{ toJSON(needs) }}'
+          test "${{ needs.lint.result }}" = success
+          test "${{ needs.coverage.result }}" = success
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.test-live-backends-matrix.result }}" = success
+          test "${{ needs.test-s3.result }}" = success
