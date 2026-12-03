@@ -96,7 +96,7 @@ def test_since_is_exact_even_for_late_ids(object_client):
 def test_signed_rows_carry_the_sql_row_mac(object_client):
     log = _log(object_client, mac_key=KEY)
     log.record("signed", subject=("Order", 1), data={"x": 1})
-    (key,) = [k for (_, k), v in object_client.objects.items() if "/ev/" in k]
+    (key,) = [k for (_, k) in object_client.objects if k.startswith(log.storage.layout.events)]
     row = json.loads(object_client.objects[("events", key)][-1])
     expected = row_mac(
         load_key(KEY),

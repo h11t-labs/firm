@@ -18,7 +18,7 @@ def _drop_event(log: AuditLog, event_id: int) -> None:
     storage: Any = log.storage
     key = next(
         key
-        for key in storage.store.iter_keys(f"{storage.layout.root}ev/")
+        for key in storage.store.iter_keys(storage.layout.events)
         if key.rsplit("/", 1)[-1].startswith(f"{event_id:020d}-")
     )
     storage.store.client.delete_objects(

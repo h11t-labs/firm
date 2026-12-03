@@ -77,7 +77,7 @@ def audit_stats(log: AuditLog) -> dict[str, Any]:
     """Log-wide totals: recorded ``events``, distinct ``actions``, and ``last_event_at``."""
     storage = _storage(log)
     actions = set()
-    prefix = f"{storage.layout.root}ix/f/action/"
+    prefix = storage.layout.fields("action")
     for key in storage.store.iter_keys(prefix):
         actions.add(key[len(prefix) :].split("/", 1)[0])
     last = None

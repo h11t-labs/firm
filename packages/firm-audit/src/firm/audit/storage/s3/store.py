@@ -2,27 +2,33 @@
 
 The S3 audit log keeps exactly what the SQL tables keep — event rows with the same columns, the
 same activation/seal/floor records, the same verify-status row — as objects, so the very same
-Sealer, Verifier and Retention code runs on it. Layout, per stream, under the store prefix::
+Sealer, Verifier and Retention code runs on it. Layout, per stream, under
+``{store prefix}streams/v1/{stream}/``::
 
-    audit/v2/{stream}/seq.json                      id counter: one If-Match CAS per event
-    audit/v2/{stream}/ev/{id:020d}-{entry}.json     one event row (the SQL columns verbatim)
-    audit/v2/{stream}/ix/entry/{entry}              {"id", "at"}: a write's idempotency claim
-    audit/v2/{stream}/ix/id/{inv(id)}-{entry}       every event, newest id first
-    audit/v2/{stream}/ix/t/{inv(ts)}/{inv(id)}-{entry}   created_at, newest first (``since``)
-    audit/v2/{stream}/ix/ta/{ts}/{id:020d}-{entry}  created_at, oldest first (retention)
-    audit/v2/{stream}/ix/f/{field}/{hex}/{inv(id)}-{entry}  one per scalar filter value
-    audit/v2/{stream}/ix/u/{inv(id)}-{ts}-{entry}   unsigned rows (the activation boundary)
-    audit/v2/{stream}/seal/{coordinate}.json        activation / seal / floor records
-    audit/v2/{stream}/status.json                   the verify-status row
-    audit/v2/{stream}/lease.json                    the exclusive maintenance lease
-    audit/v2/{stream}/prune.json                    a floor advance in progress
+    events/{id:020d}-{entry}.json               one event row (the SQL columns verbatim)
+    seals/{coordinate}.json                     activation / seal / floor records
+    state/counter.json                          id counter: one If-Match CAS per event
+    state/lease.json                            the exclusive maintenance lease
+    state/verify.json                           the verify-status row
+    state/prune.json                            a floor advance in progress
+    index/entries/{entry}                       {"id", "at"}: a write's idempotency claim
+    index/by-id/{inv(id)}-{entry}               every event, newest id first
+    index/by-time/{inv(ts)}/{inv(id)}-{entry}   created_at, newest first (``since``)
+    index/by-time-asc/{ts}/{id:020d}-{entry}    created_at, oldest first (retention)
+    index/by-field/{field}/{hex}/{inv(id)}-{entry}  one per filter value
+    index/unsigned/{inv(id)}-{ts}-{entry}       unsigned rows (the activation boundary)
+    archive-ledger/...                          what was archived (the prune guard)
 
-Event writes need no lease: each reserves an id with one compare-and-swap on ``seq.json`` and
+S3 lists keys in ascending order only, so every way of finding or ordering events has its own
+index prefix, as a SQL table has its own indexes. The leaf names (inverted ids and timestamps)
+carry the order; the folder names only say what each index is for.
+
+Event writes need no lease: each reserves an id with one compare-and-swap on the counter and
 claims it for its ``entry_id`` with a conditional create, so retries of one prepared event
 converge on one id. Every maintenance scope (sealing, retention, verification) holds the lease,
 which replaces the SQL snapshot/claim transactions; a floor advance that spans many objects is
 written as an intent first and completed (idempotently) by whoever next holds the lease. Index
-objects only serve ``history()`` and the dashboard; verification always reads ``ev/`` itself.
+objects only serve ``history()`` and the dashboard; verification always reads ``events/`` itself.
 """
 
 from __future__ import annotations
@@ -109,34 +115,34 @@ class Layout:
 
     @property
     def seq(self) -> str:
-        return f"{self.root}seq.json"
+        return f"{self.root}state/counter.json"
 
     @property
     def lease(self) -> str:
-        return f"{self.root}lease.json"
+        return f"{self.root}state/lease.json"
 
     @property
     def prune(self) -> str:
-        return f"{self.root}prune.json"
+        return f"{self.root}state/prune.json"
 
     @property
     def status(self) -> str:
-        return f"{self.root}status.json"
+        return f"{self.root}state/verify.json"
 
     @property
     def events(self) -> str:
-        return f"{self.root}ev/"
+        return f"{self.root}events/"
 
     @property
     def seals(self) -> str:
-        return f"{self.root}seal/"
+        return f"{self.root}seals/"
 
     def event(self, event_id: int, entry_id: str) -> str:
-        return f"{self.root}ev/{event_id:0{_ID_DIGITS}d}-{entry_id}.json"
+        return f"{self.root}events/{event_id:0{_ID_DIGITS}d}-{entry_id}.json"
 
     def after_event(self, event_id: int) -> str:
         """A LIST ``StartAfter`` that skips every key of ``event_id`` and below."""
-        return f"{self.root}ev/{event_id:0{_ID_DIGITS}d}."
+        return f"{self.root}events/{event_id:0{_ID_DIGITS}d}."
 
     def parse_event(self, key: str) -> tuple[int, str] | None:
         name = key[len(self.events) :]
@@ -151,22 +157,22 @@ class Layout:
     # its key, so the prune guard reads keys only.
     @property
     def archive_policy(self) -> str:
-        return f"{self.root}archive/policy.json"
+        return f"{self.root}archive-ledger/policy.json"
 
     def archive_batch(self, batch_id: str) -> str:
-        return f"{self.root}archive/batch/{batch_id}.json"
+        return f"{self.root}archive-ledger/batches/{batch_id}.json"
 
     @property
     def archive_pending(self) -> str:
-        return f"{self.root}archive/pending/"
+        return f"{self.root}archive-ledger/pending/"
 
     @property
     def archive_acked(self) -> str:
-        return f"{self.root}archive/acked/"
+        return f"{self.root}archive-ledger/acked/"
 
     @property
     def archive_members(self) -> str:
-        return f"{self.root}archive/member/"
+        return f"{self.root}archive-ledger/members/"
 
     def archive_member(self, event_id: int, fingerprint: str, batch_id: str) -> str:
         return f"{self.archive_members}{event_id:0{_ID_DIGITS}d}-{fingerprint}-{batch_id}"
@@ -179,34 +185,38 @@ class Layout:
         return int(digits), fingerprint, batch_id
 
     def entry(self, entry_id: str) -> str:
-        return f"{self.root}ix/entry/{entry_id}"
+        return f"{self.root}index/entries/{entry_id}"
 
     @property
     def id_index(self) -> str:
-        return f"{self.root}ix/id/"
+        return f"{self.root}index/by-id/"
 
     @property
     def time_desc(self) -> str:
-        return f"{self.root}ix/t/"
+        return f"{self.root}index/by-time/"
 
     @property
     def time_asc(self) -> str:
-        return f"{self.root}ix/ta/"
+        return f"{self.root}index/by-time-asc/"
 
     @property
     def unsigned(self) -> str:
-        return f"{self.root}ix/u/"
+        return f"{self.root}index/unsigned/"
+
+    def fields(self, name: str) -> str:
+        """Every value's index for one filter field, keyed by the value in hex."""
+        return f"{self.root}index/by-field/{name}/"
 
     def field(self, name: str, value: str) -> str:
-        return f"{self.root}ix/f/{name}/{_hex(value)}/"
+        return f"{self.fields(name)}{_hex(value)}/"
 
     def seal(self, kind: str, from_id: int | None, to_id: int) -> str:
         if kind == "activation":
-            return f"{self.root}seal/activation.json"
+            return f"{self.root}seals/activation.json"
         if kind == "seal":
             # ``from_id`` is the arbiter, exactly like the SQL unique index on it.
-            return f"{self.root}seal/s-{from_id:0{_ID_DIGITS}d}.json"
-        return f"{self.root}seal/f-{to_id:0{_ID_DIGITS}d}.json"
+            return f"{self.root}seals/s-{from_id:0{_ID_DIGITS}d}.json"
+        return f"{self.root}seals/f-{to_id:0{_ID_DIGITS}d}.json"
 
     def markers(self, row: dict[str, Any]) -> list[str]:
         """Every index object for one event row."""
@@ -919,7 +929,7 @@ class S3Storage:
                 client=client,
             )
         )
-        self.layout = Layout(f"{self.store.prefix}audit/v2/{self.stream}/")
+        self.layout = Layout(f"{self.store.prefix}streams/v1/{self.stream}/")
         self.lease_ttl = lease_ttl
         self.lease_wait = lease_wait
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
