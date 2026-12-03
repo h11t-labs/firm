@@ -5,15 +5,18 @@ cache payloads and is safe to decode no matter who managed to write the table. `
 covers the same value shapes in a more compact binary form (and is likewise safe to decode).
 ``PickleCoder`` handles arbitrary Python objects but executes code on load — opt in only when
 every writer to the cache table is fully trusted. Wrapping a coder with
-:func:`build_encrypted_coder` encrypts
-the serialized bytes at rest with Fernet (pass a list of keys to rotate: encrypts with the
-first, decrypts with any).
+:func:`build_encrypted_coder` encrypts the serialized bytes at rest with AES-256-GCM (keys from
+:func:`generate_key`). Legacy Fernet keys (AES-128-CBC) are still accepted so existing rows stay
+readable; pass a list of keys to rotate: encrypts with the first, decrypts with any.
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import pickle  # opt-in only; see PickleCoder
+import warnings
 from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
@@ -84,35 +87,112 @@ class MsgpackCoder:
         return self._msgpack.unpackb(data[1:])
 
 
+#: Prefix that marks an AES-256-GCM key (vs. a bare legacy Fernet key, which has the same length).
+KEY_PREFIX = "aes256gcm:"
+_AES_KEY_BYTES = 32
+_NONCE_BYTES = 12
+# First byte of every AES-256-GCM row (also bound as associated data). Fernet tokens are
+# URL-safe base64 text, so they can never start with this non-ASCII byte: the two formats
+# coexist in one table and each row says which one it is.
+_AESGCM_TAG = b"\xa2"
+
+
+def generate_key() -> str:
+    """Return a new random AES-256-GCM cache key (``"aes256gcm:<base64>"``); store it securely."""
+    return KEY_PREFIX + base64.urlsafe_b64encode(os.urandom(_AES_KEY_BYTES)).decode("ascii")
+
+
+def _parse_aes_key(key: str | bytes) -> bytes | None:
+    """The raw 32-byte key for an ``aes256gcm:`` key, or ``None`` for a legacy Fernet key."""
+    text = key.decode("ascii") if isinstance(key, bytes) else key
+    if not text.startswith(KEY_PREFIX):
+        return None
+    raw = base64.urlsafe_b64decode(text[len(KEY_PREFIX) :])
+    if len(raw) != _AES_KEY_BYTES:
+        raise ValueError(f"an {KEY_PREFIX} key must decode to {_AES_KEY_BYTES} bytes")
+    return raw
+
+
+class _Cipher:
+    """Encrypts with the first configured key; decrypts a row with any key of its format."""
+
+    def __init__(self, keys: Sequence[str | bytes]) -> None:
+        from cryptography.fernet import Fernet, MultiFernet
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        aes: list[Any] = []
+        fernets: list[Any] = []
+        for k in keys:
+            raw = _parse_aes_key(k)
+            if raw is not None:
+                aes.append(AESGCM(raw))
+            else:
+                fernets.append(Fernet(k))
+        self._aes = aes
+        self._fernet = MultiFernet(fernets) if fernets else None
+        self.writes_aes = _parse_aes_key(keys[0]) is not None
+
+    def encrypt(self, plaintext: bytes) -> bytes:
+        if not self.writes_aes:
+            assert self._fernet is not None
+            return self._fernet.encrypt(plaintext)
+        nonce = os.urandom(_NONCE_BYTES)
+        return _AESGCM_TAG + nonce + self._aes[0].encrypt(nonce, plaintext, _AESGCM_TAG)
+
+    def decrypt(self, data: bytes) -> bytes:
+        if data[:1] == _AESGCM_TAG:
+            nonce, body = data[1 : 1 + _NONCE_BYTES], data[1 + _NONCE_BYTES :]
+            for aes in self._aes:
+                try:
+                    return aes.decrypt(nonce, body, _AESGCM_TAG)
+                except Exception:  # noqa: S112 -- wrong key: try the next one
+                    continue
+            raise ValueError("no configured AES-256-GCM key decrypts this entry")
+        if self._fernet is None:
+            raise ValueError("entry is a legacy Fernet token and no Fernet key is configured")
+        return self._fernet.decrypt(data)
+
+
 class EncryptedCoder:
-    def __init__(self, inner: Coder, fernet: Any) -> None:
+    def __init__(self, inner: Coder, cipher: Any) -> None:
         self._inner = inner
-        self._fernet = fernet
+        self._cipher = cipher
 
     def dumps(self, value: Any) -> bytes:
-        return self._fernet.encrypt(self._inner.dumps(value))
+        return self._cipher.encrypt(self._inner.dumps(value))
 
     def loads(self, data: bytes) -> Any:
-        return self._inner.loads(self._fernet.decrypt(data))
+        return self._inner.loads(self._cipher.decrypt(data))
 
 
 def build_encrypted_coder(inner: Coder, key: str | bytes | Sequence[str | bytes]) -> EncryptedCoder:
-    """Wrap ``inner`` with Fernet encryption.
+    """Wrap ``inner`` with at-rest encryption.
+
+    Keys from :func:`generate_key` use AES-256-GCM. A bare Fernet key (AES-128-CBC) still works
+    but is deprecated: to migrate, prepend a new key — ``[generate_key(), old_fernet_key]`` —
+    so new writes use AES-256-GCM while old rows stay readable until they age out.
 
     Pass a sequence of keys to rotate without invalidating the cache: values are encrypted
     with the first key and decrypted with whichever matches — prepend the new key, keep the
     old one until its entries have aged out, then drop it.
     """
     try:
-        from cryptography.fernet import Fernet, MultiFernet
+        import cryptography.fernet  # noqa: F401
     except ImportError as exc:
         raise ImportError(
             'At-rest cache encryption requires "cryptography". Install the encryption extra: '
             'pip install "firm-cache[encryption]"'
         ) from exc
 
-    if isinstance(key, str | bytes):
-        return EncryptedCoder(inner, Fernet(key))
-    if not key:
+    keys: Sequence[str | bytes] = [key] if isinstance(key, str | bytes) else key
+    if not keys:
         raise ValueError("encrypt_key sequence must contain at least one key")
-    return EncryptedCoder(inner, MultiFernet([Fernet(k) for k in key]))
+    cipher = _Cipher(keys)
+    if not cipher.writes_aes:
+        warnings.warn(
+            "Fernet cache keys (AES-128-CBC) are deprecated; new writes should use AES-256-GCM. "
+            "Prepend a key from firm.cache.generate_key(): encrypt_key=[new_key, old_key].",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+    return EncryptedCoder(inner, cipher)

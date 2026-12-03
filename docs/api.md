@@ -126,7 +126,7 @@ queries.recurring(conn)                            # -> list[dict]
 ## firm.cache
 
 ```python
-from firm.cache import Cache, JSONCoder, MsgpackCoder, PickleCoder
+from firm.cache import Cache, JSONCoder, MsgpackCoder, PickleCoder, generate_key
 
 # database_url is positional; everything after it is keyword-only (defaults shown):
 cache = Cache("sqlite:///cache.db", engine=None, coder=None, encrypt_key=None,
@@ -147,7 +147,8 @@ cache.clear()
 cache.close()                       # or:  with Cache(...) as cache: ...
 # keys are str|bytes; values go through the coder (JSONCoder by default; MsgpackCoder for
 # compact binary rows, PickleCoder for arbitrary Python objects — see cache/encryption-and-coders).
-# encrypt_key=<Fernet key> encrypts values at rest (needs the [encryption] extra).
+# encrypt_key=generate_key() encrypts values at rest with AES-256-GCM (needs the [encryption]
+# extra); a list rotates keys. Legacy Fernet keys still decrypt but are deprecated.
 ```
 
 Read queries (for custom dashboards), `Connection` in / dicts out:

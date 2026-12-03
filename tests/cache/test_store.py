@@ -152,11 +152,11 @@ def test_json_coder_roundtrip(db_url: str) -> None:
 
 def test_encryption_roundtrip_and_at_rest(db_url: str) -> None:
     pytest.importorskip("cryptography")
-    from cryptography.fernet import Fernet
+    from firm.cache import generate_key
 
     store = Cache(
         database_url=db_url,
-        encrypt_key=Fernet.generate_key(),
+        encrypt_key=generate_key(),
         max_size=None,
         max_age=None,
         auto_expire=False,

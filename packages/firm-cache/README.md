@@ -29,7 +29,7 @@ cache.fetch("expensive", lambda: compute())  # compute once, then cached
 - **Cache anything you can serialize** — JSON by default; raw `bytes` (thumbnails, protobuf,
   compressed blobs) and ~⅓ smaller rows with `firm-cache[msgpack]`; arbitrary Python objects with
   the opt-in pickle coder
-- **At-rest encryption** (Fernet) via `firm-cache[encryption]`
+- **At-rest encryption** (AES-256-GCM) via `firm-cache[encryption]`
 - `fetch`, `get_multi`/`set_multi`, `increment`/`decrement`
 
 ## Docs

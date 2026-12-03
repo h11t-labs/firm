@@ -30,7 +30,7 @@ Database drivers and optional features are extras on the module packages:
 | `firm-queue[mysql]` / `firm-cache[mysql]` / … | `pymysql` | running on MySQL / MariaDB |
 | `firm-queue[flask]` | `flask` | the Flask integration ([`firm.queue.contrib.flask`](contrib.md)) |
 | `firm-queue[fastapi]` | `fastapi` | the FastAPI integration ([`firm.queue.contrib.fastapi`](contrib.md)) |
-| `firm-cache[encryption]` | `cryptography` | cache at-rest encryption (Fernet) |
+| `firm-cache[encryption]` | `cryptography` | cache at-rest encryption (AES-256-GCM) |
 | `firm-cache[msgpack]` | `msgpack` | the cache msgpack value coder |
 
 The driver extras (`postgres`, `mysql`) exist on every module (they resolve to

@@ -7,7 +7,7 @@ Cache(
     database_url=None,            # SQLAlchemy URL (or pass engine=)
     engine=None,                  # a pre-built SQLAlchemy Engine, instead of database_url
     coder=None,                   # value coder; defaults to JSONCoder()
-    encrypt_key=None,             # Fernet key -> encrypt values at rest
+    encrypt_key=None,             # generate_key() -> AES-256-GCM at rest
     max_age=1209600.0,            # evict entries older than this many seconds (2 weeks); None = off
     max_size=268435456,           # evict when estimated total bytes exceed this (256 MiB); None = off
     max_entries=None,             # evict when row count exceeds this; None = off
@@ -25,7 +25,7 @@ Cache(
 |---|---|---|
 | `database_url` / `engine` | — | Provide one. `engine` lets two caches share a pool; bare `postgresql://`/`mysql://` URLs are normalized to the shipped drivers. |
 | `coder` | `JSONCoder()` | `MsgpackCoder` / `PickleCoder` are opt-in — see [Encryption & coders](encryption-and-coders.md). |
-| `encrypt_key` | `None` | Fernet key (needs the `[encryption]` extra). |
+| `encrypt_key` | `None` | Key from `generate_key()` (AES-256-GCM), or a list to rotate; legacy Fernet keys are deprecated. Needs the `[encryption]` extra. |
 | `max_age` / `max_size` / `max_entries` | 2 wk / 256 MiB / off | Eviction limits — see [Eviction & expiry](eviction.md). |
 | `expiry_batch_size` | `100` | Eviction batch + write-trigger rate (~`2/N`). |
 | `max_key_bytesize` | `1024` | Long-key truncation. |
