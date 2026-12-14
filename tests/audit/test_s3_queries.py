@@ -18,11 +18,8 @@ from firm.audit.storage.s3 import queries
 def _drop_event(log: AuditLog, event_id: int) -> None:
     """Delete one event object behind firm's back, leaving its index entries dangling."""
     storage: Any = log.storage
-    key = next(
-        key
-        for key in storage.store.iter_keys(storage.layout.events)
-        if key.rsplit("/", 1)[-1].startswith(f"{event_id:020d}-")
-    )
+    ref = next(r for r in storage.journal.entries() if r.id == event_id)
+    key = storage.layout.event(ref.entry_id)
     storage.store.client.delete_objects(
         Bucket=storage.store.bucket, Delete={"Objects": [{"Key": key}]}
     )
@@ -57,6 +54,8 @@ def test_single_filter_pages_reach_every_counted_match(s3_log, monkeypatch):
     _drop_event(s3_log, 3)  # a match whose object is gone: neither counted nor paged
     count = queries.audit_count(s3_log, action="same.action")
     assert count == 8
+    for sort in ("action", "actor", "subject", "correlation_id"):
+        assert len(_all_pages(s3_log, 3, action="same.action", sort=sort)) == count
     for sort in ("id", "created_at"):
         for direction in ("desc", "asc"):
             ids = _all_pages(s3_log, 3, action="same.action", sort=sort, dir=direction)
@@ -80,20 +79,16 @@ def test_unfiltered_pages_skip_missing_events_without_repeating(s3_log):
             assert first + second == _expected(s3_log, sort, direction)
 
 
-def _time_index_reads(log: AuditLog, monkeypatch) -> list[int]:
-    """Count the keys a query reads from the time indexes (a LIST returns up to 1,000)."""
+def _event_reads(log: AuditLog, monkeypatch) -> list[int]:
     storage: Any = log.storage
-    store = storage.store
-    indexes = {storage.layout.time_desc, storage.layout.time_asc}
+    original = storage.store.read
     read = [0]
-    original = store.iter_keys
 
-    def counting(prefix: str, **kwargs: Any):
-        for key in original(prefix, **kwargs):
-            read[0] += prefix in indexes
-            yield key
+    def counting(key, **kwargs):
+        read[0] += key.startswith(storage.layout.events)
+        return original(key, **kwargs)
 
-    monkeypatch.setattr(store, "iter_keys", counting)
+    monkeypatch.setattr(storage.store, "read", counting)
     return read
 
 
@@ -103,11 +98,10 @@ def _time_index_reads(log: AuditLog, monkeypatch) -> list[int]:
     [(25, None, 25), (20, None, 20), (25, 0, 24)],
     ids=["a-full-page", "fewer-than-a-page", "one-match-gone"],
 )
-def test_filtered_time_page_stops_after_the_last_match(
+def test_warm_filtered_time_page_fetches_only_the_page(
     s3_log, monkeypatch, direction, matches, dropped, page
 ):
-    # The matches come first in the walk's direction, then 200 other events: the page is done
-    # once every filter entry has been seen, so the rest of the time index stays unread.
+    # Exercise matches at either end of the stream.
     first_in_walk = direction == "asc"
     if not first_in_walk:
         for _ in range(200):
@@ -120,10 +114,11 @@ def test_filtered_time_page_stops_after_the_last_match(
     if dropped is not None:
         rare = sorted(row["id"] for row in s3_log.history(action="rare.action", limit=1000))
         _drop_event(s3_log, rare[dropped])
-    read = _time_index_reads(s3_log, monkeypatch)
+    queries.audit_count(s3_log, action="rare.action")  # warm the derived search index
+    read = _event_reads(s3_log, monkeypatch)
     rows = queries.audit_search(s3_log, action="rare.action", sort="created_at", dir=direction)
+    assert read[0] == page
     assert [row["id"] for row in rows] == _expected(
         s3_log, "created_at", direction, action="rare.action"
     )
     assert len(rows) == page
-    assert read[0] <= matches + 1  # +1: an ascending run of equal stamps ends one key later

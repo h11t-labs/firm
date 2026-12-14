@@ -15,7 +15,7 @@ seal insertion, archive membership, deletion and atomic-or-recoverable floor adv
 and a durable prune intent. The verifier asks only for a storage snapshot.
 
 An adapter's `requires_entry_id` indicates whether unsigned writes also need a client identity.
-SQL preserves its historical unsigned NULL metadata; S3 uses the identity for retry claims.
+SQL preserves its historical unsigned NULL metadata; S3 uses it as the immutable object key.
 `stream` identifies the storage's native event namespace for archiving and outbox delivery;
 SQL uses `None` because its archive stream is supplied separately. These are persistence
 requirements, not alternate audit policy.
@@ -25,6 +25,26 @@ it. Tests exercise signing, history, sealing, verification and archive-before-pr
 wrapper that hides concrete adapter attributes. Storage-specific transaction, concurrency and
 crash-recovery behaviour still needs its own adapter tests. Schema tables remain SQL's supported
 read surface; the CLI and dashboard select storage without selecting another audit class.
+
+## Design decision: immutable S3 events and batch coordinates
+
+A stream needs stable integer coordinates for range MACs, anchors, exports and dashboard
+links. A counter assigned before publication makes a slow writer capable of arriving inside
+an already sealed range. A conditional PUT at the entry ULID commits all event bytes together.
+Discovery numbers only visible keys. Competing readers try to create the same next manifest.
+The loser reads the winner and refreshes membership before using those coordinates. A late
+event joins the next available batch, even when its ULID sorts earlier. Numeric mappings
+survive pruning to prevent id reuse. Ordering reflects discovery, not global wall time.
+
+This shifts work to readers. Search projections are disposable and every process can rebuild
+them from live objects. Verification and pruning always read the journal directly. Independent
+signed range seals authenticate the numeric ids and row MACs, preserving existing anchor and
+floor semantics. A missing intermediate manifest stops discovery. Store manifests with the
+same protection and backup policy as integrity records.
+
+`EventStore` covers normal operations. `StorageView` combines `VerificationStore`, `SealStore`,
+`RetentionStore` and `ArchiveLedger` within one consistency scope. SQL translates retryable
+transaction errors at its boundary. S3 retains durable intents across lease holders.
 
 ## Source organization
 
@@ -42,8 +62,12 @@ firm/audit/
       projections.py                   bounded SQL verification reads
       archive.py                       SQL archive ledger and restore
     s3/
-      store.py                         S3 objects, indexes and maintenance leases
-      queries.py                       S3 dashboard reads
+      store.py                         adapter and maintenance scopes
+      journal.py, layout.py, codec.py  immutable event bytes and coordinate manifests
+      indexes.py, queries.py           derived search index and dashboard
+      scope.py, lease.py               maintenance lease and shared resources
+      rows.py, seals.py                uncached projections and seal records
+      archive.py, retention.py         recoverable ledger and prune intents
       outbox.py                        optional transactional SQL-to-S3 delivery
   archive/
     store.py                           verified batch publication and archive reads

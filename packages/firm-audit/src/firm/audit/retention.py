@@ -32,13 +32,12 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from sqlalchemy.exc import DBAPIError
-
 from .._core.clock import now_utc
 from .._core.poller import InterruptiblePoller
 from . import integrity
 from .integrity import HmacSigner
 from .storage import StorageBusy
+from .storage.base import RetryableConflict
 from .verify import (
     _read_anchor,
     load_seal_records,
@@ -97,11 +96,9 @@ class Retention:
     def _run_plain(self, cutoff: datetime) -> int:
         total = 0
         offset = 0
-        schema_present: bool | None = None  # inspected once, on the first batch
         while True:
             with self.audit.storage.claim() as conn:
-                policy = conn.archive_policy(schema_present=schema_present)
-                schema_present = policy is not None
+                policy = conn.archive_policy()
                 rows = conn.expired_batch(cutoff, offset, _BATCH_SIZE)
                 if policy is not None and policy.stream:
                     # One unlocked eligibility read per batch; the archive tables never join the
@@ -114,7 +111,7 @@ class Retention:
                 offset += len(rows) - len(ids)
                 self.last_blocked_unarchived += len(rows) - len(ids)
                 if ids:
-                    conn.delete_rows(ids, archive_tables=policy is not None)
+                    conn.delete_rows(ids)
             total += len(ids)
             if len(rows) < _BATCH_SIZE:
                 self._alert_if_blocked_over_threshold()
@@ -124,9 +121,7 @@ class Retention:
         for attempt in range(_TRANSACTION_ATTEMPTS):
             try:
                 return self._run_aligned_once(cutoff)
-            except DBAPIError as exc:
-                if not _is_retryable_transaction_error(exc):
-                    raise
+            except RetryableConflict as exc:
                 if attempt + 1 == _TRANSACTION_ATTEMPTS:
                     self.audit.on_error(exc)
                     return 0
@@ -298,7 +293,6 @@ class Retention:
                     "key_id": seal_key.id,
                 },
                 through=through,
-                archive_tables=policy is not None,
             )
 
         return deleted
@@ -384,18 +378,3 @@ class RetentionLoop(InterruptiblePoller):
 
     def poll(self) -> int:
         return self.retention.run_once()
-
-
-def _is_retryable_transaction_error(exc: DBAPIError) -> bool:
-    """Recognize serialization/deadlock failures across supported DBAPI drivers."""
-    original = exc.orig
-    state = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
-    if state in {"40001", "40P01"}:
-        return True
-    args = getattr(original, "args", ())
-    if args and args[0] in {1205, 1213}:
-        return True
-    message = str(original).lower()
-    return any(
-        phrase in message for phrase in ("serialization failure", "deadlock", "database is locked")
-    )

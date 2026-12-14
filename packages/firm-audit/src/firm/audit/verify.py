@@ -38,6 +38,7 @@ from .storage import StorageBusy
 
 if TYPE_CHECKING:
     from .log import AuditLog
+    from .storage.base import VerificationStore
 
 
 _RETIRED_KEYS_ENV = "FIRM_AUDIT_RETIRED_KEYS"
@@ -111,7 +112,7 @@ class SealRecords(list[SealRecord]):
     capped: bool = False
 
 
-def load_seal_records(conn: Any) -> SealRecords:
+def load_seal_records(conn: VerificationStore) -> SealRecords:
     """All seal-side records from a storage view (activation, seals, floors)."""
     return conn.seal_records()
 
@@ -168,7 +169,7 @@ def _parse_seal_record(row: Any) -> SealRecord:
     )
 
 
-def _iter_rows(conn: Any, low: int, high: int | None) -> Iterator[Any]:
+def _iter_rows(conn: VerificationStore, low: int, high: int | None) -> Iterator[Any]:
     """Bounded event projections with id in ``(low, high]``, in id order, from a storage view."""
     return conn.iter_rows(low, high)
 
@@ -213,7 +214,7 @@ RowCallback = Callable[[Any, str], None]
 
 
 def classify_range(
-    conn: Any,
+    conn: VerificationStore,
     seal: SealRecord,
     boundary: int | None,
     keyring: dict[str, Key],
@@ -267,7 +268,7 @@ def classify_range(
 
 
 def range_is_prunable(
-    conn: Any,
+    conn: VerificationStore,
     seal: SealRecord,
     boundary: int | None,
     keyring: dict[str, Key],
@@ -845,7 +846,7 @@ class Verifier:
 
     def _reconcile_pending_prune(
         self,
-        conn: Any,
+        conn: VerificationStore,
         database_floor: int,
         floor: int,
         counters: _Counters,
@@ -913,7 +914,7 @@ class Verifier:
 
     def _check_missing_activation_guard(
         self,
-        conn: Any,
+        conn: VerificationStore,
         records: Sequence[SealRecord],
         *,
         anchor_configured: bool,
@@ -989,7 +990,7 @@ class Verifier:
 
     def _verify_one_range(
         self,
-        conn: Any,
+        conn: VerificationStore,
         record: SealRecord,
         boundary: int | None,
         keyring: dict[str, Key],
@@ -1021,7 +1022,7 @@ class Verifier:
 
     def _verify_legacy_prefix(
         self,
-        conn: Any,
+        conn: VerificationStore,
         floor: int,
         boundary: int | None,
         keyring: dict[str, Key],
@@ -1042,7 +1043,7 @@ class Verifier:
 
     def _verify_tail(
         self,
-        conn: Any,
+        conn: VerificationStore,
         max_covered: int,
         boundary: int | None,
         keyring: dict[str, Key],
@@ -1112,7 +1113,7 @@ class Verifier:
 
     def _check_pruned_region_empty(
         self,
-        conn: Any,
+        conn: VerificationStore,
         floor: int,
         counters: _Counters,
         findings: list[Finding],
@@ -1131,7 +1132,9 @@ class Verifier:
             )
             counters.tampered += 1
 
-    def _check_duplicates(self, conn: Any, counters: _Counters, findings: list[Finding]) -> None:
+    def _check_duplicates(
+        self, conn: VerificationStore, counters: _Counters, findings: list[Finding]
+    ) -> None:
         for entry_id in conn.duplicate_entry_ids(_MAX_FINDINGS):
             findings.append(
                 Finding(

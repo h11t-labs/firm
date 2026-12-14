@@ -142,7 +142,7 @@ def test_live_export_restore_and_sql_outbox(live, tmp_path):
         target.storage.close()
 
 
-def test_process_death_after_claim_converges_on_retry(live, tmp_path):
+def test_process_death_after_put_converges_on_retry(live, tmp_path):
     import subprocess
     import sys
 
@@ -168,18 +168,16 @@ from pathlib import Path
 from firm.audit import AuditLog, S3Storage, PreparedEvent
 log = AuditLog(storage=S3Storage(**json.loads(os.environ["FIRM_S3_PROCESS_CONFIG"])))
 event = PreparedEvent(**json.loads(Path(os.environ["FIRM_S3_PROCESS_EVENTFILE"]).read_text()))
-if os.getenv("FIRM_S3_CRASH_AFTER_CLAIM"):
-    original = log.storage._write_row
-    def crash(row):
-        os._exit(17)
-    log.storage._write_row = crash
+if os.getenv("FIRM_S3_CRASH_AFTER_PUT"):
+    log.write(event)
+    os._exit(17)
 receipt = log.write(event)
 print(json.dumps(receipt.key))
 log.close()
 """
     failed = subprocess.run(  # noqa: S603 - fixed interpreter/script, no shell
         [sys.executable, "-c", script],
-        env={**env, "FIRM_S3_CRASH_AFTER_CLAIM": "1"},
+        env={**env, "FIRM_S3_CRASH_AFTER_PUT": "1"},
         capture_output=True,
         timeout=60,
     )
@@ -200,3 +198,26 @@ log.close()
     assert all(p.returncode == 0 for p in completed), [p.stderr for p in completed]
     assert completed[0].stdout == completed[1].stdout
     assert [e["action"] for e in log.history()] == ["survives-process-loss"]
+
+
+def test_live_archive_guard_and_late_event_after_floor(live):
+    """Late publication must never put an earlier ULID below the retired boundary."""
+    from firm.audit.archive import Archiver
+
+    make, archive, *_ = live
+    log = make(mac_key=KEY, grace=0.0, max_age=3600.0)
+    old = now_utc() - timedelta(hours=4)
+    delayed = log.prepare("delayed", created_at=old)
+    log.write(log.prepare("published", created_at=old))
+    with patch("firm.audit.sealing.now_utc", lambda: now_utc() - timedelta(hours=2)):
+        assert log.sealer.run_once() == 1
+    worker = Archiver(log, archive)
+    worker.enable()
+    assert log.retention.run_once() == 0
+    receipt = worker.run_once()
+    assert archive.read(receipt)[0]["original_id"] == 1
+    assert log.retention.run_once() == 1
+    log.write(delayed)
+    assert log.history()[0]["id"] == 2
+    assert log.sealer.run_once() == 1
+    assert log.verify(full=True).outcome == "ok"

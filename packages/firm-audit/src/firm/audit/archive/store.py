@@ -48,10 +48,18 @@ def sql_entry(stream: str, row: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _decompress(compressed: bytes) -> bytes:
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as handle:
+            return handle.read(MAX_OBJECT_BYTES + 1)
+    except (OSError, EOFError) as exc:
+        raise ObjectConflict("invalid archive payload") from exc
+
+
 def row_entry(source: str, stream: str, row: dict[str, Any]) -> dict[str, Any]:
     """An archive entry for a stored row in SQL-column shape (an S3 event object): the stored
     JSON strings verbatim (row MACs cover their exact bytes) plus any signature columns."""
-    from ..storage.s3.store import row_dict
+    from ..storage.s3.codec import row_dict
 
     event = row_dict(row)
     if row.get("provenance") is not None:
@@ -70,7 +78,7 @@ def row_entry(source: str, stream: str, row: dict[str, Any]) -> dict[str, Any]:
 def _native_row(entry: dict[str, Any]) -> dict[str, Any]:
     """An archived S3 row back in storage shape, with its original id and signature."""
     from ..integrity import canonical_created_at
-    from ..storage.s3.store import ROW_FIELDS
+    from ..storage.s3.codec import ROW_FIELDS
 
     event = entry["event"]
     created = datetime.fromisoformat(event["created_at"])
@@ -80,8 +88,8 @@ def _native_row(entry: dict[str, Any]) -> dict[str, Any]:
         created_at=canonical_created_at(created),
         **(entry.get("integrity") or {}),
     )
-    if event.get("provenance") is not None:
-        row["provenance"] = event["provenance"]
+    if entry.get("provenance") is not None:
+        row["provenance"] = entry["provenance"]
     return row
 
 
@@ -189,7 +197,16 @@ class Archive:
         if len(raw) > MAX_OBJECT_BYTES:
             raise ValueError("archive decompressed size exceeds limit; use a smaller batch")
         blob = gzip.compress(raw, mtime=0)
-        payload = self.store.put(base + "data.jsonl.gz", blob, content_type="application/gzip")
+        key = base + "data.jsonl.gz"
+        try:
+            payload = self.store.put(key, blob, content_type="application/gzip")
+        except ObjectConflict:
+            # Python and zlib releases can encode identical input differently.
+            # Keep the winning version, but only for the exact frozen JSONL bytes.
+            stored, version = self.store.read(key)
+            if _decompress(stored) != raw:
+                raise
+            payload = Receipt(key, digest(stored), version)
         self.store.verify(payload)
         timestamps = [read_event(entry["event"])["created_at"] for entry in entries]
         manifest = {
@@ -330,14 +347,19 @@ class Archive:
         if receipt.key != self._base(manifest["batch_id"]) + "data.jsonl.gz":
             raise ValueError("archive data locator is outside batch")
         compressed = self.store.verify(receipt)
-        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as handle:
-            raw = handle.read(MAX_OBJECT_BYTES + 1)
+        raw = _decompress(compressed)
         if len(raw) > MAX_OBJECT_BYTES or digest(raw) != manifest["sha256"]:
             raise ObjectConflict("archive content digest or size mismatch")
         entries = [json.loads(line) for line in raw.splitlines()]
         self._validate_entries(entries)
         if len(entries) != manifest["count"]:
             raise ObjectConflict("archive count mismatch")
+        timestamps = [read_event(entry["event"])["created_at"] for entry in entries]
+        if (manifest.get("min_created_at"), manifest.get("max_created_at")) != (
+            min(timestamps).isoformat(),
+            max(timestamps).isoformat(),
+        ):
+            raise ObjectConflict("archive time range does not match its data")
         summary = _signing_summary(entries)
         if any(field in manifest and manifest[field] != value for field, value in summary.items()):
             raise ObjectConflict("archive signing summary does not match its data")

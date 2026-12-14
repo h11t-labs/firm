@@ -2,7 +2,7 @@
 
 The same `AuditLog` query and retention methods work with `SqlStorage` and `S3Storage`.
 SQL examples below use the existing `database_url` shorthand; see [S3 & archives](s3-and-archives.md)
-for S3 setup and its object indexes.
+for S3 setup and its derived search index.
 
 ## Querying with `history()`
 

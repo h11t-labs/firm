@@ -15,6 +15,7 @@ from sqlalchemy import Connection
 
 from ..object_store import Receipt
 from ..prepared import PreparedEvent
+from .models import ArchiveBatch, ArchivePolicy
 
 if TYPE_CHECKING:
     from ..verify import SealRecords
@@ -33,12 +34,30 @@ class StorageBusy(RuntimeError):
     """Another process holds the storage's maintenance lease (S3); SQL never raises it."""
 
 
-class StorageView(Protocol):
-    """Row, seal and archive operations inside one adapter-controlled consistency scope."""
+class RetryableConflict(RuntimeError):
+    """The storage rolled back a maintenance transaction that can be retried."""
+
+
+class VerificationStore(Protocol):
+    """Bounded projections and evidence for a verification pass."""
 
     def seal_records(self) -> SealRecords: ...
 
     def iter_rows(self, low: int, high: int | None) -> Iterator[Any]: ...
+
+    def any_row(self) -> bool: ...
+
+    def any_row_between(self, low: int, high: int) -> bool: ...
+
+    def rows_at_or_below(self, floor: int, limit: int) -> list[int]: ...
+
+    def duplicate_entry_ids(self, limit: int) -> list[str]: ...
+
+    def status_prior(self) -> Any: ...
+
+
+class SealStore(Protocol):
+    """Activation and independent range seals."""
 
     def any_seal_record(self) -> bool: ...
 
@@ -60,13 +79,9 @@ class StorageView(Protocol):
 
     def insert_seal(self, **values: Any) -> None: ...
 
-    def any_row(self) -> bool: ...
 
-    def any_row_between(self, low: int, high: int) -> bool: ...
-
-    def rows_at_or_below(self, floor: int, limit: int) -> list[int]: ...
-
-    def duplicate_entry_ids(self, limit: int) -> list[str]: ...
+class RetentionStore(Protocol):
+    """Expiry selection, eligibility and retirement in one consistency scope."""
 
     def has_expired(self, cutoff: datetime) -> bool: ...
 
@@ -74,43 +89,39 @@ class StorageView(Protocol):
 
     def rows_between(self, low: int, high: int) -> list[Any]: ...
 
-    def archive_policy(self, *, schema_present: bool | None = None) -> Any: ...
-
     def verified_ids(
         self, stream: str, rows: Sequence[Any], *, span: tuple[int, int] | None = None
     ) -> set[int]: ...
 
+    def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[Any]: ...
+
+    def delete_rows(self, ids: Sequence[int]) -> None: ...
+
+    def advance_floor(self, floor: dict[str, Any], *, through: int) -> int: ...
+
+
+class ArchiveLedger(Protocol):
+    """Durable reservations under the source's archive policy."""
+
+    def archive_policy(self) -> ArchivePolicy | None: ...
+
     def set_archive_policy(self, stream: str, destination: str) -> None: ...
 
-    def pending_archive_batch(self) -> tuple[str, str | None] | None: ...
+    def pending_archive_batch(self) -> ArchiveBatch | None: ...
 
     def unreserved_rows(self, limit: int) -> list[Any]: ...
 
     def archive_entry(self, stream: str, row: Any) -> dict[str, Any]: ...
 
-    def reserve_archive_batch(
-        self, batch_id: str, body: str, members: Sequence[dict[str, Any]]
-    ) -> None: ...
-
-    def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[Any]: ...
-
-    def delete_rows(self, ids: Sequence[int], *, archive_tables: bool) -> None: ...
-
-    def advance_floor(
-        self, floor: dict[str, Any], *, through: int, archive_tables: bool
-    ) -> int: ...
-
-    def status_prior(self) -> Any: ...
+    def reserve_archive_batch(self, batch: ArchiveBatch) -> None: ...
 
 
-class Storage(Protocol):
-    """Persistence required by AuditLog; keys and audit policy stay above this seam.
+class StorageView(VerificationStore, SealStore, RetentionStore, ArchiveLedger, Protocol):
+    """Operations on a single adapter-controlled consistency scope."""
 
-    record stores fully formed values, optionally in a caller transaction; write retries a
-    frozen event. history/get return decoded public events. Maintenance scopes expose the
-    existing row/seal/archive view operations, with consistency enforced by the adapter.
-    AuditLog closes its adapter; adapters must preserve caller-owned engines and SDK clients.
-    """
+
+class EventStore(Protocol):
+    """Event publication, retry and lookup."""
 
     @property
     def requires_entry_id(self) -> bool: ...
@@ -123,10 +134,9 @@ class Storage(Protocol):
         values: dict[str, Any],
         *,
         conn: Connection | None,
-        grace: float,
     ) -> Receipt | None: ...
 
-    def write(self, prepared: PreparedEvent, *, grace: float) -> int | Receipt: ...
+    def write(self, prepared: PreparedEvent) -> int | Receipt: ...
 
     def get(self, locator: int | Receipt | str) -> dict[str, Any] | None: ...
 
@@ -138,6 +148,16 @@ class Storage(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     def import_provenance(self, event_id: int) -> dict[str, Any] | None: ...
+
+
+class Storage(EventStore, Protocol):
+    """Persistence required by AuditLog; keys and audit policy stay above this seam.
+
+    record stores fully formed values, optionally in a caller transaction; write retries a
+    frozen event. history/get return decoded public events. Maintenance scopes expose the
+    existing row/seal/archive view operations, with consistency enforced by the adapter.
+    AuditLog closes its adapter; adapters must preserve caller-owned engines and SDK clients.
+    """
 
     def snapshot(self, *, write: bool = False) -> AbstractContextManager[StorageView]: ...
 

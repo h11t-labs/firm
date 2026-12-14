@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
 from itertools import takewhile
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Connection, delete, func, or_, select, update
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from ...._core.database import create_engine_for, dispose_engine, snapshot_transaction, transaction
 from ...._core.dialects import get_dialect
@@ -18,7 +19,8 @@ from ...._core.dialects.base import inserted_count
 from ... import events, schema
 from ...object_store import ObjectConflict, Receipt
 from ...prepared import PreparedEvent, decode_prepared
-from ..base import ACTIVATION_FROM_ID, STATUS_ID, SealConflict
+from ..base import ACTIVATION_FROM_ID, STATUS_ID, RetryableConflict, SealConflict
+from ..models import ArchiveBatch, ArchivePolicy
 
 if TYPE_CHECKING:
     from ...verify import SealRecords
@@ -35,6 +37,7 @@ class SqlView:
 
     def __init__(self, conn: Connection) -> None:
         self.conn = conn
+        self._archive_tables = False
 
     # -- seal records and rows ------------------------------------------------------------------
 
@@ -170,10 +173,12 @@ class SqlView:
 
     # -- archive-before-prune policy --------------------------------------------------------------
 
-    def archive_policy(self, *, schema_present: bool | None = None) -> Any:
+    def archive_policy(self) -> ArchivePolicy | None:
         from .archive import lock_policy
 
-        return lock_policy(self.conn, schema_present=schema_present)
+        policy = lock_policy(self.conn)
+        self._archive_tables = policy is not None
+        return None if policy is None else ArchivePolicy(policy.stream, policy.destination)
 
     def verified_ids(
         self, stream: str, rows: Sequence[Any], *, span: tuple[int, int] | None = None
@@ -187,7 +192,7 @@ class SqlView:
             update(schema.archive_policy).values(stream=stream, destination=destination)
         )
 
-    def pending_archive_batch(self) -> tuple[str, str | None] | None:
+    def pending_archive_batch(self) -> ArchiveBatch | None:
         """The oldest frozen-but-unpublished batch (locked), as ``(id, body)``."""
         batches = schema.archive_batches
         pending = self.conn.execute(
@@ -197,7 +202,11 @@ class SqlView:
             .limit(1)
             .with_for_update()
         ).first()
-        return None if pending is None else (pending.id, pending.body)
+        if pending is None:
+            return None
+        if pending.body is None:
+            raise ValueError("pending archive batch has no frozen input")
+        return ArchiveBatch(pending.id, pending.body)
 
     def unreserved_rows(self, limit: int) -> list[Any]:
         """Committed rows no batch has reserved yet, oldest id first, skipping locked rows."""
@@ -224,11 +233,11 @@ class SqlView:
 
         return source_entry(self.conn, stream, row)
 
-    def reserve_archive_batch(
-        self, batch_id: str, body: str, members: Sequence[dict[str, Any]]
-    ) -> None:
-        self.conn.execute(schema.archive_batches.insert().values(id=batch_id, body=body))
-        self.conn.execute(schema.archive_members.insert(), list(members))
+    def reserve_archive_batch(self, batch: ArchiveBatch) -> None:
+        self.conn.execute(schema.archive_batches.insert().values(id=batch.id, body=batch.body))
+        self.conn.execute(
+            schema.archive_members.insert(), [asdict(member) for member in batch.members()]
+        )
 
     # -- pruning ----------------------------------------------------------------------------------
 
@@ -244,9 +253,9 @@ class SqlView:
         )
         return list(self.conn.execute(stmt).all())
 
-    def delete_rows(self, ids: Sequence[int], *, archive_tables: bool) -> None:
+    def delete_rows(self, ids: Sequence[int]) -> None:
         self.conn.execute(delete(_audits).where(_audits.c.id.in_(ids)))
-        if archive_tables:
+        if self._archive_tables:
             self.conn.execute(
                 delete(schema.archive_imports).where(schema.archive_imports.c.event_id.in_(ids))
             )
@@ -254,12 +263,12 @@ class SqlView:
                 delete(schema.archive_members).where(schema.archive_members.c.event_id.in_(ids))
             )
 
-    def advance_floor(self, floor: dict[str, Any], *, through: int, archive_tables: bool) -> int:
+    def advance_floor(self, floor: dict[str, Any], *, through: int) -> int:
         """Insert the floor record, delete events and covered seals through ``through``, in this
         one transaction. Returns the number of events deleted."""
         self.conn.execute(_seals.insert().values(**floor))
         deleted = self.conn.execute(delete(_audits).where(_audits.c.id <= through)).rowcount
-        if archive_tables:
+        if self._archive_tables:
             self.conn.execute(
                 delete(schema.archive_imports).where(schema.archive_imports.c.event_id <= through)
             )
@@ -317,7 +326,6 @@ class SqlStorage:
         values: dict[str, Any],
         *,
         conn: Connection | None = None,
-        grace: float,
     ) -> None:
         """Insert the exact values already signed by the audit log."""
         if conn is not None:
@@ -326,7 +334,7 @@ class SqlStorage:
             with transaction(self.engine) as own:
                 own.execute(_audits.insert().values(**values))
 
-    def write(self, prepared: PreparedEvent, *, grace: float) -> int:
+    def write(self, prepared: PreparedEvent) -> int:
         """Idempotently insert a prepared event under its unique entry id, checking its bytes."""
         import json
 
@@ -392,8 +400,13 @@ class SqlStorage:
     @contextmanager
     def snapshot(self, *, write: bool = False) -> Generator[SqlView, None, None]:
         """One consistent snapshot (``write=True`` for the aligned prune's serializable write)."""
-        with snapshot_transaction(self.engine, write=write) as conn:
-            yield SqlView(conn)
+        try:
+            with snapshot_transaction(self.engine, write=write) as conn:
+                yield SqlView(conn)
+        except DBAPIError as exc:
+            if write and _is_retryable_transaction_error(exc):
+                raise RetryableConflict(str(exc)) from exc
+            raise
 
     @contextmanager
     def claim(self) -> Generator[SqlView, None, None]:
@@ -453,3 +466,18 @@ class SqlStorage:
         )
         with dialect.begin_claim_tx(self.engine) as conn:
             conn.execute(stmt)
+
+
+def _is_retryable_transaction_error(exc: DBAPIError) -> bool:
+    """Recognize serialization/deadlock failures across supported DBAPI drivers."""
+    original = exc.orig
+    state = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    if state in {"40001", "40P01"}:
+        return True
+    args = getattr(original, "args", ())
+    if args and args[0] in {1205, 1213}:
+        return True
+    message = str(original).lower()
+    return any(
+        phrase in message for phrase in ("serialization failure", "deadlock", "database is locked")
+    )

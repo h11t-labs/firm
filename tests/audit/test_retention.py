@@ -14,6 +14,7 @@ from firm._core.clock import now_utc
 from firm._core.database import transaction
 from firm.audit import AuditLog, schema
 from firm.audit.retention import RetentionLoop
+from firm.audit.storage.base import RetryableConflict
 
 _SECRET = "retention-secret-key-padding-0123456789"  # noqa: S105
 _SEAL_SECRET = "retention-seal-key-padding-012345678"  # noqa: S105
@@ -548,7 +549,7 @@ def test_aligned_prune_retries_serialization_failure(db_url: str, at_time, monke
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise OperationalError("prune", {}, RuntimeError("serialization failure"))
+                raise RetryableConflict("serialization failure")
             return original(cutoff)
 
         monkeypatch.setattr(audit.retention, "_run_aligned_once", flaky)
@@ -602,7 +603,7 @@ def test_persistent_serialization_failure_is_reported_not_raised(
         _seal_old(audit, at_time, "old")
 
         def fail(_cutoff):
-            raise OperationalError("prune", {}, RuntimeError("deadlock detected"))
+            raise RetryableConflict("deadlock detected")
 
         monkeypatch.setattr(audit.retention, "_run_aligned_once", fail)
         assert audit.retention.run_once() == 0

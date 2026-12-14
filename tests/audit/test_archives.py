@@ -375,9 +375,9 @@ def test_export_s3_reads_each_source_object_once(s3_log, archive, object_client)
         _backdated(s3_log, "copied")
     before = object_client.request_count
     receipt = archive.export_s3(s3_log, batch_id=str(uuid4()))
-    # 1 LIST + 10 GET observe the source once. Publication then costs 8: PUT input, GET input
+    # 2 LIST + 1 batch PUT + 10 event GETs. Publication then costs 8: PUT input, GET input
     # (resume), PUT data, GET data (verify), PUT manifest, and the read-back of manifest + data.
-    assert object_client.request_count - before == 1 + 10 + 8
+    assert object_client.request_count - before == 3 + 10 + 8
     assert len(archive.read(receipt)) == 10
 
 

@@ -1313,10 +1313,10 @@ def s3_source(log: Any) -> dict[str, Any]:
     return _source_view(
         "cloud",
         "S3",
-        "stored as objects; counts and sorts read index objects",
+        "one immutable object per event",
         log.storage.store,
         ("stream", f"…{log.storage.stream[-4:]}"),
-        hint="Ids come from one compare-and-swap counter; sealing, retention and verification "
+        hint="Batches assign IDs. Sealing, retention and verification "
         "run under one maintenance lease",
     )
 

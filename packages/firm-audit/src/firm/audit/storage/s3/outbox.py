@@ -63,7 +63,7 @@ def flush(engine: Engine, log: AuditLog, *, limit: int = 1000) -> int:
         raise ValueError("this storage does not use a transactional outbox")
     with engine.connect() as conn:
         rows = conn.execute(
-            select(_outbox.c.id, _outbox.c.body)
+            select(_outbox.c.id, _outbox.c.entry_id, _outbox.c.body)
             .where(_outbox.c.stream == stream)
             .order_by(_outbox.c.id)
             .limit(limit)
@@ -72,8 +72,15 @@ def flush(engine: Engine, log: AuditLog, *, limit: int = 1000) -> int:
     for row in rows:
         log.write(PreparedEvent(row.body))
         with engine.begin() as conn:
-            conn.execute(delete(_outbox).where(_outbox.c.id == row.id))
-        published += 1
+            # SQLite may have reused this id after another relay removed our event.
+            result = conn.execute(
+                delete(_outbox).where(
+                    _outbox.c.id == row.id,
+                    _outbox.c.entry_id == row.entry_id,
+                    _outbox.c.stream == stream,
+                )
+            )
+            published += result.rowcount
     return published
 
 

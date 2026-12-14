@@ -148,27 +148,34 @@ def test_concurrent_retries_of_one_event_write_it_once(object_client):
     assert len(receipts) == 1 and len(log.history()) == 1
 
 
-def test_a_stale_claim_without_event_takes_a_fresh_id(object_client):
-    log = _log(object_client, grace=0.0)
+def test_one_conditional_put_and_no_counter(object_client):
+    log = _log(object_client)
     prepared = log.prepare("crashed")
-    # A writer claimed id 1 for this event and died before writing it.
-    entry = prepared.entry_id
-    old = (now_utc() - timedelta(minutes=5)).isoformat()
-    claim = log.storage.layout.entry(entry)
-    object_client.put_object(Bucket="events", Key=claim, Body=canonical({"id": 1, "at": old}))
-    object_client.put_object(Bucket="events", Key=log.storage.layout.seq, Body=b'{"next":2}')
-    log.write(prepared)
-    assert [e["id"] for e in log.history()] == [2]  # id 1 stays a gap, like a rolled-back insert
+    before = object_client.request_count
+    receipt = log.write(prepared)
+    assert object_client.request_count == before + 1
+    assert receipt.key.endswith(f"/events/{prepared.entry_id}.json")
+    assert object_client.objects[("events", receipt.key)] == [prepared.body.encode()]
+    assert log.get(receipt)["id"] == 1
+
+
+def test_unreconciled_timeout_exposes_original_token(object_client):
+    log = _log(object_client)
+    prepared = log.prepare("timeout")
+    object_client.fail_key = "/events/"
+    with pytest.raises(UnknownEventOutcome) as caught:
+        log.write(prepared)
+    assert caught.value.prepared == prepared
+    object_client.fail_key = None
+    log.write(caught.value.prepared)
+    assert len(log.history()) == 1
 
 
 def test_timeout_after_success_reconciles(object_client):
     log = _log(object_client)
     prepared = log.prepare("timeout")
     object_client.fail_after_put = True
-    with pytest.raises(UnknownEventOutcome) as caught:
-        log.write(prepared)
-    assert caught.value.prepared == prepared
-    log.write(caught.value.prepared)
+    assert log.write(prepared) == log.write(prepared)
     assert len(log.history()) == 1
 
 

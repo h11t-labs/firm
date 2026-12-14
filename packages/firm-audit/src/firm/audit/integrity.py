@@ -500,3 +500,28 @@ def new_ulid(now: datetime | None = None) -> str:
     epoch_ms = int(moment.timestamp() * 1000) & ((1 << _TIMESTAMP_BITS) - 1)
     value = (epoch_ms << _RANDOM_BITS) | secrets.randbits(_RANDOM_BITS)
     return _encode_crockford(value, _ULID_LENGTH)
+
+
+class EntryIds:
+    """Monotonic ULIDs for events prepared by one log, including backdated imports."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self._lock = threading.Lock()
+        self._last = -1
+        self._pid = 0
+
+    def next(self) -> str:
+        import os
+        import time
+
+        with self._lock:
+            pid = os.getpid()
+            stamp = time.time_ns() // 1_000_000
+            if pid != self._pid or stamp > self._last >> _RANDOM_BITS:
+                self._last = (stamp << _RANDOM_BITS) | secrets.randbits(_RANDOM_BITS)
+                self._pid = pid
+            else:
+                self._last += 1
+            return _encode_crockford(self._last, _ULID_LENGTH)

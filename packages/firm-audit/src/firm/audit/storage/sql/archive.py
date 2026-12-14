@@ -16,15 +16,9 @@ from ...log import AuditLog
 from ...object_store import Receipt, digest
 
 
-def lock_policy(conn: Connection, *, schema_present: bool | None = None) -> Any:
-    """Serialize policy activation, selection, and pruning on one tiny coordination row.
-
-    ``schema_present`` lets a caller that opens one transaction per batch inspect the schema
-    once instead of on every iteration; ``None`` inspects here.
-    """
-    if schema_present is None:
-        schema_present = inspect(conn).has_table(schema.archive_policy.name)
-    if not schema_present:
+def lock_policy(conn: Connection) -> Any:
+    """Serialize activation, selection and pruning on the policy row when present."""
+    if not inspect(conn).has_table(schema.archive_policy.name):
         return None  # An existing pre-archive deployment remains supported.
     policy = conn.execute(
         select(schema.archive_policy).where(schema.archive_policy.c.id == "1").with_for_update()

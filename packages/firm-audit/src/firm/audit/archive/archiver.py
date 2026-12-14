@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from typing import Any
+from typing import TYPE_CHECKING
 
 from ..event_format import canonical, uuid_text
 from ..object_store import ObjectConflict, Receipt
-from .store import Archive, fingerprint
+from ..storage.models import ArchiveBatch, ArchivePolicy
+from .store import Archive
+
+if TYPE_CHECKING:
+    from ..log import AuditLog
 
 
 class Archiver:
@@ -20,7 +24,7 @@ class Archiver:
     under its own stream; a SQL log names one.
     """
 
-    def __init__(self, audit: Any, archive: Archive, *, stream: str | None = None) -> None:
+    def __init__(self, audit: AuditLog, archive: Archive, *, stream: str | None = None) -> None:
         own = audit.storage.stream
         if stream is None and own is None:
             raise ValueError("a SQL audit log needs an archive stream")
@@ -43,7 +47,7 @@ class Archiver:
                 raise ValueError("archive policy already belongs to another stream/destination")
             conn.set_archive_policy(self.stream, self.archive.store.identity)
 
-    def _require_policy(self, policy: Any) -> None:
+    def _require_policy(self, policy: ArchivePolicy | None) -> None:
         if (
             policy is None
             or policy.stream != self.stream
@@ -63,39 +67,21 @@ class Archiver:
             raise ValueError("invalid batch/discovery limits")
         with self.audit.storage.claim() as conn:
             self._require_policy(conn.archive_policy())
-            pending = conn.pending_archive_batch()
-            if pending is not None:
-                batch_id, body = pending
-                if body is None:
-                    raise ValueError("pending archive batch has no frozen input")
-            else:
+            batch = conn.pending_archive_batch()
+            if batch is None:
                 entries = [
                     conn.archive_entry(self.stream, row) for row in conn.unreserved_rows(batch_size)
                 ]
                 if not entries:
                     return None
-                batch_id = str(uuid4())
-                body = canonical(entries).decode()
-                # Reject oversized input before committing an unrecoverable pending batch.
-                if len(body.encode()) > 8 * 1024 * 1024:
-                    raise ValueError("batch exceeds 8 MiB; reduce batch_size")
-                conn.reserve_archive_batch(
-                    batch_id,
-                    body,
-                    [
-                        {
-                            "fingerprint": fingerprint(entry),
-                            "event_id": entry["original_id"],
-                            "batch_id": batch_id,
-                        }
-                        for entry in entries
-                    ],
-                )
-        entries = json.loads(body)
+                batch = ArchiveBatch.freeze(str(uuid4()), entries)
+                conn.reserve_archive_batch(batch)
+        batch_id = batch.id
+        entries = json.loads(batch.body)
         receipt = self.archive.publish(
             entries,
             batch_id=batch_id,
-            scope={"kind": "exact-sql-membership", "stream": self.stream},
+            scope={"kind": "exact-membership", "stream": self.stream},
         )
         verified = self.archive.read(receipt)
         if canonical(verified) != canonical(entries):

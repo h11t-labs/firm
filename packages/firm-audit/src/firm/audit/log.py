@@ -16,7 +16,7 @@ from .._core.poller import default_on_error
 from . import events
 from .event_format import uuid_text
 from .events import Reference
-from .integrity import Key, load_key
+from .integrity import EntryIds, Key, load_key
 from .object_store import Receipt
 from .prepared import PreparedEvent, freeze_values
 from .retention import Retention, RetentionLoop
@@ -148,6 +148,7 @@ class AuditLog:
             )
         )
         self._closed = False
+        self._entry_ids = EntryIds()
         self._outbox_loop = None
         self._loop = None
         self._seal_loop = None
@@ -214,9 +215,9 @@ class AuditLog:
             correlation_id=correlation_id,
             context=context,
             key=self._key,
-            identity=self.storage.requires_entry_id,
+            identity=self._entry_ids.next() if self.storage.requires_entry_id else None,
         )
-        return self.storage.record(values, conn=conn, grace=self.grace)
+        return self.storage.record(values, conn=conn)
 
     def prepare(
         self,
@@ -242,7 +243,7 @@ class AuditLog:
             context=context,
             key=self._key,
             created_at=created_at,
-            identity=True,
+            identity=self._entry_ids.next(),
         )
         if provenance is not None:
             if provenance.get("source") not in {"sql", "s3"} or not isinstance(
@@ -255,7 +256,7 @@ class AuditLog:
 
     def write(self, prepared: PreparedEvent) -> int | Receipt:
         """Persist frozen bytes idempotently; return the SQL id or S3 object receipt."""
-        return self.storage.write(prepared, grace=self.grace)
+        return self.storage.write(prepared)
 
     def get(self, locator: int | Receipt | str) -> dict[str, Any] | None:
         """Fetch an event by id, or an S3 receipt/key when using object storage."""

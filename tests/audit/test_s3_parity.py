@@ -115,10 +115,8 @@ class S3Side:
         self.layout = self.log.storage.layout
 
     def _event_key(self, event_id):
-        prefix = f"{self.layout.events}{event_id:020d}-"
-        return next(
-            k for (_, k), v in self.client.objects.items() if k.startswith(prefix) and v[-1]
-        )
+        ref = next(r for r in self.log.storage.journal.entries() if r.id == event_id)
+        return self.layout.event(ref.entry_id)
 
     def _put(self, key, value):
         self.client.put_object(Bucket="events", Key=key, Body=canonical(value))
@@ -136,7 +134,10 @@ class S3Side:
     def copy_row(self, source_id, new_id, *, entry_id=None):
         row = json.loads(self.client.objects[("events", self._event_key(source_id))][-1])
         entry = entry_id or FORGED
-        self._put(self.layout.event(new_id, entry), {**row, "id": new_id, "entry_id": entry})
+        self._put(self.layout.event(entry), {**row, "entry_id": entry})
+        key = next(self.log.storage.store.iter_keys(self.layout.batches))
+        page = json.loads(self.client.objects[("events", key)][-1])
+        self._put(key, sorted([pair for pair in page if pair[0] != new_id] + [[new_id, entry]]))
 
     def _records(self, kind):
         found = []

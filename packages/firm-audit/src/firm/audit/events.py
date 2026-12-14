@@ -151,7 +151,7 @@ def build_values(
     context: dict[str, Any] | None = None,
     key: Key | None = None,
     created_at: datetime | None = None,
-    identity: bool = False,
+    identity: str | None = None,
 ) -> dict[str, Any]:
     """Normalize, timestamp and sign once, independently of storage."""
     if not isinstance(action, str):
@@ -179,7 +179,7 @@ def build_values(
         "created_at": stamp,
     }
     if key is not None or identity:
-        values["entry_id"] = new_ulid(stamp)
+        values["entry_id"] = identity or new_ulid(stamp)
     if key is not None:
         _validate_signed_lengths(values)
         entry_id = values["entry_id"]

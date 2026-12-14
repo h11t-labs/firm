@@ -39,10 +39,10 @@ buckets, configure versioning or Object Lock, or change lifecycle rules.
 
 Three things differ from SQL, and each is a deliberate consequence of having no database:
 
-- **Ids come from one counter per stream.** Every event takes the next integer id with one
-  compare-and-swap (`If-Match`) on a small counter object, so ids are sequential like a SQL
-  primary key. The counter bounds write throughput per stream (one round trip per event, with
-  retries under contention); use several streams for independent high-volume writers.
+- **One conditional PUT commits an event.** The entry ULID identifies the object.
+  Readers assign numeric ids to visible entries in immutable batches of up to 1,000.
+  Within a batch, ULID order breaks ties between writers. A late event joins a later batch.
+  Numeric ids give stable discovery order across replicas, not a global commit timestamp.
 - **Maintenance runs under one lease.** Sealing, retention and verification take an exclusive
   lease object (compare-and-swap with a time-to-live) instead of SQL transactions and row locks.
   Recording never needs it. A sealer or pruner that finds the lease busy skips that round;
@@ -74,10 +74,11 @@ log.close()
 ```
 
 `history()` takes the same filters as `AuditLog.history()` (subject/actor in either form,
-action, correlation id, `since`, `limit`) and returns the same dicts, newest first. Each filter
-reads its own index objects, so a filtered query reads only matching rows; `since` is exact even
-for events published late through the outbox. `get(id)` reads one event; `get(receipt)` also
-checks the stored digest.
+action, correlation id, `since`, `limit`) and returns the same dicts, highest id first.
+The process builds a search index from event objects on demand. A fresh listing determines
+which events are present. `since` uses the recorded timestamp, including for delayed outbox
+events. `get(receipt)` checks the stored digest. See [request costs](#storage-layout-and-costs)
+before choosing this backend for large searchable histories.
 
 ### Durable retries
 
@@ -103,11 +104,11 @@ log.close()
 ```
 
 The body must keep the exact bytes `prepare()` produced; a reformatted body is rejected. The
-event's signature and timestamp are fixed at prepare time; its id is taken when it is first
-written. A timeout or outage raises `UnknownEventOutcome` carrying the prepared event;
-permission and configuration errors surface as they are. If a writer dies after claiming an id
-but before writing the event, a retry within `grace` finishes that id; a later retry takes a
-fresh one (the old id stays a gap, like a rolled-back SQL insert).
+event's identity, signature and timestamp are fixed at prepare time. If a timeout follows
+a successful PUT, the client can reconcile it by reading the same bytes. An ambiguous
+outcome raises `UnknownEventOutcome` carrying the prepared event. Permission and configuration
+errors surface directly. Keep the retry horizon shorter than retention. Replaying a token
+after the event was pruned can recreate the object below a signed floor.
 
 ### Recording inside your transaction
 
@@ -152,55 +153,40 @@ pruned = log.retention.run_once()
 log.close()
 ```
 
-Rows are stored with the SQL columns verbatim (entry id, stored JSON, timestamp, row MAC, key
-id), so a row MAC is the same recipe as in SQL. The sealer's `grace` assumption carries over:
-a write must finish within `grace` of taking its id, or a sealed range may already cover it.
-Sealing stops at the first row that has not settled, so a late write with an old `created_at`
-(a prepared event retried later, an outbox relay that fell behind) never pulls fresher lower ids
-into a seal. That row is eligible as soon as it lands, though, so `grace` does not shield a lower
-id still in flight at that moment: see [sizing the grace window](tamper-evidence.md#sizing-the-grace-window).
-Retiring a range touches many objects, so the floor advance is recorded as an intent first
-and finished by whichever process next holds the lease; a crash mid-way never leaves a false
-TAMPERED behind.
-
-Two things an attacker with write access to the bucket can do that SQL's constraints would stop:
-write an event at an existing entry id (reported as a replay by the same duplicate check SQL
-has), or edit an index object, which can hide an event from `history()`. Verification never
-reads indexes: it reads every event object directly. Deleting objects is detected exactly as in
-SQL (seals, and an anchor for whole ranges); Object Lock and versioning prevent it.
+The row MAC covers the same stored values as SQL. Batch assignment happens after publication,
+so an unfinished PUT cannot reserve a position inside a sealed range. The sealer still waits
+for the settled prefix and uses the same signed ranges, activation boundary and anchors.
+Verification reads original events independently of the search cache. A durable prune intent
+lets the next lease holder finish interrupted floor advances. Protect both events and
+coordinate manifests against replacement and deletion. An external anchor is needed to
+detect loss of entire sealed ranges. Deletion before sealing can go undetected.
 
 ## Storage layout and costs
 
-Everything for one stream lives under `{prefix}/streams/v1/{stream}/` in your bucket (`prefix`
-defaults to `firm-audit`). S3 lists keys in ascending order and cannot query, so each way of
-finding or ordering events has its own index folder, as a SQL table has its own indexes:
+One stream lives under `{prefix}/streams/v2/{stream}/`. The default prefix is `firm-audit`.
+This replaces the unreleased v1 stream layout. There is no automatic conversion.
+Archives still live under `{prefix}/archives/v1/{batch}/`.
 
-| Folder | Holds |
+| Folder | Contents |
 | --- | --- |
-| `events/` | one object per event: the row itself |
-| `seals/` | activation, seal and floor records |
-| `state/` | the id counter, the maintenance lease, the verify status, a floor advance in progress |
-| `index/` | `by-id/` and `by-time/` (newest first), `by-time-asc/` (oldest first, for retention), `by-field/` (one per filter value), `entries/` (each write's id claim), `unsigned/` (the activation boundary) |
-| `archive-ledger/` | what was archived, for the archive-before-prune guard, when enabled |
+| `events/` | One immutable prepared body per entry ULID |
+| `batches/` | Immutable numeric id to entry ULID mappings, retained after event expiry |
+| `seals/` | Signed activation, range seals and floors |
+| `state/` | Maintenance lease, verification status and pending prune intent |
+| `archive-ledger/` | Archive policy, pending input, membership, receipts and acknowledgements |
 
-Archives live apart, under `{prefix}/archives/v1/{batch}/`.
-
-Request costs, so you can size them against your volumes:
-
-- **Recording:** 10 requests for an event with only an action, up to 17 with a subject, actor
-  and correlation id (counter read and swap, id claim, the event object, and one index object
-  per indexed value).
-- **History:** one LIST per 1,000 index entries plus one GET per row read. A filter with its own
-  index reads only matching rows.
-- **Dashboard totals:** one LIST per 1,000 events (keys only). The default `created_at`/`id`
-  sorts stream from an index and stop at the page's last match; any other sort, or more than one
-  filter, reads the newest 10,000 matching rows and sorts those. A filter's count and pages also
-  check that each match still has its event, with one LIST per 1,000 events between the
-  matches' lowest and highest id: cheap when they are recent or close together, a walk over the
-  events in between when they are years apart.
-- **Sealing:** one GET per row sealed. **Full verification:** one GET per event, read in
-  parallel (`workers`, default 16). Incremental verification reads the unsealed tail plus its
-  share of sealed ranges, like SQL.
+- **Recording** costs one conditional PUT per new event. Retries may require a GET.
+- **Discovery** lists event and batch keys (up to 1,000 per LIST), reads batch manifests and
+  conditionally creates one manifest per group of up to 1,000 newly discovered entries.
+  Readers may therefore need PUT access to `batches/`. Numeric mappings are durable evidence.
+  Back them up alongside seals. An event-only restore starts with fresh integrity state.
+- **History and dashboard** build a local index of timestamps and filter fields with a GET
+  per uncached event, then read the selected payloads. The cache holds up to 50,000 entries
+  per adapter. Listings and search results use memory proportional to stream size. Frequent
+  cold starts and large histories can make reads expensive. Use SQL for intensive querying.
+  All dashboard sorts cover every match. Unfiltered history fetches only the requested payloads.
+- **Maintenance** bypasses the index. Verification, sealing and retention can scan the
+  stream repeatedly. Parallel reads use `workers` (default 16).
 
 ## Copy-only archival
 
@@ -212,7 +198,7 @@ row's signature.
 Publication freezes input first, writes data next, verifies it, and publishes the manifest last.
 Readers accept only complete manifests. Interrupted publication can resume using the same
 batch ID. Staged input is retained for recovery and counts toward storage cost; it can contain
-uncompressed payloads. Copy-only export leaves the source untouched.
+uncompressed payloads. Copy-only export retains the source events. S3 discovery can assign batch coordinates.
 
 ```python
 from uuid import uuid4
@@ -335,13 +321,15 @@ One `run_once()` does the following:
 
 1. Under the source's transaction or S3 lease, resume a pending batch or select up to
    `batch_size` unreserved events (default 100, maximum 1,000). Freeze their exact payloads,
-   identities and row signatures, and persist batch membership with content fingerprints.
+   identities and row signatures. On S3, a single pending object holds the complete input
+   before any membership keys are written. A restart recreates any missing keys.
 2. Release that source scope and publish `input.json`, then `data.jsonl.gz`, then
    `manifest.json` under one batch UUID. Verify stored payload hashes before completing the
    manifest. Retrying a batch uses the same frozen input and conditional object writes.
 3. Read the completed batch back and compare it with the reserved input. Only then acknowledge
    the batch in the source's ledger. A crash before acknowledgement leaves a pending batch
-   that a later run resumes; it does not make those events prunable.
+   that a later run resumes. S3 persists the verified receipt before creating the acknowledgement
+   marker and removing the pending object. Recovery can replay both steps from the receipt.
 4. A separate retention run checks age, exact content fingerprints and acknowledged membership.
    With signing enabled it also applies the usual seal verification and floor rules.
 
@@ -426,9 +414,11 @@ programmatically, alongside any SQL URLs.
 
 Replicas need SDK credentials, the bucket/stream/prefix configuration, and `FIRM_AUDIT_KEY` from
 a secret store when rows are signed. Use workload identity and prefix-scoped permissions:
-recording needs GET and PUT on the stream prefix; history, sealing, verification and the
-dashboard also need LIST; only the process that runs retention needs DELETE; exporters need read
-access to the source plus PUT, GET and LIST on the archive destination. Persist retry tokens in
+recording needs PUT and retry reconciliation needs GET on event keys. Discovery (including
+the dashboard and exporters) needs LIST, GET and conditional PUT on batch manifests.
+Maintenance needs write access to its state and seals. Grant DELETE for retention and for
+completing pending prune intents, and allow archivers to manage their ledger including
+pending-object cleanup. Archive destinations need PUT, GET and LIST. Persist retry tokens in
 application request state, never only on the pod filesystem.
 
 The provider must support lexicographic LIST with `StartAfter`, conditional creation

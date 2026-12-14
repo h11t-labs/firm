@@ -19,10 +19,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   It supports the same `record()`,
   `history()` (every filter, exact `since`), sequential ids, row MACs, sealing, anchors,
   `verify()`, retention and background loops — the sealer, verifier and retention code is shared
-  through a storage seam. Ids come from one compare-and-swap counter per stream; maintenance runs
+  through a storage seam. One conditional PUT commits an event. Batches assign ids. Maintenance runs
   under one lease (`StorageBusy`). `prepare()`/`write()` give idempotent retries across processes
   (`UnknownEventOutcome`), and `firm-audit s3` has the SQL commands' counterparts. Objects live
-  under `{prefix}/streams/v1/{stream}/` (`events/`, `seals/`, `state/`, `index/`,
+  under `{prefix}/streams/v2/{stream}/` (`events/`, `seals/`, `state/`, `batches/`,
   `archive-ledger/`), archives under `{prefix}/archives/v1/`.
 - `AuditLog.prepare()` / `write()` also support SQL with idempotent insertion under the unique
   entry id; retries of changed bytes or provenance are rejected. `get()` and `import_provenance()`

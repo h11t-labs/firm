@@ -22,7 +22,7 @@ import fcntl
 import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .._core.clock import now_utc
 from .._core.poller import InterruptiblePoller
@@ -39,6 +39,7 @@ from .verify import (
 
 if TYPE_CHECKING:
     from .log import AuditLog
+    from .storage.base import SealStore
 
 # A real event id is positive. Reserving this unique ``from_id`` gives concurrent activation
 # attempts the same database arbiter as concurrent range seals without adding another table/index.
@@ -222,7 +223,7 @@ class Sealer:
 
     def _insert_seal(
         self,
-        conn: Any,
+        conn: SealStore,
         key: Key,
         *,
         from_id: int,

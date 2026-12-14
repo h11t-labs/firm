@@ -45,7 +45,7 @@ class OpaqueStorage:
         self._adapter = adapter
 
     def __getattr__(self, name):
-        if name in Storage.__dict__:
+        if any(name in cls.__dict__ for cls in Storage.__mro__):
             return getattr(self._adapter, name)
         raise AttributeError(name)
 
