@@ -39,10 +39,9 @@ buckets, configure versioning or Object Lock, or change lifecycle rules.
 
 Three things differ from SQL, and each is a deliberate consequence of having no database:
 
-- **One conditional PUT commits an event.** The entry ULID identifies the object.
-  Readers assign numeric ids to visible entries in immutable batches of up to 1,000.
-  Within a batch, ULID order breaks ties between writers. A late event joins a later batch.
-  Numeric ids give stable discovery order across replicas, not a global commit timestamp.
+- **Writers publish the id and search fields together.** A conditional page update makes
+  the event visible. Concurrent writers retry against the winning page. A late writer
+  gets a later id even if it prepared its event earlier. Readers need only GET and LIST.
 - **Maintenance runs under one lease.** Sealing, retention and verification take an exclusive
   lease object (compare-and-swap with a time-to-live) instead of SQL transactions and row locks.
   Recording never needs it. A sealer or pruner that finds the lease busy skips that round;
@@ -75,28 +74,22 @@ log.close()
 
 `history()` takes the same filters as `AuditLog.history()` (subject/actor in either form,
 action, correlation id, `since`, `limit`) and returns the same dicts, highest id first.
-The process builds a search index from event objects on demand. A fresh listing determines
-which events are present. `since` uses the recorded timestamp, including for delayed outbox
+`since` uses the recorded timestamp, including for delayed outbox
 events. `get(receipt)` checks the stored digest. See [request costs](#storage-layout-and-costs)
 before choosing this backend for large searchable histories.
 
 ### Sharing the search index between pods
 
-Run `firm-audit s3 --bucket events --stream STREAM_UUID refresh-index` periodically
-(for example from a Kubernetes CronJob), or call `storage.refresh_index()` on an
-`S3Storage` instance. The result counts pages written. The first run reads each event.
-Later runs read existing pages and fetch missing or changed events. They take the stream
-maintenance lease and can finish an interrupted prune. Schedule them away from long verifies.
+Every writer maintains the index. A new pod can query it immediately. Each page holds
+up to 256 ids with plaintext timestamps, actions, actor and subject identities,
+correlation ids and reference pairs. Protect these pages like the events. Hashed
+lookup keys reveal repeated values and can be guessed for low-cardinality identifiers.
 
-Each page covers up to 512 consecutive ids. Queries compare the id, ULID and current event
-ETag before using a projection. Missing, stale or damaged entries fall back to the original
-event. A failed refresh can be retried. New events remain searchable between runs.
-The index contains plaintext timestamps, actions, actor and subject identities, correlation
-ids and reference pairs. Protect it like the events. Checksums detect accidental corruption.
-Anyone with write access to the index can influence search results. Verification reads the
-original events independently. Restrict PUT on `search/v1/` to maintenance, allow LIST and
-GET for search, and allow deletion for pruning. Pruning drops affected pages before events.
-In versioned buckets apply your retention policy to noncurrent index versions too.
+Use `firm-audit s3 --bucket events --stream STREAM_UUID refresh-index` or
+`storage.refresh_index()` for repair. This takes the maintenance lease, reads active
+event bodies, recreates missing lookup keys and repairs projections for matching ETags.
+It returns the number of pages rewritten. It cannot reconstruct missing id assignments.
+A concurrent append can win a page update during repair. Repeat repair if necessary.
 
 ### Durable retries
 
@@ -125,8 +118,10 @@ The body must keep the exact bytes `prepare()` produced; a reformatted body is r
 event's identity, signature and timestamp are fixed at prepare time. If a timeout follows
 a successful PUT, the client can reconcile it by reading the same bytes. An ambiguous
 outcome raises `UnknownEventOutcome` carrying the prepared event. Permission and configuration
-errors surface directly. Keep the retry horizon shorter than retention. Replaying a token
-after the event was pruned can recreate the object below a signed floor.
+errors surface directly. Retry with the same bytes even after a pod restart. A committed
+entry keeps its coordinate and digest after pruning. Replaying it returns the original
+receipt without restoring the event. An interrupted write can leave an unpublished body
+until you retry it. Keep the token durably until the write succeeds.
 
 ### Recording inside your transaction
 
@@ -171,44 +166,47 @@ pruned = log.retention.run_once()
 log.close()
 ```
 
-The row MAC covers the same stored values as SQL. Batch assignment happens after publication,
-so an unfinished PUT cannot reserve a position inside a sealed range. The sealer still waits
-for the settled prefix and uses the same signed ranges, activation boundary and anchors.
-Verification reads original events independently of the search cache. A durable prune intent
-lets the next lease holder finish interrupted floor advances. Protect both events and
-coordinate manifests against replacement and deletion. An external anchor is needed to
+The row MAC covers the same stored values as SQL. Publishing the id after the body
+prevents an unfinished write from landing inside a sealed range. Verification reads the
+original bodies independently of search fields. Seals bind numeric ids and row MACs.
+Search fields and lookup keys are unsigned. Anyone able to modify them can affect results.
+Protect the pages against deletion and unauthorized changes. Use an external anchor to
 detect loss of entire sealed ranges. Deletion before sealing can go undetected.
 
 ## Storage layout and costs
 
-One stream lives under `{prefix}/streams/v2/{stream}/`. The default prefix is `firm-audit`.
-This replaces the unreleased v1 stream layout. There is no automatic conversion.
-Archives still live under `{prefix}/archives/v1/{batch}/`.
+Streams live under `{prefix}/streams/v3/{stream}/`. The default prefix is `firm-audit`.
+Earlier unreleased layouts are invisible to v3. Export with the old code before switching
+and restore to an unused stream if needed. Archives still use `{prefix}/archives/v1/{batch}/`.
 
 | Folder | Contents |
 | --- | --- |
-| `events/` | One immutable prepared body per entry ULID |
-| `batches/` | Immutable numeric id to entry ULID mappings, retained after event expiry |
-| `search/v1/` | Optional, disposable search pages shared by readers |
+| `tickets/` | Earliest possible page and body digest per entry ULID |
+| `events/` | One prepared body per entry, replaced by an empty object on pruning |
+| `batches/` | Numeric coordinates, versions, ETags and exact search fields |
+| `targets/` | Candidate pages for an object, actor or correlation id |
 | `seals/` | Signed activation, range seals and floors |
-| `state/` | Maintenance lease, verification status and pending prune intent |
+| `state/` | Page hint, maintenance lease, verification status and pending prune intent |
 | `archive-ledger/` | Archive policy, pending input, membership, receipts and acknowledgements |
 
-- **Recording** costs one conditional PUT per new event. Retries may require a GET.
-- **Discovery** lists event and batch keys (up to 1,000 per LIST), reads batch manifests and
-  conditionally creates one manifest per group of up to 1,000 newly discovered entries.
-  Readers may therefore need PUT access to `batches/`. Numeric mappings are durable evidence.
-  Back them up alongside seals. An event-only restore starts with fresh integrity state.
-  Each adapter caches manifests starting at ids up to 50,000 and checks LIST ETags on reuse.
-  A cold adapter still reads all manifests encountered during discovery.
-- **History and dashboard** scan exact search projections. A local cache holds up to 50,000
-  entries per adapter. On a cache miss the reader lists search pages, reads one object per
-  needed page, then fetches each uncovered event and the selected payloads. Without a refresh
-  or usable ETags a cold search reads each event. Listing and filtering still scale with
-  stream size.
-  All dashboard sorts cover every match. Unfiltered history fetches only the requested payloads.
-- **Maintenance** bypasses the index. Verification, sealing and retention can scan the
-  stream repeatedly. Parallel reads use `workers` (default 16).
+- **Recording** usually takes six requests plus one conditional PUT per distinct lookup
+  key. Page transitions, conflicts and retries cost extra. Writers contend on the latest
+  page and rewrite it on each append. Versioned buckets can accumulate many old pages.
+- **Cold reads** need two GETs for a live numeric id. Recent history typically takes one
+  LIST, one page GET and one GET per result. Subject, related object, actor and correlation
+  timelines can skip unrelated pages. Empty and stale lookup markers only add candidates.
+- **Broad filters and dashboard totals** can scan every page and list event keys to check
+  ETags. Readers fetch older pages up to eight at a time. The dashboard shares one set of projections across totals, filters and pagination
+  within each request. Memory for that view grows with stream size. Changed objects and
+  search fields over 48 KiB can require additional body reads.
+- **Maintenance** can scan the stream. Unsigned age retention skips bodies outside the
+  expiry window using projected timestamps. Verification and signed pruning still read
+  original events. A durable intent lets maintenance resume a signed prune.
+- **Retention** clears search fields and replaces pruned bodies with zero-byte objects
+  that block delayed writes. Keep these objects, tickets, coordinates and lookup keys.
+  They accumulate even after pruning. Do not expire current stream keys automatically.
+  Set lifecycle rules for noncurrent versions according to your recovery and retention
+  needs. Previous versions may retain personal data and Object Lock can delay removal.
 
 ## Copy-only archival
 
@@ -220,7 +218,7 @@ row's signature.
 Publication freezes input first, writes data next, verifies it, and publishes the manifest last.
 Readers accept only complete manifests. Interrupted publication can resume using the same
 batch ID. Staged input is retained for recovery and counts toward storage cost; it can contain
-uncompressed payloads. Copy-only export retains the source events. S3 discovery can assign batch coordinates.
+uncompressed payloads. Copy-only export retains the source events.
 
 ```python
 from uuid import uuid4
@@ -437,8 +435,9 @@ programmatically, alongside any SQL URLs.
 
 Replicas need SDK credentials, the bucket/stream/prefix configuration, and `FIRM_AUDIT_KEY` from
 a secret store when rows are signed. Use workload identity and prefix-scoped permissions:
-recording needs PUT and retry reconciliation needs GET on event keys. Discovery (including
-the dashboard and exporters) needs LIST, GET and conditional PUT on batch manifests.
+give readers LIST and GET, including version reads for versioned receipts. Writers need
+GET and conditional PUT for tickets, events, pages, lookup markers and `state/head.json`.
+Allow LIST for missing-key detection. Retention needs conditional PUT on pages and events.
 Maintenance needs write access to its state and seals. Grant DELETE for retention and for
 completing pending prune intents, and allow archivers to manage their ledger including
 pending-object cleanup. Archive destinations need PUT, GET and LIST. Persist retry tokens in

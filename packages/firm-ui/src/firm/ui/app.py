@@ -495,12 +495,18 @@ class _Handler:
         )
 
     @contextmanager
-    def _audit_source(self, s3: bool) -> Generator[tuple[Any, Any], None, None]:
+    def _audit_source(
+        self, s3: bool, *, listing: bool = False
+    ) -> Generator[tuple[Any, Any], None, None]:
         """The audit part to read and its query module: SQL tables or an S3 log, one surface."""
         dash = self.dash
         if s3:
             assert dash.audit_s3 is not None
-            yield dash.audit_s3, s3_queries
+            if listing:
+                with s3_queries.dashboard_snapshot(dash.audit_s3):
+                    yield dash.audit_s3, s3_queries
+            else:
+                yield dash.audit_s3, s3_queries
         else:
             assert dash.audit is not None
             with dash.audit.connect() as conn:
@@ -684,7 +690,7 @@ class _Handler:
                 return self.error("Related object requires Type:id.", 400)
             relation = (kind, ident)
         correlation_filter = correlation_id or None
-        with self._audit_source(s3) as (conn, queries):
+        with self._audit_source(s3, listing=True) as (conn, queries):
             total = queries.audit_count(
                 conn,
                 action=action_filter,

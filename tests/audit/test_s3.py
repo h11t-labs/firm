@@ -148,12 +148,12 @@ def test_concurrent_retries_of_one_event_write_it_once(object_client):
     assert len(receipts) == 1 and len(log.history()) == 1
 
 
-def test_one_conditional_put_and_no_counter(object_client):
+def test_publish_immutable_body_and_page_without_counter(object_client):
     log = _log(object_client)
     prepared = log.prepare("crashed")
     before = object_client.request_count
     receipt = log.write(prepared)
-    assert object_client.request_count == before + 1
+    assert object_client.request_count == before + 8
     assert receipt.key.endswith(f"/events/{prepared.entry_id}.json")
     assert object_client.objects[("events", receipt.key)] == [prepared.body.encode()]
     assert log.get(receipt)["id"] == 1
@@ -228,7 +228,7 @@ def test_an_interrupted_floor_advance_is_completed_by_the_next_lease_holder(obje
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("firm.audit.sealing.now_utc", lambda: now_utc() - timedelta(hours=1))
         assert log.sealer.run_once() == 4
-    assert log.storage.refresh_index() == 1
+    assert log.storage.refresh_index() == 0
     log.max_age = 1800
     view_cls = type(log.storage.connect().__enter__())
     original = view_cls.complete_pending_prune
@@ -246,7 +246,7 @@ def test_an_interrupted_floor_advance_is_completed_by_the_next_lease_holder(obje
     # The next maintenance scope finishes it before doing anything else.
     report = log.verify(full=True)
     assert not log.storage.store.exists(log.storage.layout.prune)
-    assert not log.storage.store.exists(log.storage.layout.search_page(0))
+    assert b'"old"' not in log.storage.store.read(log.storage.journal._page(0))[0]
     assert report.outcome in {"ok", "warning"} and report.tampered_count == 0
     assert log.history() == []
 
@@ -263,3 +263,31 @@ def test_maintenance_waits_for_the_lease(object_client):
 def test_a_short_key_fails_before_any_client_exists():
     with pytest.raises(ValueError, match="at least 32"):
         S3AuditLog("events", stream=STREAM, mac_key="short", client=object())
+
+
+def test_in_flight_retry_cannot_resurrect_below_a_signed_floor(object_client, monkeypatch):
+    with _log(object_client, mac_key=KEY, grace=0.0) as log:
+        event = log.prepare("old", created_at=now_utc() - timedelta(hours=2))
+        store = log.storage.store
+        put = store.put
+        receipts = []
+
+        def stall(key, body):
+            monkeypatch.setattr(store, "put", put)
+            receipts.append(log.write(event))
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr("firm.audit.sealing.now_utc", lambda: now_utc() - timedelta(hours=1))
+                assert log.sealer.run_once() == 1
+            log.max_age = 1800
+            assert log.retention.run_once() == 1
+            return put(key, body)
+
+        monkeypatch.setattr(store, "put", stall)
+        delayed = log.write(event)
+        assert delayed == receipts[0] == log.write(event)
+        assert log.get(delayed) is None
+        assert log.get(1) is None
+        assert not log.history()
+        assert log.verify(full=True).tampered_count == 0
+        log.record("next")
+        assert log.get(2)["action"] == "next"

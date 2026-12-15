@@ -48,7 +48,7 @@ def test_cli_s3_has_the_sql_commands(object_client, monkeypatch):
     runner = CliRunner()
     base = ["s3", "--bucket", "events", "--stream", str(UUID(int=1))]
     assert runner.invoke(main, [*base, "stats"]).output == "events: 2\n"
-    assert runner.invoke(main, [*base, "refresh-index"]).output == "pages written: 1\n"
+    assert runner.invoke(main, [*base, "refresh-index"]).output == "pages written: 0\n"
     result = runner.invoke(main, [*base, "history", "--subject-type", "Invoice"])
     assert result.exit_code == 0 and "invoice.paid" in result.output
     assert "user.login" not in result.output

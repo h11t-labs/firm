@@ -114,7 +114,7 @@ def stats(log: Any) -> None:
     click.echo(f"events: {log.storage.count_events()}")
 
 
-@s3.command("refresh-index", help="Build missing S3 search pages for cold readers.")
+@s3.command("refresh-index", help="Repair derived fields on published S3 pages.")
 @click.pass_obj
 def refresh_index(log: Any) -> None:
     click.echo(f"pages written: {log.storage.refresh_index()}")

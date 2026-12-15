@@ -85,10 +85,9 @@ class Pruning(Ledger, Seals):
             if record.kind == "seal" and record.to_id is not None and record.to_id <= through
         ]
         self.store.delete_keys(covered)
-        self.storage.index.invalidate(ref.id for ref in self._coordinates if ref.id <= through)
         deleted = 0
         for page in self._pages(0, through):
-            self.store.delete_keys(self.layout.event(ref.entry_id) for ref in page)
+            self.storage.journal.retire(page)
             deleted += len(page)
         self.store.delete_keys(
             self.layout.archive_member(event_id, fingerprint, batch_id)

@@ -152,11 +152,11 @@ class ObjectStore:
         self, prefix: str, *, after: str = "", limit: int = 100
     ) -> tuple[list[str], bool]:
         objects, exhausted = self._list(prefix, after=after, limit=limit)
-        return [key for key, _ in objects], exhausted
+        return [key for key, _, _ in objects], exhausted
 
     def _list(
         self, prefix: str, *, after: str = "", limit: int = 100
-    ) -> tuple[list[tuple[str, str | None]], bool]:
+    ) -> tuple[list[tuple[str, str | None, int | None]], bool]:
         self._check_key(prefix)
         if after and not after.startswith(prefix):
             raise ValueError("cursor is outside the requested prefix")
@@ -166,8 +166,11 @@ class ObjectStore:
             StartAfter=after,
             MaxKeys=min(limit, 1000),
         )
-        objects = [(entry["Key"], entry.get("ETag")) for entry in result.get("Contents", [])]
-        keys = [key for key, _ in objects]
+        objects = [
+            (entry["Key"], entry.get("ETag"), entry.get("Size"))
+            for entry in result.get("Contents", [])
+        ]
+        keys = [key for key, _, _ in objects]
         if any(not k.startswith(prefix) or k <= after for k in keys) or keys != sorted(keys):
             raise ValueError("provider returned unsupported LIST ordering")
         if not keys and result.get("IsTruncated"):
@@ -180,12 +183,14 @@ class ObjectStore:
             yield key
 
     def iter_objects(
-        self, prefix: str, *, after: str = "", page: int = 1000
+        self, prefix: str, *, after: str = "", page: int = 1000, skip_empty: bool = False
     ) -> Iterator[tuple[str, str | None]]:
         """Yield keys and opaque ETags. Providers without ETags cannot validate cached data."""
         while True:
             objects, exhausted = self._list(prefix, after=after, limit=page)
-            yield from objects
+            for key, tag, size in objects:
+                if not skip_empty or size != 0:
+                    yield key, tag
             if exhausted:
                 return
             after = objects[-1][0]

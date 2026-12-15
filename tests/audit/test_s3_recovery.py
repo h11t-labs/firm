@@ -99,24 +99,28 @@ def test_archive_restarts_at_each_write_boundary(
         assert restarted.retention.run_once() == 3
 
 
-def test_manifest_race_includes_earlier_unseen_event(s3_log, object_client, monkeypatch):
+def test_delayed_writer_cannot_fill_a_sealed_range(s3_log, object_client, monkeypatch):
     from firm.audit.storage.s3.journal import Journal
 
-    early = s3_log.prepare("early")
-    s3_log.record("later")
-    assign = Journal._assign
+    with AuditLog(
+        storage=S3Storage("events", stream=s3_log.storage.stream, client=object_client),
+        mac_key="signed-audit-event-fixture-key-0123456789",
+        grace=0,
+    ) as log:
+        replace = Journal.replace
 
-    def race(self, start, refs):
-        monkeypatch.setattr(Journal, "_assign", assign)
-        with AuditLog(
-            storage=S3Storage("events", stream=s3_log.storage.stream, client=object_client)
-        ) as other:
-            other.write(early)
-            assert [r["id"] for r in other.history()] == [2, 1]
-        return assign(self, start, refs)
+        def race(self, number, refs, tag):
+            monkeypatch.setattr(Journal, "replace", replace)
+            assert not log.history()
+            log.record("later")
+            assert log.sealer.run_once() == 1
+            return replace(self, number, refs, tag)
 
-    monkeypatch.setattr(Journal, "_assign", race)
-    assert [r["action"] for r in s3_log.history()] == ["later", "early"]
+        monkeypatch.setattr(Journal, "replace", race)
+        log.record("early")
+        assert [r["action"] for r in log.history()] == ["early", "later"]
+        assert log.sealer.run_once() == 1
+        assert log.verify(full=True).outcome == "ok"
 
 
 def test_concurrent_discovery_and_late_arrival_after_prune(s3_log, monkeypatch):
@@ -173,29 +177,30 @@ def test_native_s3_restore_preserves_import_identity(audit, s3_log, archive, obj
         assert target.import_provenance(1) == origin
 
 
-def test_partial_manifest_append_survives_timeout(s3_log, object_client):
-    for i in range(1001):
-        s3_log.record(str(i))
-    object_client.fail_after_put = True
-    with pytest.raises(TimeoutError):
-        s3_log.history()
+@pytest.mark.parametrize("after", [False, True])
+def test_interrupted_page_publication(s3_log, object_client, monkeypatch, after):
+    from firm.audit import UnknownEventOutcome
+
+    prepared = s3_log.prepare("once")
+    put = object_client.put_object
+
+    def fail(**kwargs):
+        if "/batches/" in kwargs["Key"]:
+            if after:
+                put(**kwargs)
+            raise TimeoutError
+        return put(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(object_client, "put_object", fail)
+        with pytest.raises(UnknownEventOutcome):
+            s3_log.write(prepared)
     with AuditLog(
         storage=S3Storage("events", stream=s3_log.storage.stream, client=object_client)
     ) as restarted:
-        rows = restarted.history(limit=1001)
-        assert [row["id"] for row in rows] == list(range(1001, 0, -1))
-        assert len(list(restarted.storage.store.iter_keys(restarted.storage.layout.batches))) == 2
-
-
-def test_discovery_fails_closed_on_missing_intermediate_manifest(s3_log):
-    for i in range(3):
-        s3_log.record(str(i))
-        assert s3_log.history()[0]["id"] == i + 1
-    store = s3_log.storage.store
-    keys = list(store.iter_keys(s3_log.storage.layout.batches))
-    store.delete_keys([keys[1]])
-    with pytest.raises(ObjectConflict, match="discontinuous"):
-        s3_log.history()
+        assert len(restarted.history()) == int(after)
+        restarted.write(prepared)
+        assert [r["id"] for r in restarted.history()] == [1]
 
 
 def test_index_rebuild_and_verification_ignore_cached_payloads(object_client):
@@ -207,7 +212,7 @@ def test_index_rebuild_and_verification_ignore_cached_payloads(object_client):
         receipt = log.record("original")
         assert log.sealer.run_once() == 1
         rows = log.history(action="original")
-        log.storage.index.clear()
+        assert log.storage.refresh_index() == 0
         assert rows and log.history(action="original") == rows
         bodies = object_client.objects["events", receipt.key]
         bodies.append(canonical({**json.loads(bodies[-1]), "action": "changed"}))

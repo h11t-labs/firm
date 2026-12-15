@@ -197,7 +197,11 @@ class MemoryS3:
             limit = kwargs["MaxKeys"]
             return {
                 "Contents": [
-                    {"Key": k, "ETag": self._etag(self.objects[kwargs["Bucket"], k][-1])}
+                    {
+                        "Key": k,
+                        "Size": len(self.objects[kwargs["Bucket"], k][-1]),
+                        "ETag": self._etag(self.objects[kwargs["Bucket"], k][-1]),
+                    }
                     for k in keys[:limit]
                 ],
                 "IsTruncated": len(keys) > limit,

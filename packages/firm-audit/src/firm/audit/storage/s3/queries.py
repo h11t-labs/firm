@@ -6,12 +6,13 @@ The integrity half (``row_integrity_context``, ``verify_status_row``, ``integrit
 the same records the shared verifier writes; ``row_status``/``integrity_state`` are re-exported
 unchanged because they are pure.
 
-Membership comes from live objects, and cached search projections can be rebuilt on demand.
-Only rows on the requested page need full payload reads after the cache is warm.
+Membership comes from published coordinates and the current event listing.
+Ordinary cold queries read projected fields before fetching selected payloads.
 """
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +28,8 @@ from ...queries import (
     integrity_state,
     row_status,
 )
-from .store import S3Storage, S3View, row_dict
+from .codec import _when
+from .store import S3Storage, row_dict
 
 if TYPE_CHECKING:
     from ...log import AuditLog
@@ -57,6 +59,11 @@ def _storage(log: AuditLog) -> S3Storage:
     if not isinstance(log.storage, S3Storage):
         raise ValueError("S3 queries require an AuditLog with S3Storage")
     return log.storage
+
+
+def dashboard_snapshot(log: AuditLog) -> AbstractContextManager[None]:
+    """Reuse the search scan only while rendering a single dashboard request."""
+    return _storage(log).index.snapshot()
 
 
 def _event(row: dict[str, Any]) -> dict[str, Any]:
@@ -126,8 +133,6 @@ def audit_count(
         related_to=related_to,
         correlation_id=correlation_id,
     )
-    if not wanted:
-        return _storage(log).count_events()
     return len(_storage(log).index.search(wanted))
 
 
@@ -213,13 +218,18 @@ def verify_status_row(log: AuditLog) -> dict[str, Any] | None:
 
 def row_integrity_context(log: AuditLog) -> dict[str, Any]:
     """The signals :func:`row_status` needs (see the SQL helper of the same name)."""
-    records = S3View(_storage(log), None).seal_records()
-    max_to = max((r.to_id for r in records if r.kind == "seal" and r.to_id is not None), default=0)
+    storage = _storage(log)
+    keys = list(storage.store.iter_keys(storage.layout.seals))
+    latest = next((k for k in reversed(keys) if k.startswith(storage.layout.seals + "s-")), None)
+    last = _seal(log, latest) if latest else {}
+    max_to = last.get("to_id")
+    if type(max_to) is not int:
+        max_to = 0
     status = verify_status_row(log)
     affected = status["affected_identifiers"] if status else None
     tampered_ids, truncated = _parse_affected(affected)
     return {
-        "active": bool(records) or status is not None,
+        "active": bool(keys) or status is not None,
         "max_sealed_to_id": max_to,
         "tampered_ids": tampered_ids,
         "tampered_truncated": bool(status and status["outcome"] == "tampered" and truncated),
@@ -228,12 +238,19 @@ def row_integrity_context(log: AuditLog) -> dict[str, Any]:
 
 def integrity_config(log: AuditLog, *, key_configured: bool) -> IntegrityConfig:
     """Whether integrity is switched on (sealing state from the signed activation record)."""
-    activations = [
-        r.sealed_at
-        for r in S3View(_storage(log), None).seal_records()
-        if r.kind == "activation" and r.sealed_at is not None
-    ]
-    since = min(activations, default=None)
+    key = _storage(log).layout.seal("activation", None, 0)
+    since = _when(_seal(log, key).get("sealed_at"))
     return IntegrityConfig(
         key_configured=key_configured, sealing_active=since is not None, sealing_since=since
     )
+
+
+def _seal(log: AuditLog, key: str) -> dict[str, Any]:
+    """Dashboard summary only. The verifier still walks and validates every seal."""
+    import json
+
+    try:
+        value = json.loads(_storage(log).store.read(key)[0])
+    except (FileNotFoundError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}

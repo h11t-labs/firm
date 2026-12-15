@@ -1,24 +1,41 @@
-"""Immutable event objects and append-only batches assigning stable numeric coordinates.
+"""Publish immutable event bodies by conditionally appending to bounded coordinate pages.
 
-An event is committed by its conditional PUT. Discovery assigns numbers only to *visible*
-entries. Readers racing to append at the same coordinate converge on the first manifest.
-A late event always joins a subsequent batch, even when its timestamp predates a seal.
+A ticket pins the earliest page a retry must inspect. Writers can only advance past a
+full page, so simultaneous retries cannot win in two pages. No uncommitted coordinate
+can later appear behind a seal. Readers never finish a writer's transaction.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Sequence
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
-from threading import Lock
+from itertools import chain, groupby
 from typing import Any
 
-from ...._core.s3.objects import ObjectConflict, ObjectStore, Receipt
+from ...._core.s3.objects import ObjectConflict, ObjectStore, Receipt, digest
 from ...event_format import canonical
 from ...prepared import PreparedEvent, decode_prepared
+from ...serialization import link_pairs
 from .layout import Layout
 
-BATCH_SIZE = 1000
+BATCH_SIZE = 256
+# Even a full page of large projections fits the 16 MiB object limit.
+_MAX_PROJECTION = 48 * 1024
+_FIELDS = ("action", "subject_type", "subject_id", "actor_type", "actor_id", "correlation_id")
+
+
+def page_number(event_id: int) -> int:
+    return (event_id - 1) // BATCH_SIZE
+
+
+def project(row: dict[str, Any]) -> list[Any]:
+    return [
+        row["created_at"],
+        *(row.get(name) for name in _FIELDS),
+        [list(pair) for pair in link_pairs(row.get("context"))],
+    ]
 
 
 @dataclass(frozen=True, order=True)
@@ -26,128 +43,286 @@ class EventRef:
     id: int
     entry_id: str
     etag: str | None = field(default=None, compare=False)
+    version: str | None = field(default=None, compare=False)
+    projection: list[Any] | None = field(default=None, compare=False, repr=False)
+
+    def encode(self) -> list[Any]:
+        return [self.id, self.entry_id, self.etag, self.version, self.projection]
 
 
 @dataclass(frozen=True)
 class Journal:
     store: ObjectStore
     layout: Layout
-    _cache: dict[str, tuple[str, list[EventRef]]] = field(default_factory=dict, compare=False)
-    _lock: Lock = field(default_factory=Lock, compare=False)
+    pool: Executor
 
-    def _manifest(self, key: str, start: int, etag: str | None) -> list[EventRef]:
-        # Keep a bounded prefix. LRU would evict every page on sequential scans over capacity.
-        if not etag:
-            return self._read(key, start)
-        with self._lock:
-            cached = self._cache.get(key)
-        if cached and cached[0] == etag:
-            return cached[1]
-        body, actual = self.store.read_tagged(key) or (None, None)
-        if body is None or actual != etag:
-            raise ObjectConflict("S3 audit batch changed during discovery")
-        page = self._decode(body, start)
-        with self._lock:
-            if start <= 50000:
-                self._cache[key] = (etag, page)
-        return page
+    def _page(self, number: int) -> str:
+        # Newest first even for a single limited LIST.
+        return f"{self.layout.batches}{10**20 - 1 - number:020d}.json"
 
-    def append(self, prepared: PreparedEvent) -> Receipt:
-        fields = decode_prepared(prepared)
-        return self.store.put(self.layout.event(fields["entry_id"]), prepared.body.encode())
+    def _number(self, key: str) -> int:
+        number = 10**20 - 1 - int(key.removeprefix(self.layout.batches).removesuffix(".json"))
+        if number < 0 or self._page(number) != key:
+            raise ObjectConflict("invalid S3 audit page key")
+        return number
 
-    def _page(self, start: int) -> str:
-        return f"{self.layout.batches}{start:020d}.json"
+    def _head(self) -> tuple[int, str | None]:
+        current = self.store.read_tagged(self.layout.head)
+        if current is None:
+            return -1, None
+        return int(current[0]), current[1]
 
-    def _assign(self, start: int, refs: Sequence[EventRef]) -> bool:
-        return self.store.swap(
-            self._page(start), canonical([[ref.id, ref.entry_id] for ref in refs]), etag=None
-        )
+    def _advance(self, number: int) -> None:
+        # A crash can leave this hint behind the published page, never ahead.
+        while True:
+            latest, tag = self._head()
+            if latest >= number or self.store.swap(self.layout.head, canonical(number), etag=tag):
+                return
 
-    def _live(self) -> dict[str, str | None]:
-        return {
-            self.layout.parse_event(key): tag
-            for key, tag in self.store.iter_objects(self.layout.events)
-        }
-
-    def batches(self) -> Iterator[list[EventRef]]:
-        """Resolve existing coordinates before assigning newly discovered events.
-
-        Read the manifest list *before* listing live objects. Every coordinate we
-        observe must have had its event published by the time we list events.
-        On losing a conditional append, refresh membership before consuming the
-        winner: it can include a late event with a lower ULID than our candidates.
-        """
-        manifests = list(self.store.iter_objects(self.layout.batches))
-        tags = self._live()
-        live = set(tags)
-        start = 1
-        for key, tag in manifests:
-            if key != self._page(start):
-                raise ObjectConflict("discontinuous S3 audit batch sequence")
-            page = self._manifest(key, start, tag)
-            start = page[-1].id + 1
-            yield [
-                EventRef(ref.id, ref.entry_id, tags[ref.entry_id])
-                for ref in page
-                if ref.entry_id in live
-            ]
-            live.difference_update(ref.entry_id for ref in page)
-        pending = sorted(live)
-        for offset in range(0, len(pending), BATCH_SIZE):
-            keys = live.intersection(pending[offset : offset + BATCH_SIZE])
-            while keys:
-                page = [
-                    EventRef(start + i, entry, tags[entry]) for i, entry in enumerate(sorted(keys))
-                ]
-                if not self._assign(start, page):
-                    page = self._read(self._page(start), start)
-                    current = self._live()
-                    # A winner may have assigned candidates from a later chunk.
-                    live.intersection_update(current)
-                    yield [
-                        EventRef(ref.id, ref.entry_id, current[ref.entry_id])
-                        for ref in page
-                        if ref.entry_id in current
-                    ]
-                else:
-                    yield page
-                start = page[-1].id + 1
-                live.difference_update(ref.entry_id for ref in page)
-                keys.intersection_update(live)
-
-    def _read(self, key: str, start: int) -> list[EventRef]:
-        body, _ = self.store.read(key)
-        return self._decode(body, start)
-
-    def _decode(self, body: bytes, start: int) -> list[EventRef]:
-        page = [EventRef(num, entry) for num, entry in json.loads(body)]
-        if not 1 <= len(page) <= BATCH_SIZE:
+    def _read(self, number: int) -> tuple[list[EventRef], str | None]:
+        current = self.store.read_tagged(self._page(number))
+        if current is None:
+            return [], None
+        body, tag = current
+        items = json.loads(body)
+        if not isinstance(items, list) or not 1 <= len(items) <= BATCH_SIZE:
             raise ObjectConflict("invalid S3 audit batch size")
-        for ref in page:
-            if type(ref.id) is not int or ref.id < start:
+        page = []
+        previous = number * BATCH_SIZE
+        for item in items:
+            ref = EventRef(*item)
+            if type(ref.id) is not int or ref.id <= previous or page_number(ref.id) != number:
                 raise ObjectConflict("invalid S3 audit batch order")
             self.layout.event(ref.entry_id)
-            start = ref.id + 1
-        return page
+            page.append(ref)
+            previous = ref.id
+        return page, tag
+
+    def replace(self, number: int, refs: Sequence[EventRef], tag: str | None) -> bool:
+        return self.store.swap(self._page(number), canonical([r.encode() for r in refs]), etag=tag)
+
+    def _ticket(self, entry: str, sha: str, start: int) -> int:
+        key = self.layout.ticket(entry)
+        data = canonical([start, sha])
+        try:
+            created = self.store.swap(key, data, etag=None)
+        except TimeoutError:
+            created = False
+        if not created:
+            start, existing = json.loads(self.store.read(key)[0])
+            if existing != sha:
+                raise ObjectConflict("different content for this audit entry")
+        return start
+
+    def append(self, prepared: PreparedEvent, *, restore_id: int | None = None) -> Receipt:
+        fields = decode_prepared(prepared)
+        entry = fields["entry_id"]
+        key = self.layout.event(entry)
+        body = prepared.body.encode()
+        sha = digest(body)
+        latest, _ = self._head()
+        initial = max(latest, 0) if restore_id is None else page_number(restore_id)
+        number = self._ticket(entry, sha, initial)
+        projection = project(fields)
+        routes = self.routes(projection)
+        if len(canonical(projection)) > _MAX_PROJECTION:
+            projection = []
+        routed = None
+        receipt = None
+        etag = None
+        while True:
+            page, tag = self._read(number)
+            if not page and number <= latest:
+                raise ObjectConflict("missing published S3 audit page")
+            for ref in page:
+                if ref.entry_id == entry:
+                    # An already retired write also succeeded. Never PUT its bytes again.
+                    if number > latest:
+                        self._advance(number)
+                    return Receipt(key, sha, ref.version)
+            last = page[-1].id if page else number * BATCH_SIZE
+            if last == (number + 1) * BATCH_SIZE:
+                number += 1
+                continue
+            ident = last + 1 if restore_id is None else restore_id
+            if ident <= last or page_number(ident) != number:
+                raise ObjectConflict("restore requires an unused target")
+            if receipt is None:
+                try:
+                    receipt = self.store.put(key, body)
+                except ObjectConflict:
+                    # A concurrent replay can finish and retire while this writer stalls.
+                    winner = self.locate(entry)
+                    if winner is not None and winner.etag is None:
+                        return Receipt(key, sha, winner.version)
+                    raise
+                current = self.store.read_tagged(key)
+                if current is None or current[0] != body:
+                    winner = self.locate(entry)
+                    if winner is not None and winner.etag is None:
+                        return Receipt(key, sha, winner.version)
+                    raise ObjectConflict("event changed before publication")
+                etag = current[1]
+            if routed != number:
+                self.publish_routes(number, routes)
+                routed = number
+            page.append(EventRef(ident, entry, etag, receipt.version_id, projection))
+            if self.replace(number, page, tag):
+                if number > latest:
+                    self._advance(number)
+                return receipt
+
+    def route(self, kind: str, *parts: str) -> str:
+        token = digest(canonical([kind, *parts]))
+        return f"{self.layout.root}targets/{token}/"
+
+    def routes(self, values: list[Any]) -> set[str]:
+        _, _, subject, subject_id, actor, actor_id, correlation, links = values
+        routes = {self.route("object", kind, ident) for kind, ident in links}
+        if subject and subject_id:
+            routes.add(self.route("object", subject, subject_id))
+        if actor and actor_id:
+            routes.add(self.route("actor", actor, actor_id))
+        if correlation:
+            routes.add(self.route("correlation", correlation))
+        return routes
+
+    def publish_routes(self, number: int, prefixes: set[str]) -> None:
+        # A losing writer can leave an extra candidate page. Readers always check
+        # exact fields, and a successful commit already has every route in place.
+        for prefix in prefixes:
+            suffix = self._page(number).removeprefix(self.layout.batches)
+            self.store.swap(prefix + suffix, b"", etag=None)
+
+    def lookup(self, ident: int) -> EventRef | None:
+        if ident <= 0:
+            return None
+        page, _ = self._read(page_number(ident))
+        return next((ref for ref in page if ref.id == ident), None)
+
+    def locate(self, entry: str) -> EventRef | None:
+        try:
+            number, _ = json.loads(self.store.read(self.layout.ticket(entry))[0])
+        except FileNotFoundError:
+            return None
+        while True:
+            page, _ = self._read(number)
+            for ref in page:
+                if ref.entry_id == entry:
+                    return ref
+            if not page or page[-1].id < (number + 1) * BATCH_SIZE:
+                return None
+            number += 1
+
+    def _numbers(self) -> Iterator[int]:
+        previous = None
+        for key in self.store.iter_keys(self.layout.batches):
+            number = self._number(key)
+            if previous is not None and number != previous - 1:
+                self._check_gap(previous, number)
+            yield number
+            previous = number
+        if previous:
+            self._check_gap(previous, -1)
+
+    def _check_gap(self, higher: int, lower: int) -> None:
+        if not self.store.exists(f"{self.layout.root}restore-gaps/{higher}-{lower}"):
+            raise ObjectConflict("discontinuous S3 audit page sequence")
+
+    def _targets(self, route: str) -> Iterator[int]:
+        for key in self.store.iter_keys(route):
+            yield self._number(self.layout.batches + key.removeprefix(route))
+
+    def newest(self, route: str | None = None) -> Iterator[list[EventRef]]:
+        for number in self._targets(route) if route else self._numbers():
+            page, _ = self._read(number)
+            if not page and not route:
+                raise ObjectConflict("missing S3 audit page")
+            yield [ref for ref in reversed(page) if ref.etag is not None]
+
+    def _older_pages(self, numbers: list[int]) -> Iterator[list[EventRef]]:
+        # Bound both pending futures and decoded pages, even on Python without
+        # Executor.map(buffersize=...). Always deliver pages in coordinate order.
+        for start in range(0, len(numbers), 8):
+            for page, _ in self.pool.map(self._read, numbers[start : start + 8]):
+                yield page
+
+    def batches(self, route: str | None = None) -> Iterator[list[EventRef]]:
+        # Pin the mutable tail *before* listing live bodies. Otherwise a late writer
+        # whose ULID sorts behind a LIST cursor could land inside a new seal.
+        if route is None:
+            numbers = list(self._numbers())
+            numbers.reverse()
+        else:
+            numbers = list(self._targets(route))
+            numbers.reverse()
+        if not numbers:
+            return
+        tail, _ = self._read(numbers[-1])
+        live = dict(self.store.iter_objects(self.layout.events, skip_empty=True))
+        for page in chain(self._older_pages(numbers[:-1]), (tail,)):
+            if not page:
+                if route:
+                    continue
+                raise ObjectConflict("missing S3 audit page")
+            batch = []
+            for ref in page:
+                event = self.layout.event(ref.entry_id)
+                if event in live:
+                    if not ref.etag or ref.etag != live[event]:
+                        ref = EventRef(ref.id, ref.entry_id, live[event], ref.version)
+                    batch.append(ref)
+            yield batch
 
     def entries(self, after: int = 0) -> Iterator[EventRef]:
         for batch in self.batches():
-            for ref in batch:
-                if ref.id > after:
-                    yield ref
+            yield from (ref for ref in batch if ref.id > after)
+
+    def retire(self, refs: Sequence[EventRef]) -> None:
+        """Remove search fields first. Interrupted deletes can still read original bodies."""
+        for number, group in groupby(sorted(refs), lambda ref: page_number(ref.id)):
+            victims = {r.id: r.entry_id for r in group}
+            while True:
+                page, tag = self._read(number)
+                if not victims.items() <= {(ref.id, ref.entry_id) for ref in page}:
+                    raise ObjectConflict("audit coordinates changed during pruning")
+                updated = [
+                    EventRef(r.id, r.entry_id, None, r.version) if r.id in victims else r
+                    for r in page
+                ]
+                if self.replace(number, updated, tag):
+                    break
+            # A zero-byte current object fences an already in-flight If-None-Match
+            # from resurrecting a retired payload, even after the pruning pod exits.
+            for ref in page:
+                if ref.id not in victims:
+                    continue
+                key = self.layout.event(ref.entry_id)
+                expected = ref.etag
+                if expected is None:
+                    current = self.store.read_tagged(key)
+                    if current is None or not current[0]:
+                        continue
+                    _, sha = json.loads(self.store.read(self.layout.ticket(ref.entry_id))[0])
+                    if digest(current[0]) != sha:
+                        raise ObjectConflict("audit event changed during pruning")
+                    expected = current[1]
+                if not self.store.swap(key, b"", etag=expected):
+                    current = self.store.read_tagged(key)
+                    if current and current[0]:
+                        raise ObjectConflict("audit event changed during pruning")
 
     def restore(self, rows: Sequence[dict[str, Any]]) -> None:
-        """Reserve original coordinates before publishing to an isolated stream."""
-        refs = sorted(EventRef(row["id"], row["entry_id"]) for row in rows)
-        if len({ref.entry_id for ref in refs}) != len(refs):
+        """Publish original coordinates in increasing order on an isolated stream."""
+        if len({row["entry_id"] for row in rows}) != len(rows):
             raise ObjectConflict("archive contains duplicate entry ids")
-        start = 1
-        for offset in range(0, len(refs), BATCH_SIZE):
-            page = refs[offset : offset + BATCH_SIZE]
-            if not self._assign(start, page):
-                raise ObjectConflict("restore requires an unused target")
-            start = page[-1].id + 1
-        for row in rows:
+        if self.store.list_keys(self.layout.batches, limit=1)[0]:
+            raise ObjectConflict("restore requires an unused target")
+        previous = -1
+        for row in sorted(rows, key=lambda row: row["id"]):
+            number = page_number(row["id"])
+            if number > previous + 1:
+                self.store.put(f"{self.layout.root}restore-gaps/{number}-{previous}", b"")
+            previous = number
             fields = {k: v for k, v in row.items() if k not in {"v", "id"}}
-            self.append(PreparedEvent(canonical(fields).decode()))
+            self.append(PreparedEvent(canonical(fields).decode()), restore_id=row["id"])

@@ -96,13 +96,12 @@ def test_live_refresh_index_across_clients(live):
     make, *_ = live
     writer = make()
     writer.record("linked", references=[("Dossier", 7)])
-    assert writer.storage.refresh_index() == 1
+    assert writer.storage.refresh_index() == 0
     reader = make()
     with patch.object(reader.storage, "iter_events", wraps=reader.storage.iter_events) as reads:
         assert reader.history(related_to=("Dossier", 7))[0]["action"] == "linked"
         assert [len(call.args[0]) for call in reads.call_args_list if call.args[0]] == [1]
     writer.record("other")
-    assert writer.storage.refresh_index() == 1
     assert writer.storage.refresh_index() == 0
     assert reader.history(action="other")[0]["action"] == "other"
 

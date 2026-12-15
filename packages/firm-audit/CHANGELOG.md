@@ -8,7 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
-- S3 readers reuse unchanged manifests. `firm-audit s3 refresh-index` shares disposable search pages between pods.
+- S3 writers publish ids and exact search fields in bounded pages. Cold readers need only
+  GET and LIST. Pruned entries retain retry protection. Use `firm-audit s3 refresh-index` for repair.
 
 - Optional `references=` and `AuditLog.scope()` link SQL and S3 events to multiple objects.
   Use `history(related_to=...)` or `history --related-to Type:id` for their timelines.
@@ -25,10 +26,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   It supports the same `record()`,
   `history()` (every filter, exact `since`), sequential ids, row MACs, sealing, anchors,
   `verify()`, retention and background loops — the sealer, verifier and retention code is shared
-  through a storage seam. One conditional PUT commits an event. Batches assign ids. Maintenance runs
+  through a storage seam. Maintenance runs
   under one lease (`StorageBusy`). `prepare()`/`write()` give idempotent retries across processes
   (`UnknownEventOutcome`), and `firm-audit s3` has the SQL commands' counterparts. Objects live
-  under `{prefix}/streams/v2/{stream}/` (`events/`, `seals/`, `state/`, `batches/`,
+  under `{prefix}/streams/v3/{stream}/` (`tickets/`, `targets/`, `events/`, `seals/`, `state/`, `batches/`,
   `archive-ledger/`), archives under `{prefix}/archives/v1/`.
 - `AuditLog.prepare()` / `write()` also support SQL with idempotent insertion under the unique
   entry id; retries of changed bytes or provenance are rejected. `get()` and `import_provenance()`

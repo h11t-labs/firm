@@ -20,8 +20,8 @@ from ...prepared import (
 )
 from .. import StorageBusy
 from .codec import _when, decode_row, jsonable, row_dict
-from .indexes import Index
-from .journal import EventRef, Journal
+from .indexes import Index, SearchEntry
+from .journal import EventRef, Journal, project
 from .layout import Layout
 from .retention import Pruning
 
@@ -80,19 +80,18 @@ class S3Storage:
                 client=client,
             )
         )
-        self.layout = Layout(f"{self.store.prefix}streams/v2/{self.stream}/")
-        self.journal = Journal(self.store, self.layout)
+        self.layout = Layout(f"{self.store.prefix}streams/v3/{self.stream}/")
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
+        self.journal = Journal(self.store, self.layout, self._pool)
         self.index = Index(self)
         self.lease_ttl = lease_ttl
         self.lease_wait = lease_wait
-        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
         self._pool.shutdown(wait=True)
-        self.index.clear()
         self.store.close()
 
     # -- concurrency scopes ------------------------------------------------------------------------
@@ -145,8 +144,7 @@ class S3Storage:
         list(self._pool.map(one, keys))
 
     def delete_events(self, rows: Sequence[dict[str, Any]]) -> None:
-        self.index.invalidate(row["id"] for row in rows)
-        self.store.delete_keys(self.layout.event(row["entry_id"]) for row in rows)
+        self.journal.retire([EventRef(row["id"], row["entry_id"]) for row in rows])
 
     def refresh_index(self) -> int:
         """Build missing S3 search projections and return the number of pages published."""
@@ -217,7 +215,7 @@ class S3Storage:
     # -- event writes ------------------------------------------------------------------------------
 
     def fetch_events(self, refs: Sequence[EventRef]) -> Iterator[tuple[EventRef, bytes | None]]:
-        # Bound the number of large bodies in flight independently of the manifest size.
+        # Bound the number of large bodies in flight independently of the page size.
         for start in range(0, len(refs), 16):
             chunk = refs[start : start + 16]
             keys = [self.layout.event(ref.entry_id) for ref in chunk]
@@ -264,7 +262,7 @@ class S3Storage:
         return found[:limit]
 
     def count_events(self) -> int:
-        return sum(1 for _ in self.store.iter_keys(self.layout.events))
+        return sum(1 for _ in self.journal.entries())
 
     def is_empty(self) -> bool:
         view = S3View(self, None)
@@ -279,8 +277,8 @@ class S3Storage:
         self.journal.restore(rows)
 
     def read_row(self, event_id: int) -> dict[str, Any] | None:
-        ref = next(self.journal.entries(event_id - 1), None)
-        if ref is None or ref.id != event_id:
+        ref = self.journal.lookup(event_id)
+        if ref is None or ref.etag is None:
             return None
         return next(iter(self.rows([ref])), None)
 
@@ -316,6 +314,9 @@ class S3Storage:
             return row_dict(row) if row is not None else None
         key = locator.key if isinstance(locator, Receipt) else locator
         entry = self.layout.parse_event(key)
+        ref = self.journal.locate(entry)
+        if ref is None or ref.etag is None:
+            return None
         try:
             body = (
                 self.store.verify(locator)
@@ -323,9 +324,6 @@ class S3Storage:
                 else self.store.read(locator)[0]
             )
         except FileNotFoundError:
-            return None
-        ref = next((r for r in self.journal.entries() if r.entry_id == entry), None)
-        if ref is None:
             return None
         row = decode_row(body, ref)
         if row is None:
@@ -347,10 +345,22 @@ class S3Storage:
         self, wanted: dict[str, str], since: datetime | None, limit: int
     ) -> list[dict[str, Any]]:
         """Raw rows matching exact column values (and ``since``), newest id first."""
-        if not wanted and since is None:
-            from collections import deque
-
-            newest = deque(self.journal.entries(), maxlen=limit)
-            return self.rows(list(reversed(newest)))
+        if not wanted or self.index.route(wanted):
+            if limit <= 0:
+                return []
+            result = []
+            for candidates in self.index.newest(wanted, since):
+                while candidates:
+                    need = limit - len(result)
+                    for row in self.iter_events(candidates[:need]):
+                        if wanted or since is not None:
+                            ref = EventRef(row["id"], row["entry_id"])
+                            if not SearchEntry.decode(ref, project(row)).matches(wanted, since):
+                                continue
+                        result.append(row)
+                    if len(result) == limit:
+                        return result
+                    candidates = candidates[need:]
+            return result
         refs = self.index.search(wanted, since=since)
         return self.rows([item.ref for item in refs[:limit]])

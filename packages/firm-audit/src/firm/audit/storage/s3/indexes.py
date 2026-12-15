@@ -1,30 +1,20 @@
-"""Rebuildable search projections on S3 and in memory. Never consulted by integrity or pruning."""
+"""Exact search fields shared by stateless readers. Integrity checks read original bodies."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import groupby
-from threading import Lock
 from typing import TYPE_CHECKING, Any
 
-from ...._core.s3.objects import MAX_OBJECT_BYTES, digest
 from ...event_format import canonical
-from ...serialization import link_pairs
-from .journal import EventRef
+from .journal import _FIELDS, _MAX_PROJECTION, EventRef, project
 
 if TYPE_CHECKING:
     from .store import S3Storage
-
-_FIELDS = ("action", "subject_type", "subject_id", "actor_type", "actor_id", "correlation_id")
-_CACHE_LIMIT = 50000
-_PAGE_SIZE = 512
-
-
-def _page(event_id: int) -> int:
-    return (event_id - 1) // _PAGE_SIZE
 
 
 @dataclass(frozen=True)
@@ -40,28 +30,28 @@ class SearchEntry:
     references: frozenset[tuple[str, str]]
 
     @classmethod
-    def from_row(cls, ref: EventRef, row: dict[str, Any]) -> SearchEntry:
+    def decode(cls, ref: EventRef, values: list[Any]) -> SearchEntry:
+        when, action, subject_type, subject_id, actor_type, actor_id, correlation, links = values
         return cls(
             ref,
-            datetime.fromisoformat(row["created_at"]),
-            row["action"],
-            row.get("subject_type"),
-            row.get("subject_id"),
-            row.get("actor_type"),
-            row.get("actor_id"),
-            row.get("correlation_id"),
-            frozenset(link_pairs(row.get("context"))),
+            datetime.fromisoformat(when),
+            action,
+            subject_type,
+            subject_id,
+            actor_type,
+            actor_id,
+            correlation,
+            frozenset((k, v) for k, v in links),
         )
 
-    def encode(self) -> list[Any]:
-        return [
-            self.ref.id,
-            self.ref.entry_id,
-            self.ref.etag,
-            self.created_at.isoformat(),
-            *(getattr(self, name) for name in _FIELDS),
-            sorted(self.references),
-        ]
+    def matches(self, wanted: dict[str, str], since: datetime | None) -> bool:
+        if since is not None and self.created_at < since:
+            return False
+        if "related_type" in wanted:
+            pair = (wanted["related_type"], wanted["related_id"])
+            if pair != (self.subject_type, self.subject_id) and pair not in self.references:
+                return False
+        return all(getattr(self, name) == wanted[name] for name in _FIELDS if name in wanted)
 
     def sort_key(self, name: str) -> tuple[Any, ...]:
         if name == "id":
@@ -76,117 +66,96 @@ class SearchEntry:
 
 
 class Index:
-    """Cache only filter values. A fresh event listing determines membership on every search."""
+    """Scan exact fields from the published pages. Only fetch exceptional bodies."""
 
     def __init__(self, storage: S3Storage) -> None:
         self.storage = storage
-        self._lock = Lock()
-        self._entries: dict[EventRef, SearchEntry] = {}
+        self._snapshot: ContextVar[list[SearchEntry] | None] = ContextVar("s3_search", default=None)
 
-    def clear(self) -> None:
-        with self._lock:
-            self._entries.clear()
-
-    def _pages(self) -> Iterator[tuple[str, list[EventRef]]]:
-        for number, group in groupby(self.storage.journal.entries(), lambda ref: _page(ref.id)):
-            yield self.storage.layout.search_page(number), list(group)
-
-    def invalidate(self, ids: Iterable[int]) -> None:
-        keys = {self.storage.layout.search_page(_page(event_id)) for event_id in ids}
-        if keys:
-            # Avoid creating delete markers in buckets that never enabled the index.
-            present = self.storage.store.iter_keys(self.storage.layout.search)
-            self.storage.store.delete_keys([key for key in present if key in keys])
-        self.clear()
-
-    def _load(self, key: str, refs: list[EventRef]) -> dict[EventRef, SearchEntry]:
+    @contextmanager
+    def snapshot(self) -> Generator[None, None, None]:
+        """One membership view for dashboard totals, facets and pagination."""
+        token = self._snapshot.set(list(self._projections(None)))
         try:
-            body, _ = self.storage.store.read(key)
-            checksum, data = body.split(b"\n", 1)
-            if checksum != digest(data).encode():
-                return {}
-            live = {ref.id: ref for ref in refs}
-            found = {}
-            for num, entry, tag, when, *fields, links in json.loads(data):
-                ref = live.get(num)
-                if ref and tag and (ref.entry_id, ref.etag) == (entry, tag):
-                    found[ref] = SearchEntry(
-                        ref,
-                        datetime.fromisoformat(when),
-                        *fields,
-                        frozenset((kind, value) for kind, value in links),
-                    )
-            return found
-        except (FileNotFoundError, TypeError, ValueError):
-            return {}
+            yield
+        finally:
+            self._snapshot.reset(token)
 
-    def _fetch(self, refs: list[EventRef]) -> dict[EventRef, SearchEntry]:
-        by_id = {ref.id: ref for ref in refs}
-        return {
-            by_id[row["id"]]: SearchEntry.from_row(by_id[row["id"]], row)
-            for row in self.storage.iter_events(refs)
-        }
+    def _projections(self, route: str | None) -> Iterator[SearchEntry]:
+        for batch in self.storage.journal.batches(route):
+            yield from self._decode(batch)
+
+    def _decode(self, batch: list[EventRef]) -> Iterator[SearchEntry]:
+        missing = [r for r in batch if not r.projection]
+        extra = {row["id"]: project(row) for row in self.storage.iter_events(missing)}
+        for ref in batch:
+            values = ref.projection or extra.get(ref.id)
+            if values:
+                yield SearchEntry.decode(ref, values)
 
     def refresh(self) -> int:
-        """Publish independently replaceable pages under the stream maintenance lease."""
+        """Explicit repair of derived fields, independent of automatic publication."""
+        journal = self.storage.journal
         written = 0
-        store = self.storage.store
         with self.storage.claim() as view:
-            existing = dict(store.iter_objects(self.storage.layout.search))
-            for key, refs in self._pages():
-                view._renew()
-                found = self._load(key, refs) if key in existing else {}
-                if len(found) == len(refs):
-                    continue
-                found.update(self._fetch([ref for ref in refs if ref not in found]))
-                data = canonical([found[r].encode() for r in refs if r in found and r.etag])
-                body = digest(data).encode() + b"\n" + data
-                if len(body) > MAX_OBJECT_BYTES:
-                    continue
-                view._renew()
-                if store.swap(key, body, etag=existing.get(key)):
+            for key in journal.store.iter_keys(journal.layout.batches):
+                number = journal._number(key)
+                page, tag = journal._read(number)
+                updated = []
+                for ref in page:
+                    view._renew()
+                    if ref.etag is None:
+                        updated.append(ref)
+                        continue
+                    current = journal.store.read_tagged(journal.layout.event(ref.entry_id))
+                    if current is None:
+                        updated.append(ref)
+                        continue
+                    body, etag = current
+                    if etag != ref.etag:
+                        updated.append(ref)
+                        continue
+                    values = project(json.loads(body))
+                    journal.publish_routes(number, journal.routes(values))
+                    updated.append(
+                        EventRef(
+                            ref.id,
+                            ref.entry_id,
+                            etag,
+                            ref.version,
+                            values if len(canonical(values)) <= _MAX_PROJECTION else [],
+                        )
+                    )
+                if [r.encode() for r in updated] != [r.encode() for r in page] and journal.replace(
+                    number, updated, tag
+                ):
                     written += 1
         return written
 
-    def _projections(self) -> Iterator[SearchEntry]:
-        existing = None
-        for key, refs in self._pages():
-            with self._lock:
-                found = {
-                    r: self._entries[r]
-                    for r in refs
-                    if r.etag and r in self._entries and self._entries[r].ref.etag == r.etag
-                }
-            if len(found) < len(refs):
-                if existing is None:
-                    existing = set(self.storage.store.iter_keys(self.storage.layout.search))
-                if key in existing:
-                    found.update(self._load(key, refs))
-                found.update(self._fetch([r for r in refs if r not in found]))
-                with self._lock:
-                    # Keep a stable subset even for sequential scans larger than the cache.
-                    for ref, item in found.items():
-                        if ref in self._entries or len(self._entries) < _CACHE_LIMIT:
-                            self._entries[ref] = item
-            yield from (found[r] for r in refs if r in found)
+    def route(self, wanted: dict[str, str]) -> str | None:
+        journal = self.storage.journal
+        if "related_type" in wanted:
+            return journal.route("object", wanted["related_type"], wanted["related_id"])
+        if wanted.get("correlation_id"):
+            return journal.route("correlation", wanted["correlation_id"])
+        if wanted.get("subject_type") and wanted.get("subject_id"):
+            return journal.route("object", wanted["subject_type"], wanted["subject_id"])
+        if wanted.get("actor_type") and wanted.get("actor_id"):
+            return journal.route("actor", wanted["actor_type"], wanted["actor_id"])
+        return None
+
+    def newest(self, wanted: dict[str, str], since: datetime | None) -> Iterator[list[EventRef]]:
+        """A limited timeline needs only matching pages and the returned event bodies."""
+        route = self.route(wanted)
+        for page in self.storage.journal.newest(route):
+            if not wanted and since is None:
+                yield page
+            else:
+                yield [item.ref for item in self._decode(page) if item.matches(wanted, since)]
 
     def search(self, wanted: dict[str, str], *, since: datetime | None = None) -> list[SearchEntry]:
-        related = None
-        if "related_type" in wanted:
-            wanted = wanted.copy()
-            related = (wanted.pop("related_type"), wanted.pop("related_id"))
-        if not wanted.keys() <= set(_FIELDS):
-            raise ValueError("invalid event filter")
-        result = [
-            item
-            for item in self._projections()
-            if (since is None or item.created_at >= since)
-            and (
-                related is None
-                or related == (item.subject_type, item.subject_id)
-                or related in item.references
-            )
-            and all(getattr(item, name) == value for name, value in wanted.items())
-        ]
+        snapshot = self._snapshot.get()
+        entries = self._projections(self.route(wanted)) if snapshot is None else snapshot
+        result = [item for item in entries if item.matches(wanted, since)]
         result.reverse()
         return result

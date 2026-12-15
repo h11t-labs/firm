@@ -19,6 +19,10 @@ class Layout:
         return f"{self.root}batches/"
 
     @property
+    def head(self) -> str:
+        return f"{self.root}state/head.json"
+
+    @property
     def lease(self) -> str:
         return f"{self.root}state/lease.json"
 
@@ -38,12 +42,9 @@ class Layout:
     def seals(self) -> str:
         return f"{self.root}seals/"
 
-    @property
-    def search(self) -> str:
-        return f"{self.root}search/v1/"
-
-    def search_page(self, number: int) -> str:
-        return f"{self.search}{number:020d}.idx"
+    def ticket(self, entry_id: str) -> str:
+        self.event(entry_id)
+        return f"{self.root}tickets/{entry_id}.json"
 
     def event(self, entry_id: str) -> str:
         if not re.fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", entry_id):

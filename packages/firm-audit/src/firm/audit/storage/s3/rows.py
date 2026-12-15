@@ -33,7 +33,7 @@ class EventRows(Scope):
 
     @cached_property
     def _coordinates(self) -> list[EventRef]:
-        # Pin membership once per maintenance view. Re-reading every manifest
+        # Pin membership once per maintenance view. Re-reading every page
         # for every seal would turn a full verification into a quadratic scan.
         refs = []
         for batch in self.storage.journal.batches():
@@ -55,7 +55,7 @@ class EventRows(Scope):
                 yield projection(ref.id, ref.entry_id, body)
 
     def any_row(self) -> bool:
-        return bool(self.store.list_keys(self.layout.events, limit=1)[0])
+        return bool(self._coordinates)
 
     def any_row_between(self, low: int, high: int) -> bool:
         return next(self._pages(low, high), None) is not None
@@ -103,8 +103,20 @@ class EventRows(Scope):
                     return rows
         return rows
 
+    def _expired(self, cutoff: datetime) -> Iterator[dict[str, Any]]:
+        # Projection timestamps only exclude candidates. Confirm every victim from its body.
+        for refs in self._pages():
+            candidates = [
+                ref
+                for ref in refs
+                if not ref.projection or datetime.fromisoformat(ref.projection[0]) < cutoff
+            ]
+            for row in self.storage.iter_events(candidates):
+                if datetime.fromisoformat(row["created_at"]) < cutoff:
+                    yield row
+
     def has_expired(self, cutoff: datetime) -> bool:
-        return any(datetime.fromisoformat(row["created_at"]) < cutoff for row in self._rows())
+        return next(self._expired(cutoff), None) is not None
 
     def count_rows(self, *, after: int, before: datetime, through: int | None = None) -> int:
         return sum(
@@ -116,9 +128,7 @@ class EventRows(Scope):
 
     def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[StoredEvent]:
         found = []
-        for row in self._rows():
-            if datetime.fromisoformat(row["created_at"]) >= cutoff:
-                continue
+        for row in self._expired(cutoff):
             if offset:
                 offset -= 1
                 continue

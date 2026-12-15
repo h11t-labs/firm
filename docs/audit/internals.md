@@ -26,21 +26,19 @@ wrapper that hides concrete adapter attributes. Storage-specific transaction, co
 crash-recovery behaviour still needs its own adapter tests. Schema tables remain SQL's supported
 read surface; the CLI and dashboard select storage without selecting another audit class.
 
-## Design decision: immutable S3 events and batch coordinates
+## Design decision: S3 publication and stable coordinates
 
-A stream needs stable integer coordinates for range MACs, anchors, exports and dashboard
-links. A counter assigned before publication makes a slow writer capable of arriving inside
-an already sealed range. A conditional PUT at the entry ULID commits all event bytes together.
-Discovery numbers only visible keys. Competing readers try to create the same next manifest.
-The loser reads the winner and refreshes membership before using those coordinates. A late
-event joins the next available batch, even when its ULID sorts earlier. Numeric mappings
-survive pruning to prevent id reuse. Ordering reflects discovery, not global wall time.
+The writer pins the earliest possible page and payload hash in a ticket. It creates the
+body and lookup markers before conditionally appending the id and projection to a page.
+Only the page update commits the event. A losing writer checks for its own entry before
+retrying and moves forward only past full pages. The head hint advances after publication.
+A stale hint adds reads without reserving ids. A slow writer cannot enter a sealed range.
 
-This shifts work to readers. Search projections are disposable and every process can rebuild
-them from live objects. Verification and pruning always read the journal directly. Independent
-signed range seals authenticate the numeric ids and row MACs, preserving existing anchor and
-floor semantics. A missing intermediate manifest stops discovery. Store manifests with the
-same protection and backup policy as integrity records.
+Readers compute the page from the numeric id or list pages newest first. Exact lookup
+markers select candidate pages, including possible leftovers from unsuccessful attempts.
+Sealing pins the tail before listing event keys. Pruning keeps coordinates and replaces
+bodies with empty objects so a delayed conditional create cannot revive a pruned event.
+Verification reads original events and authenticates coordinates through range seals.
 
 `EventStore` covers normal operations. `StorageView` combines `VerificationStore`, `SealStore`,
 `RetentionStore` and `ArchiveLedger` within one consistency scope. SQL translates retryable
@@ -63,7 +61,7 @@ firm/audit/
       archive.py                       SQL archive ledger and restore
     s3/
       store.py                         adapter and maintenance scopes
-      journal.py, layout.py, codec.py  immutable event bytes and coordinate manifests
+      journal.py, layout.py, codec.py  immutable event bytes and indexed pages
       indexes.py, queries.py           derived search index and dashboard
       scope.py                         maintenance scope using firm._core.s3.lease
       rows.py, seals.py                uncached projections and seal records
@@ -180,7 +178,7 @@ consumers before writing linked events so they understand the envelope.
 
 SQL inserts the reverse index (type, ID, event ID) in the event transaction and
 recreates it on restore. Retention removes links with the event. The primary key pairs event ID with link position
-so IDs that compare equal under the database collation can coexist in one snapshot. S3 derives search
-keys locally or reads them from optional shared search pages. Both return names
+so IDs that compare equal under the database collation can coexist in one snapshot. S3 reads search
+fields from the published coordinate pages. Both return names
 from the original event. Verification
 covers the signed snapshot when enabled. It does not certify search index completeness.

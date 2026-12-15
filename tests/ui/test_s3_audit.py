@@ -35,6 +35,30 @@ def _get(app: DashboardApp, path: str, query: str = "", prefix: str = "") -> tup
     return response.status, response.body.decode()
 
 
+def test_cold_dashboard_reads_only_visible_bodies(monkeypatch):
+    client = MemoryS3()
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 16)
+    with _log(client) as writer:
+        for i in range(80):
+            writer.record(f"change.{i}", references=[("Dossier", str(i))])
+
+    def deny(**kwargs):
+        pytest.fail("read-only dashboard attempted a write")
+
+    monkeypatch.setattr(client, "put_object", deny)
+    monkeypatch.setattr(client, "delete_objects", deny)
+    start = client.request_count
+    with _log(client) as reader:
+        dash = build_dashboard(audit_s3=reader)
+        try:
+            status, body = _get(DashboardApp(dash), "/audit/s3", "related_to=Dossier%3A7")
+            assert status == 200 and 'href="/audit/s3/8"' in body
+            assert 'href="/audit/s3/9"' not in body
+            assert client.request_count - start <= 15
+        finally:
+            dash.close()
+
+
 @pytest.fixture
 def s3_dashboard_url():
     client = MemoryS3()
