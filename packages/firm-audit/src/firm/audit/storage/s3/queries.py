@@ -1,0 +1,239 @@
+"""The :mod:`firm.audit.queries` read surface, over an :class:`~firm.audit.s3.AuditLog`.
+
+Every function here has the same name, arguments and result shape as its SQL counterpart, with
+the log in place of the connection, so a dashboard renders an S3 log exactly like a SQL one.
+The integrity half (``row_integrity_context``, ``verify_status_row``, ``integrity_config``) reads
+the same records the shared verifier writes; ``row_status``/``integrity_state`` are re-exported
+unchanged because they are pure.
+
+Membership comes from live objects, and cached search projections can be rebuilt on demand.
+Only rows on the requested page need full payload reads after the cache is warm.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from ...events import Reference, target
+from ...queries import (
+    DEFAULT_SORT,
+    SORT_COLUMNS,
+    IntegrityConfig,
+    IntegrityState,
+    _check_window,
+    _halves,
+    _parse_affected,
+    integrity_state,
+    row_status,
+)
+from .store import S3Storage, S3View, row_dict
+
+if TYPE_CHECKING:
+    from ...log import AuditLog
+
+__all__ = [
+    "DEFAULT_SORT",
+    "SORT_COLUMNS",
+    "SORT_WINDOW",
+    "IntegrityConfig",
+    "IntegrityState",
+    "audit_count",
+    "audit_detail",
+    "audit_search",
+    "audit_stats",
+    "integrity_config",
+    "integrity_state",
+    "row_integrity_context",
+    "row_status",
+    "verify_status_row",
+]
+
+#: Retained for callers importing the old limit. Search now covers every match.
+SORT_WINDOW = 10_000
+
+
+def _storage(log: AuditLog) -> S3Storage:
+    if not isinstance(log.storage, S3Storage):
+        raise ValueError("S3 queries require an AuditLog with S3Storage")
+    return log.storage
+
+
+def _event(row: dict[str, Any]) -> dict[str, Any]:
+    return row_dict(row) | {"row_mac": row.get("row_mac")}
+
+
+def audit_stats(log: AuditLog) -> dict[str, Any]:
+    """Log-wide totals: recorded ``events``, distinct ``actions``, and ``last_event_at``."""
+    storage = _storage(log)
+    entries = storage.index.search({})
+    return {
+        "events": len(entries),
+        "actions": len({item.action for item in entries}),
+        "last_event_at": max((item.created_at for item in entries), default=None),
+    }
+
+
+def _filters(
+    *,
+    action: str | None,
+    subject: Reference,
+    subject_type: str | None,
+    subject_id: Any | None,
+    actor: Reference,
+    actor_type: str | None,
+    actor_id: Any | None,
+    related_to: Reference = None,
+    correlation_id: str | None,
+) -> dict[str, str]:
+    subject_type, subject_id = _halves("subject", subject, subject_type, subject_id)
+    actor_type, actor_id = _halves("actor", actor, actor_type, actor_id)
+    values = {
+        "action": action,
+        "subject_type": subject_type,
+        "subject_id": subject_id,
+        "actor_type": actor_type,
+        "actor_id": actor_id,
+        "correlation_id": correlation_id,
+    }
+    if related_to is not None:
+        values["related_type"], values["related_id"] = target(related_to)
+    return {name: str(value) for name, value in values.items() if value is not None}
+
+
+def audit_count(
+    log: AuditLog,
+    *,
+    action: str | None = None,
+    subject: Reference = None,
+    subject_type: str | None = None,
+    subject_id: Any | None = None,
+    actor: Reference = None,
+    actor_type: str | None = None,
+    actor_id: Any | None = None,
+    related_to: Reference = None,
+    correlation_id: str | None = None,
+) -> int:
+    """The number of events matching these filters (see :func:`audit_search`)."""
+    wanted = _filters(
+        action=action,
+        subject=subject,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        actor=actor,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        related_to=related_to,
+        correlation_id=correlation_id,
+    )
+    if not wanted:
+        return _storage(log).count_events()
+    return len(_storage(log).index.search(wanted))
+
+
+def audit_search(
+    log: AuditLog,
+    *,
+    action: str | None = None,
+    subject: Reference = None,
+    subject_type: str | None = None,
+    subject_id: Any | None = None,
+    actor: Reference = None,
+    actor_type: str | None = None,
+    actor_id: Any | None = None,
+    related_to: Reference = None,
+    correlation_id: str | None = None,
+    sort: str = DEFAULT_SORT,
+    dir: str = "desc",
+    limit: int = 25,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """One page of matching events, as dicts (the ``history()`` shape plus ``row_mac``), with
+    :func:`firm.audit.queries.audit_search`'s sort and tiebreak (id descending) rules."""
+    _check_window(limit, offset)
+    wanted = _filters(
+        action=action,
+        subject=subject,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        actor=actor,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        related_to=related_to,
+        correlation_id=correlation_id,
+    )
+    if sort not in SORT_COLUMNS:
+        sort = DEFAULT_SORT
+    if dir not in {"asc", "desc"}:
+        dir = "desc"
+    if limit == 0:
+        return []
+    storage = _storage(log)
+    entries = storage.index.search(wanted)
+    # Search returns descending ids. Stable sorting preserves that tiebreak.
+    entries.sort(key=lambda item: item.sort_key(sort), reverse=dir == "desc")
+    return [
+        _event(row) for row in storage.rows([item.ref for item in entries[offset : offset + limit]])
+    ]
+
+
+def audit_detail(log: AuditLog, event_id: int) -> dict[str, Any] | None:
+    """One event by id, plus ``row_mac``, or ``None`` when no such event exists."""
+    row = _storage(log).read_row(event_id)
+    return None if row is None else _event(row)
+
+
+def verify_status_row(log: AuditLog) -> dict[str, Any] | None:
+    """The verify-status record the shared verifier writes, as the SQL helper returns it."""
+    status = _storage(log).status()
+    if status is None or "outcome" not in status:
+        return None
+
+    def when(name: str) -> datetime | None:
+        value = status.get(name)
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+
+    return {
+        "ran_at": when("ran_at"),
+        "outcome": status.get("outcome"),
+        "ok_count": status.get("ok_count", 0),
+        "warning_count": status.get("warning_count", 0),
+        "unprotected_count": status.get("unprotected_count", 0),
+        "tampered_count": status.get("tampered_count", 0),
+        "error_message": status.get("error_message"),
+        "last_full_coverage_at": when("last_full_coverage_at"),
+        "newest_anchor_at": when("newest_anchor_at"),
+        "anchor_configured": bool(status.get("anchor_configured")),
+        "unsealed_tail_count": status.get("unsealed_tail_count", 0),
+        "unsealed_tail_oldest_at": when("unsealed_tail_oldest_at"),
+        "affected_identifiers": status.get("affected_identifiers"),
+        "duration_seconds": status.get("duration_seconds"),
+    }
+
+
+def row_integrity_context(log: AuditLog) -> dict[str, Any]:
+    """The signals :func:`row_status` needs (see the SQL helper of the same name)."""
+    records = S3View(_storage(log), None).seal_records()
+    max_to = max((r.to_id for r in records if r.kind == "seal" and r.to_id is not None), default=0)
+    status = verify_status_row(log)
+    affected = status["affected_identifiers"] if status else None
+    tampered_ids, truncated = _parse_affected(affected)
+    return {
+        "active": bool(records) or status is not None,
+        "max_sealed_to_id": max_to,
+        "tampered_ids": tampered_ids,
+        "tampered_truncated": bool(status and status["outcome"] == "tampered" and truncated),
+    }
+
+
+def integrity_config(log: AuditLog, *, key_configured: bool) -> IntegrityConfig:
+    """Whether integrity is switched on (sealing state from the signed activation record)."""
+    activations = [
+        r.sealed_at
+        for r in S3View(_storage(log), None).seal_records()
+        if r.kind == "activation" and r.sealed_at is not None
+    ]
+    since = min(activations, default=None)
+    return IntegrityConfig(
+        key_configured=key_configured, sealing_active=since is not None, sealing_since=since
+    )

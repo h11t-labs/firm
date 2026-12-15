@@ -10,10 +10,12 @@ from alembic import command
 from click.testing import CliRunner
 from sqlalchemy import create_engine, inspect, select
 
-from firm.audit import AuditLog, Ref, queries, record, schema
+from firm.audit import AuditLog, Ref, S3Storage, queries, record, s3_queries, schema
 from firm.audit.cli import main
+from firm.audit.sql_archive import restore_sql
 from tests.audit.test_migration import _config
 
+STREAM = str(UUID(int=1))
 KEY = "references-test-row-and-seal-key-0123456789"
 
 
@@ -59,6 +61,72 @@ def test_timeline(db_url: str) -> None:
             )
 
         assert not log.verify(full=True).tampered_count
+
+
+@pytest.mark.parametrize("adapter", ["sql", "s3"])
+def test_prepared_timeline(adapter, db_url, object_client):
+    log = (
+        AuditLog(db_url, mac_key=KEY)
+        if adapter == "sql"
+        else AuditLog(storage=S3Storage("events", stream=STREAM, client=object_client), mac_key=KEY)
+    )
+    with log:
+        case = Dossier(0)
+        client = Ref("Client", UUID(int=2), "<client>")
+        log.record("opened", subject=case)
+        with log.scope(case):
+            case.id = 2
+            with log.scope(client):
+                log.record(
+                    "created",
+                    subject=("Document", 1),
+                    references=[("Dossier", "0"), client],
+                    context={"id": client.id},
+                )
+            prepared = log.prepare("moved", references=[case])
+        log.write(prepared)
+        log.write(prepared)
+        log.record("actor", actor=Dossier(0))
+        timeline = log.history(related_to=Dossier(0))
+        assert [r["action"] for r in timeline] == ["moved", "created", "opened"]
+        assert timeline[1]["context"] == {"id": client.id}
+        assert timeline[1]["references"] == [
+            {"type": "Client", "id": str(client.id), "name": "<client>"},
+            {"type": "Dossier", "id": "0", "name": None},
+        ]
+        assert log.get(timeline[1]["id"]) == timeline[1]
+        assert log.history(related_to=client, subject=("Document", 1)) == [timeline[1]]
+        assert log.history(subject=Dossier(0)) == [timeline[2]]
+        assert log.history(related_to=case) == [timeline[0]]
+        assert log.history(related_to=Dossier(0), limit=1) == timeline[:1]
+        assert log.history(related_to=case, action="opened") == []
+
+        def check(api, source):
+            assert api.audit_count(source, related_to=Dossier(0)) == 3
+            assert (
+                api.audit_search(source, related_to=Dossier(0), limit=1, offset=1)[0]["action"]
+                == "created"
+            )
+
+        if adapter == "sql":
+            with log.engine.connect() as conn:
+                check(queries, conn)
+        else:
+            check(s3_queries, log)
+        assert not log.verify(full=True).tampered_count
+
+
+def test_restore(audit, archive, tmp_path, object_client):
+    audit.record("linked", references=[Dossier(3)])
+    receipt = archive.export_sql(audit, stream=STREAM, batch_id=str(UUID(int=4)))
+    with AuditLog(f"sqlite:///{tmp_path / 'restore.db'}") as target:
+        restore_sql(archive, [receipt], target)
+        assert target.history(related_to=Dossier(3)) == audit.history()
+    with AuditLog(storage=S3Storage("events", stream=STREAM, client=object_client)) as s3:
+        with s3.scope(Dossier(99)):
+            archive.restore_s3([receipt], s3)
+        assert not s3.history(related_to=Dossier(99))
+        assert s3.history(related_to=Dossier(3))[0]["action"] == "linked"
 
 
 def test_scope_and_transaction(audit: AuditLog) -> None:
@@ -230,3 +298,19 @@ def test_move_preserves_original_links(audit: AuditLog) -> None:
     assert [r["action"] for r in audit.history(related_to=source)] == ["moved", "created"]
     assert [r["action"] for r in audit.history(related_to=destination)] == ["edited", "moved"]
     assert len(audit.history(subject=doc)) == 3
+
+
+def test_upgrade_from_sql_references_to_archives(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'references.db'}"
+    command.upgrade(_config(url), "0003")
+    with AuditLog(url, create_schema=False, mac_key=KEY) as log:
+        log.record("linked", references=[Dossier(9)])
+        expected = log.history(related_to=Dossier(9))
+        assert not inspect(log.engine).has_table(schema.archive_policy.name)
+        assert not inspect(log.engine).has_table(schema.s3_outbox.name)
+    command.upgrade(_config(url), "head")
+    with AuditLog(url, create_schema=False, mac_key=KEY) as log:
+        assert inspect(log.engine).has_table(schema.archive_policy.name)
+        assert inspect(log.engine).has_table(schema.s3_outbox.name)
+        assert log.history(related_to=Dossier(9)) == expected
+        assert log.verify(full=True).tampered_count == 0

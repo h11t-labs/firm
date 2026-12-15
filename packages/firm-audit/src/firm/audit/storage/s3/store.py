@@ -1,0 +1,356 @@
+"""S3 adapter for immutable journal events, sealing, archival and retention."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Generator, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+from ...._core.s3.lease import Lease
+from ...._core.s3.objects import ObjectStore, Receipt, error_code
+from ...event_format import canonical, uuid_text
+from ...prepared import (
+    PreparedEvent,
+    UnknownEventOutcome,
+    freeze_values,
+)
+from .. import StorageBusy
+from .codec import _when, decode_row, jsonable, row_dict
+from .indexes import Index
+from .journal import EventRef, Journal
+from .layout import Layout
+from .retention import Pruning
+
+
+class S3View(Pruning):
+    """Operations sharing one stream and lease."""
+
+    def status_prior(self) -> Any:
+        status = self.storage.status()
+        if status is None:
+            return None
+        return SimpleNamespace(
+            last_full_coverage_at=_when(status.get("last_full_coverage_at")),
+            sealing_observed=bool(status.get("sealing_observed")),
+        )
+
+
+def _naive(value: datetime | None) -> datetime | None:
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+_STATUS_ATTEMPTS = 50
+
+
+class S3Storage:
+    """One stream's objects behind the storage seam, plus the event write path."""
+
+    sql = False
+    requires_entry_id = True
+
+    def __init__(
+        self,
+        bucket: ObjectStore | str,
+        stream: str,
+        *,
+        prefix: str = "firm-audit",
+        region: str | None = None,
+        endpoint_url: str | None = None,
+        client: Any = None,
+        workers: int = 16,
+        lease_ttl: float = 300.0,
+        lease_wait: float = 5.0,
+    ) -> None:
+        self._closed = False
+        self.stream = uuid_text(stream)
+        self.store = (
+            bucket
+            if isinstance(bucket, ObjectStore)
+            else ObjectStore(
+                bucket,
+                prefix=prefix,
+                region=region,
+                endpoint_url=endpoint_url,
+                client=client,
+            )
+        )
+        self.layout = Layout(f"{self.store.prefix}streams/v2/{self.stream}/")
+        self.journal = Journal(self.store, self.layout)
+        self.index = Index(self)
+        self.lease_ttl = lease_ttl
+        self.lease_wait = lease_wait
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._pool.shutdown(wait=True)
+        self.index.clear()
+        self.store.close()
+
+    # -- concurrency scopes ------------------------------------------------------------------------
+
+    @contextmanager
+    def _maintenance(self, wait: float | None = None) -> Generator[S3View, None, None]:
+        lease = Lease(self.store, self.layout.lease, ttl=self.lease_ttl)
+        lease.acquire(self.lease_wait if wait is None else wait)
+        try:
+            view = S3View(self, lease)
+            view.complete_pending_prune()
+            # Start a fresh read view after recovery may have retired a prefix.
+            yield S3View(self, lease)
+        finally:
+            lease.release()
+
+    @contextmanager
+    def snapshot(self, *, write: bool = False) -> Generator[S3View, None, None]:
+        # Verification (the read snapshot) waits out a whole lease rather than fail: sealing and
+        # retention skip a busy round instead (see Sealer/Retention), so verify gets its turn.
+        with self._maintenance(None if write else self.lease_ttl) as view:
+            yield view
+
+    @contextmanager
+    def claim(self) -> Generator[S3View, None, None]:
+        with self._maintenance() as view:
+            yield view
+
+    @contextmanager
+    def connect(self) -> Generator[S3View, None, None]:
+        yield S3View(self, None)
+
+    # -- object helpers ----------------------------------------------------------------------------
+
+    def fetch(self, keys: Sequence[str]) -> list[tuple[str, bytes | None]]:
+        """Read many objects concurrently, in order; a missing object reads as ``None``."""
+
+        def one(key: str) -> tuple[str, bytes | None]:
+            try:
+                return key, self.store.read(key)[0]
+            except FileNotFoundError:
+                return key, None
+
+        return list(self._pool.map(one, keys))
+
+    def _create_all(self, keys: Sequence[str], body: bytes = b"") -> None:
+        def one(key: str) -> None:
+            self.store.swap(key, body, etag=None)  # False: it is already there
+
+        list(self._pool.map(one, keys))
+
+    def delete_events(self, rows: Sequence[dict[str, Any]]) -> None:
+        self.index.invalidate(row["id"] for row in rows)
+        self.store.delete_keys(self.layout.event(row["entry_id"]) for row in rows)
+
+    def refresh_index(self) -> int:
+        """Build missing S3 search projections and return the number of pages published."""
+        return self.index.refresh()
+
+    # -- verify status -----------------------------------------------------------------------------
+
+    def status(self) -> dict[str, Any] | None:
+        current = self.store.read_tagged(self.layout.status)
+        if current is None:
+            return None
+        try:
+            value = json.loads(current[0])
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    def acknowledge_archive_batch(self, batch_id: str, receipt: str) -> None:
+        # Serialize the transition with recovery and pruning. A stale exporter
+        # may confirm the same receipt but cannot replace a different one.
+        with self.claim() as view:
+            key = self.layout.archive_batch(batch_id)
+            self.store.put(key, canonical({"id": batch_id, "receipt": receipt}))
+            view.finish_acknowledgement(batch_id)
+
+    def archive_status(self) -> dict[str, int]:
+        view = S3View(self, None)
+        present = {ref.id for ref in self.journal.entries()}
+        acked = {
+            key[len(self.layout.archive_acked) :]
+            for key in self.store.iter_keys(self.layout.archive_acked)
+        }
+        archived = sum(
+            1
+            for event_id, (_, batch_id) in view._members().items()
+            if event_id in present and batch_id in acked
+        )
+        pending = sum(1 for _ in self.store.iter_keys(self.layout.archive_pending))
+        return {
+            "events": len(present),
+            "unarchived": len(present) - archived,
+            "pending_batches": pending,
+        }
+
+    def prior_sealing_observed(self) -> bool:
+        status = self.status()
+        return bool(status and status.get("sealing_observed"))
+
+    def upsert_status(self, values: dict[str, Any]) -> None:
+        for _ in range(_STATUS_ATTEMPTS):
+            current = self.store.read_tagged(self.layout.status)
+            base: dict[str, Any] = {}
+            if current is not None:
+                try:
+                    loaded = json.loads(current[0])
+                    base = loaded if isinstance(loaded, dict) else {}
+                except ValueError:
+                    base = {}
+            merged = {"id": 1, **base, **jsonable(values)}
+            if self.store.swap(
+                self.layout.status,
+                canonical(merged),
+                etag=current[1] if current else None,
+            ):
+                return
+        raise StorageBusy("could not update the S3 audit verify status")
+
+    # -- event writes ------------------------------------------------------------------------------
+
+    def fetch_events(self, refs: Sequence[EventRef]) -> Iterator[tuple[EventRef, bytes | None]]:
+        # Bound the number of large bodies in flight independently of the manifest size.
+        for start in range(0, len(refs), 16):
+            chunk = refs[start : start + 16]
+            keys = [self.layout.event(ref.entry_id) for ref in chunk]
+            for ref, (_, body) in zip(chunk, self.fetch(keys), strict=True):
+                yield ref, body
+
+    def iter_events(self, refs: Sequence[EventRef]) -> Iterator[dict[str, Any]]:
+        for ref, body in self.fetch_events(refs):
+            if body is not None and (row := decode_row(body, ref)) is not None:
+                yield row
+
+    def rows(self, refs: Sequence[EventRef]) -> list[dict[str, Any]]:
+        return list(self.iter_events(refs))
+
+    def rows_after(
+        self,
+        after: int,
+        limit: int,
+        *,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Up to ``limit`` well-formed rows with id > ``after`` (and ``since <= created_at <
+        until``), in id order — the S3 side of ``export_sql``'s query."""
+        low, high = _naive(since), _naive(until)
+        found: list[dict[str, Any]] = []
+        page: list[EventRef] = []
+
+        def drain() -> None:
+            for row in self.rows(page):
+                created = datetime.fromisoformat(row["created_at"])
+                if (low is None or created >= low) and (high is None or created < high):
+                    found.append(row)
+
+        for ref in self.journal.entries(after):
+            page.append(ref)
+            if len(page) == 200:
+                drain()
+                page = []
+                if len(found) >= limit:
+                    break
+        if page and len(found) < limit:
+            drain()
+        return found[:limit]
+
+    def count_events(self) -> int:
+        return sum(1 for _ in self.store.iter_keys(self.layout.events))
+
+    def is_empty(self) -> bool:
+        view = S3View(self, None)
+        return (
+            not view.any_row()
+            and not view.any_seal_record()
+            and self.status() is None
+            and not self.store.list_keys(self.layout.batches, limit=1)[0]
+        )
+
+    def restore_rows(self, rows: Sequence[dict[str, Any]]) -> None:
+        self.journal.restore(rows)
+
+    def read_row(self, event_id: int) -> dict[str, Any] | None:
+        ref = next(self.journal.entries(event_id - 1), None)
+        if ref is None or ref.id != event_id:
+            return None
+        return next(iter(self.rows([ref])), None)
+
+    def record(self, values: dict[str, Any], *, conn: Any = None) -> Receipt | None:
+        """Persist an already signed event, or stage it in the caller's SQL transaction."""
+        prepared = freeze_values(values)
+        if conn is not None:
+            from .outbox import stage
+
+            stage(conn, self.stream, prepared.body)
+            return None
+        return self.write(prepared)
+
+    def write(self, prepared: PreparedEvent) -> Receipt:
+        """Publish exact prepared bytes; preserve the retry token on ambiguous failures."""
+        try:
+            return self.journal.append(prepared)
+        except ValueError:
+            raise
+        except Exception as exc:
+            if error_code(exc) in {
+                "AccessDenied",
+                "InvalidAccessKeyId",
+                "SignatureDoesNotMatch",
+                "NoSuchBucket",
+            }:
+                raise
+            raise UnknownEventOutcome(prepared) from exc
+
+    def get(self, locator: int | Receipt | str) -> dict[str, Any] | None:
+        if isinstance(locator, int):
+            row = self.read_row(locator)
+            return row_dict(row) if row is not None else None
+        key = locator.key if isinstance(locator, Receipt) else locator
+        entry = self.layout.parse_event(key)
+        try:
+            body = (
+                self.store.verify(locator)
+                if isinstance(locator, Receipt)
+                else self.store.read(locator)[0]
+            )
+        except FileNotFoundError:
+            return None
+        ref = next((r for r in self.journal.entries() if r.entry_id == entry), None)
+        if ref is None:
+            return None
+        row = decode_row(body, ref)
+        if row is None:
+            raise ValueError("object is not an audit event")
+        return row_dict(row)
+
+    def import_provenance(self, event_id: int) -> dict[str, Any] | None:
+        row = self.read_row(event_id)
+        return row.get("provenance") if row is not None else None
+
+    def history(
+        self, wanted: dict[str, str], since: datetime | None, limit: int
+    ) -> list[dict[str, Any]]:
+        if since is not None and since.tzinfo is not None:
+            since = since.astimezone(UTC).replace(tzinfo=None)
+        return [row_dict(row) for row in self.matching(wanted, since, limit)]
+
+    def matching(
+        self, wanted: dict[str, str], since: datetime | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """Raw rows matching exact column values (and ``since``), newest id first."""
+        if not wanted and since is None:
+            from collections import deque
+
+            newest = deque(self.journal.entries(), maxlen=limit)
+            return self.rows(list(reversed(newest)))
+        refs = self.index.search(wanted, since=since)
+        return self.rows([item.ref for item in refs[:limit]])
