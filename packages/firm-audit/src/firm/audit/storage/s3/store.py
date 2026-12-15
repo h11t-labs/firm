@@ -21,12 +21,12 @@ from ...prepared import (
 from .. import StorageBusy
 from .codec import _when, decode_row, jsonable, row_dict
 from .indexes import Index, SearchEntry
-from .journal import EventRef, Journal, project
+from .journal import EventRef, Journal
 from .layout import Layout
 from .retention import Pruning
 
 if TYPE_CHECKING:
-    from ...verify import SealRecord
+    from ...verify import SealRecord, Verifier
 
 
 class S3View(Pruning):
@@ -70,6 +70,7 @@ class S3Storage:
         lease_ttl: float = 300.0,
         lease_wait: float = 5.0,
     ) -> None:
+        self.verifier: Verifier | None = None
         self._closed = False
         self.stream = uuid_text(stream)
         self.store = (
@@ -83,14 +84,17 @@ class S3Storage:
                 client=client,
             )
         )
-        self.layout = Layout(f"{self.store.prefix}streams/v3/{self.stream}/")
+        self.layout = Layout(f"{self.store.prefix}streams/v4/{self.stream}/")
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
         self.journal = Journal(self.store, self.layout, self._pool)
         self.index = Index(self)
         #: Parsed seal objects by key with their ETag, for the sealer (see known_seal_records).
-        self.seen_seals: dict[str, tuple[str, SealRecord]] = {}
+        self.seen_seals: dict[str, tuple[str, SealRecord, list[str]]] = {}
         self.lease_ttl = lease_ttl
         self.lease_wait = lease_wait
+
+    def bind_verifier(self, verifier: Verifier) -> None:
+        self.verifier = verifier
 
     def close(self) -> None:
         if self._closed:
@@ -153,7 +157,7 @@ class S3Storage:
 
     def _create_all(self, keys: Sequence[str], body: bytes = b"") -> None:
         def one(key: str) -> None:
-            self.store.swap(key, body, etag=None)  # False: it is already there
+            self.store.put(key, body)
 
         list(self._pool.map(one, keys))
 
@@ -264,7 +268,7 @@ class S3Storage:
                 if (low is None or created >= low) and (high is None or created < high):
                     found.append(row)
 
-        for ref in self.journal.entries(after):
+        for ref in (r for batch in self.journal.above(after) for r in batch if r.etag):
             page.append(ref)
             if len(page) == 200:
                 drain()
@@ -276,7 +280,7 @@ class S3Storage:
         return found[:limit]
 
     def count_events(self) -> int:
-        return sum(1 for _ in self.journal.entries())
+        return sum(1 for ref in self.journal.entries() if ref.etag)
 
     def is_empty(self) -> bool:
         view = S3View(self, None)
@@ -286,9 +290,6 @@ class S3Storage:
             and self.status() is None
             and not self.store.list_keys(self.layout.batches, limit=1)[0]
         )
-
-    def restore_rows(self, rows: Sequence[dict[str, Any]]) -> None:
-        self.journal.restore(rows)
 
     def read_row(self, event_id: int) -> dict[str, Any] | None:
         ref = self.journal.lookup(event_id)
@@ -359,22 +360,16 @@ class S3Storage:
         self, wanted: dict[str, str], since: datetime | None, limit: int
     ) -> list[dict[str, Any]]:
         """Raw rows matching exact column values (and ``since``), newest id first."""
-        if not wanted or self.index.route(wanted):
-            if limit <= 0:
-                return []
-            result = []
-            for candidates in self.index.newest(wanted, since):
-                while candidates:
-                    need = limit - len(result)
-                    for row in self.iter_events(candidates[:need]):
-                        if wanted or since is not None:
-                            ref = EventRef(row["id"], row["entry_id"])
-                            if not SearchEntry.decode(ref, project(row)).matches(wanted, since):
-                                continue
+        if limit <= 0:
+            return []
+        result = []
+        for candidates in self.index.newest(wanted, since):
+            while candidates:
+                need = limit - len(result)
+                for row in self.iter_events(candidates[:need]):
+                    if SearchEntry.matches_row(row, wanted, since):
                         result.append(row)
-                    if len(result) == limit:
-                        return result
-                    candidates = candidates[need:]
-            return result
-        refs = self.index.search(wanted, since=since)
-        return self.rows([item.ref for item in refs[:limit]])
+                if len(result) == limit:
+                    return result
+                candidates = candidates[need:]
+        return result

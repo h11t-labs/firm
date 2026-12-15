@@ -6,7 +6,6 @@ import gzip
 import io
 import json
 from collections.abc import Iterator
-from contextvars import Context
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
@@ -498,40 +497,10 @@ class Archive:
         target, and keeps its original identity as provenance.
         """
         receipts = locators if isinstance(locators, list) else [locators]
-        entries = self.read_many(receipts)
-        storage = target.storage
-        if not isinstance(storage, S3Storage):
-            raise ValueError("restore_s3 requires S3Storage")
-        native = all(e["source"] == "s3" and e["stream"] == storage.stream for e in entries)
-        ids = [e["original_id"] for e in entries] if native else []
-        if len(ids) != len(set(ids)):
-            raise ValueError("source reused ids; restore these batches into separate targets")
-        if not storage.is_empty():
-            raise ValueError("restore requires an empty target stream")
-        if native:
-            storage.restore_rows([_native_row(entry) for entry in entries])
-            return len(entries)
-        from ..events import Ref
+        from .restore import restore_stream, verified_input
 
-        for entry in entries:
-            row = read_event(entry["event"])
-            target.write(
-                # Import the original links without inheriting the caller's recording scope.
-                Context().run(
-                    target.prepare,
-                    row["action"],
-                    subject=Ref(row["subject_type"], row["subject_id"], row["subject_label"]),
-                    actor=Ref(row["actor_type"], row["actor_id"], row["actor_label"]),
-                    data=row["data"],
-                    changes=row["changes"],
-                    references=[Ref(**r) for r in row["references"]],
-                    context=row["context"],
-                    correlation_id=row["correlation_id"],
-                    created_at=row["created_at"],
-                    provenance=provenance(entry),
-                )
-            )
-        return len(entries)
+        with verified_input(self, receipts) as entries:
+            return restore_stream(entries, target)
 
     def close(self) -> None:
         self.store.close()

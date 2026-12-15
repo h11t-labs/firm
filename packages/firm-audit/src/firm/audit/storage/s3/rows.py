@@ -27,6 +27,10 @@ class StoredEvent:
     id: int
     values: dict[str, Any]
 
+    @property
+    def created_at(self) -> datetime:
+        return datetime.fromisoformat(self.values["created_at"])
+
 
 class EventRows(Scope):
     """Read the actual event objects independently of the search index."""
@@ -115,13 +119,33 @@ class EventRows(Scope):
                     return rows
         return rows
 
-    def _expired(self, cutoff: datetime) -> Iterator[dict[str, Any]]:
+    def _expired(self, cutoff: datetime, after: int = 0) -> Iterator[dict[str, Any]]:
         # Projection timestamps only exclude candidates. Confirm every victim from its body.
-        for refs in self._pages():
+        from .catalog import directory
+
+        journal = self.storage.journal
+        tags = {
+            journal._number(k): tag
+            for k, tag in self.store.iter_objects(self.layout.batches, skip_empty=True)
+        }
+        summaries = directory(journal, tags)
+        for n in reversed(tags):
+            from .journal import page_number
+
+            if n < page_number(after + 1):
+                continue
+            self._renew()
+            summary = summaries.get(n)
+            if summary and (
+                not summary.count or datetime.fromisoformat(summary.earliest) >= cutoff
+            ):
+                continue
+            refs, _ = journal._read(n)
             candidates = [
                 ref
                 for ref in refs
-                if not ref.projection or datetime.fromisoformat(ref.projection[0]) < cutoff
+                if ref.id > after
+                and (not ref.projection or datetime.fromisoformat(ref.projection[0]) < cutoff)
             ]
             for row in self.storage.iter_events(candidates):
                 if datetime.fromisoformat(row["created_at"]) < cutoff:
@@ -139,14 +163,13 @@ class EventRows(Scope):
         return [StoredEvent(row["id"], row) for row in self._rows(low, high)]
 
     def expired_ids(self, cutoff: datetime, limit: int) -> list[int]:
-        return [row.id for row in self.expired_batch(cutoff, 0, limit)]
+        return [row.id for row in self.expired_batch(cutoff, None, limit)]
 
-    def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[StoredEvent]:
+    def expired_batch(
+        self, cutoff: datetime, cursor: tuple[datetime, int] | None, limit: int
+    ) -> list[StoredEvent]:
         found = []
-        for row in self._expired(cutoff):
-            if offset:
-                offset -= 1
-                continue
+        for row in self._expired(cutoff, cursor[1] if cursor else 0):
             self._expired_rows[row["id"]] = row
             found.append(StoredEvent(row["id"], row))
             if len(found) >= limit:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from itertools import islice
 from typing import Any
 
 from ...event_format import canonical
@@ -23,15 +22,22 @@ class Ledger(EventRows):
         """The persisted archive policy (stream/destination unset until ``enable()``)."""
         current = self.store.read_tagged(self.layout.archive_policy)
         value = json.loads(current[0]) if current is not None else {}
+        if not value.get("stream") or not value.get("destination"):
+            if current or self.store.exists(self.layout.archive_policy + ".enabled"):
+                raise ValueError("archive policy missing or incomplete")
+        elif value["stream"] != self.storage.stream:
+            raise ValueError("archive policy belongs to another stream")
         return ArchivePolicy(stream=value.get("stream"), destination=value.get("destination"))
 
     def set_archive_policy(self, stream: str, destination: str) -> None:
+        self._guard()
         current = self.store.read_tagged(self.layout.archive_policy)
         body = canonical({"stream": stream, "destination": destination})
         if not self.store.swap(
             self.layout.archive_policy, body, etag=current[1] if current else None
         ):
             raise StorageBusy("the archive policy changed while enabling it")
+        self.store.ensure_marker(self.layout.archive_policy + ".enabled")
 
     def pending_archive_batch(self) -> ArchiveBatch | None:
         for key in self.store.iter_keys(self.layout.archive_pending):
@@ -49,7 +55,18 @@ class Ledger(EventRows):
     def finish_acknowledgement(self, batch_id: str) -> None:
         # The receipt is durable. Both remaining transitions are safe to replay.
         self.storage._create_all([f"{self.layout.archive_acked}{batch_id}"])
-        self.store.delete_keys([f"{self.layout.archive_pending}{batch_id}"])
+        self._guard()
+        pending = f"{self.layout.archive_pending}{batch_id}"
+        current = self.store.read_tagged(pending)
+        if current:
+            last = max(m.event_id for m in ArchiveBatch(batch_id, current[0].decode()).members())
+            key = self.layout.root + "archive-ledger/checkpoint"
+            saved = self.store.read_tagged(key)
+            if (saved is None or int(saved[0]) < last) and not self.store.swap(
+                key, canonical(last), etag=saved[1] if saved else None
+            ):
+                raise StorageBusy("archive progress changed")
+        self.store.delete_keys([pending])
 
     def _members(self, low: int = 0, high: int | None = None) -> dict[int, tuple[str, str]]:
         """``event_id → (fingerprint, batch_id)`` for members with id in ``(low, high]``."""
@@ -66,12 +83,20 @@ class Ledger(EventRows):
         return found
 
     def unreserved_rows(self, limit: int) -> list[Any]:
-        reserved = self._members()
-
-        wanted = list(
-            islice((ref for ref in self.storage.journal.entries() if ref.id not in reserved), limit)
-        )
-        return self.storage.rows(wanted)
+        current = self.store.read_tagged(self.layout.root + "archive-ledger/checkpoint")
+        after = int(current[0]) if current else 0
+        # The checkpoint moves only after verified acknowledgement. A missing
+        # payload must stop discovery, otherwise a repair could be skipped.
+        selected = []
+        for refs in self.storage.journal.above(after):
+            self._renew()
+            selected.extend(ref for ref in refs if ref.etag)
+            if len(selected) >= limit:
+                break
+        rows = self.storage.rows(selected[:limit])
+        if len(rows) != min(limit, len(selected)):
+            raise ValueError("archive source event unavailable")
+        return rows
 
     def archive_entry(self, stream: str, row: Any) -> dict[str, Any]:
         from ...archive import row_entry
@@ -81,6 +106,7 @@ class Ledger(EventRows):
     def reserve_archive_batch(self, batch: ArchiveBatch) -> None:
         # A single immutable PUT makes the complete intent discoverable before
         # any member can exclude a source row from later discovery.
+        self._guard()
         self.store.put(self.layout.archive_pending + batch.id, batch.body.encode())
         self._reserve_members(batch)
 

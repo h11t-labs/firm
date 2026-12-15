@@ -29,6 +29,7 @@ from ...queries import (
     row_status,
 )
 from .codec import _when
+from .indexes import SearchEntry
 from .store import S3Storage, row_dict
 
 if TYPE_CHECKING:
@@ -72,13 +73,7 @@ def _event(row: dict[str, Any]) -> dict[str, Any]:
 
 def audit_stats(log: AuditLog) -> dict[str, Any]:
     """Log-wide totals: recorded ``events``, distinct ``actions``, and ``last_event_at``."""
-    storage = _storage(log)
-    entries = storage.index.search({})
-    return {
-        "events": len(entries),
-        "actions": len({item.action for item in entries}),
-        "last_event_at": max((item.created_at for item in entries), default=None),
-    }
+    return _storage(log).index.catalog().stats()
 
 
 def _filters(
@@ -133,7 +128,7 @@ def audit_count(
         related_to=related_to,
         correlation_id=correlation_id,
     )
-    return len(_storage(log).index.search(wanted))
+    return _storage(log).index.catalog().count(wanted)
 
 
 def audit_search(
@@ -174,11 +169,9 @@ def audit_search(
     if limit == 0:
         return []
     storage = _storage(log)
-    entries = storage.index.search(wanted)
-    # Search returns descending ids. Stable sorting preserves that tiebreak.
-    entries.sort(key=lambda item: item.sort_key(sort), reverse=dir == "desc")
+    refs = storage.index.catalog().select(wanted, sort, dir == "desc", offset, limit)
     return [
-        _event(row) for row in storage.rows([item.ref for item in entries[offset : offset + limit]])
+        _event(row) for row in storage.iter_events(refs) if SearchEntry.matches_row(row, wanted)
     ]
 
 
@@ -219,8 +212,8 @@ def verify_status_row(log: AuditLog) -> dict[str, Any] | None:
 def row_integrity_context(log: AuditLog) -> dict[str, Any]:
     """The signals :func:`row_status` needs (see the SQL helper of the same name)."""
     storage = _storage(log)
-    keys = list(storage.store.iter_keys(storage.layout.seals))
-    latest = next((k for k in reversed(keys) if k.startswith(storage.layout.seals + "s-")), None)
+    keys, _ = storage.store.list_keys(storage.layout.seals + "s-", limit=1)
+    latest = keys[0] if keys else None
     last = _seal(log, latest) if latest else {}
     max_to = last.get("to_id")
     if type(max_to) is not int:
@@ -229,7 +222,9 @@ def row_integrity_context(log: AuditLog) -> dict[str, Any]:
     affected = status["affected_identifiers"] if status else None
     tampered_ids, truncated = _parse_affected(affected)
     return {
-        "active": bool(keys) or status is not None,
+        "active": bool(keys)
+        or status is not None
+        or bool(storage.store.list_keys(storage.layout.seals, limit=1)[0]),
         "max_sealed_to_id": max_to,
         "tampered_ids": tampered_ids,
         "tampered_truncated": bool(status and status["outcome"] == "tampered" and truncated),

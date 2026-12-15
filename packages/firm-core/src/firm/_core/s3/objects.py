@@ -235,6 +235,13 @@ class ObjectStore:
             raise
         return True
 
+    def ensure_marker(self, key: str) -> None:
+        """A 409 from a competing request alone does not establish existence."""
+        for _ in range(5):
+            if self.swap(key, b"", etag=None) or self.exists(key):
+                return
+        raise ObjectConflict(f"could not confirm marker {key}")
+
     def exists(self, key: str) -> bool:
         self._check_key(key)
         try:
@@ -244,6 +251,11 @@ class ObjectStore:
                 return False
             raise
         return True
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        """A stalled lease owner must never remove its successor's intent."""
+        self._check_key(key)
+        self.client.delete_object(Bucket=self.bucket, Key=key, IfMatch=etag)
 
     def delete_keys(self, keys: Iterable[str]) -> None:
         """Delete objects (a delete marker in a versioned bucket), 1,000 per request."""

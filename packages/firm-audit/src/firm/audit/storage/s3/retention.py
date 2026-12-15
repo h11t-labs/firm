@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from ...event_format import canonical
+from ...integrity import HmacSigner
 from .. import SealConflict
 from .archive import Ledger
 from .codec import jsonable
-from .seals import Seals
+from .journal import EventRef
+from .seals import Seals, _parse
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,10 @@ class Pruning(Ledger, Seals):
 
     def delete_rows(self, ids: Sequence[int]) -> None:
         rows = [self._expired_rows[event_id] for event_id in ids if event_id in self._expired_rows]
-        self.storage.delete_events(rows)
+        self._guard()
+        self.storage.journal.retire(
+            [EventRef(row["id"], row["entry_id"]) for row in rows], guard=self._renew
+        )
         if ids:
             gone = set(ids)
             members = self._members(min(gone) - 1, max(gone))
@@ -62,10 +66,33 @@ class Pruning(Ledger, Seals):
     def advance_floor(self, floor: dict[str, Any], *, through: int) -> int:
         """Record the floor advance as an intent, then complete it. Many objects change, so
         the intent is what makes this atomic in effect: any later lease holder finishes it."""
+        self._guard()
         intent = PruneIntent(through, floor).encode()
+        signed = self._sign(PruneIntent(through, floor))
+        intent = canonical({**json.loads(intent), "authorization": signed})
         while not self.store.swap(self.layout.prune, intent, etag=None):
             self.complete_pending_prune()  # never expected under the lease; finish it first
         return self.complete_pending_prune()
+
+    def _sign(self, intent: PruneIntent) -> str:
+        from ...verify import seal_is_intact
+
+        ring = self.storage.verifier.seal_keyring if self.storage.verifier else {}
+        record = _parse(canonical({"id": 1, **jsonable(intent.floor)}))
+        if not record.key_id or not seal_is_intact(record, ring):
+            raise ValueError("untrusted S3 prune floor")
+        # A floor alone is portable across streams sharing keys. Bind recovery
+        # to this exact destination, including the bucket and prefix.
+        return HmacSigner(ring[record.key_id]).sign(
+            canonical(
+                [
+                    "firm-prune-v4",
+                    self.store.identity,
+                    self.layout.root,
+                    json.loads(intent.encode()),
+                ]
+            )
+        )
 
     def complete_pending_prune(self) -> int:
         """Finish a floor advance whose intent is on record (idempotent; resumes after a crash):
@@ -75,23 +102,34 @@ class Pruning(Ledger, Seals):
             return 0
         intent = PruneIntent.decode(current[0])
         through = intent.through
-        with suppress(SealConflict):  # already written by an interrupted attempt
+        if not HmacSigner.tags_match(
+            self._sign(intent), json.loads(current[0]).get("authorization", "")
+        ):
+            raise ValueError("invalid S3 prune authorization")
+        self._guard()
+        try:
             self.insert_seal(**intent.floor)
+        except SealConflict:
+            existing = json.loads(self.store.read(self.layout.seal("floor", None, through))[0])
+            if existing.get("seal_mac") != intent.floor["seal_mac"]:
+                raise
         # Covered seals go before their rows: a reader without the lease that looks mid-way then
         # sees an honest unsealed tail, never seals over rows that are half gone.
         covered = [
             self.layout.seal("seal", record.from_id, record.to_id or 0)
-            for record in self.known_seal_records()
+            for record in self.seal_records()
             if record.kind == "seal" and record.to_id is not None and record.to_id <= through
         ]
+        self._guard()
         self.store.delete_keys(covered)
         deleted = 0
         for page in self._pages(0, through):
-            self.storage.journal.retire(page)
+            self.storage.journal.retire(page, guard=self._renew)
             deleted += len(page)
         self.store.delete_keys(
             self.layout.archive_member(event_id, fingerprint, batch_id)
             for event_id, (fingerprint, batch_id) in self._members(0, through).items()
         )
-        self.store.delete_keys([self.layout.prune])
+        self._guard()
+        self.store.delete_if_match(self.layout.prune, current[1])
         return deleted

@@ -40,26 +40,19 @@ def seal_records(conn: Connection) -> SealRecords:
         bounded(_seals.c.key_id, 16, "key_id"),
     )
     records = policy.SealRecords()
-    last_id = 0
-    while len(records) < policy._MAX_SEAL_RECORDS:
-        rows = conn.execute(
-            select(*columns).where(_seals.c.id > last_id).order_by(_seals.c.id).limit(policy._PAGE)
-        ).all()
+    last_id = None
+    while True:
+        stmt = select(*columns).order_by(_seals.c.id).limit(policy._PAGE)
+        if last_id is not None:
+            stmt = stmt.where(_seals.c.id > last_id)
+        rows = conn.execute(stmt).all()
         if not rows:
             break
         for row in rows:
-            if len(records) >= policy._MAX_SEAL_RECORDS:
-                records.capped = True
-                break
             records.append(policy._parse_seal_record(row))
         last_id = rows[-1].id
         if len(rows) < policy._PAGE:
             break
-    if len(records) == policy._MAX_SEAL_RECORDS:
-        records.capped = (
-            conn.execute(select(_seals.c.id).where(_seals.c.id > last_id).limit(1)).first()
-            is not None
-        )
     return records
 
 

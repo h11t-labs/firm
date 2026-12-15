@@ -8,7 +8,7 @@ can later appear behind a seal. Readers never finish a writer's transaction.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from itertools import chain, groupby, takewhile
@@ -80,10 +80,23 @@ class Journal:
             if latest >= number or self.store.swap(self.layout.head, canonical(number), etag=tag):
                 return
 
+    def _retired(self, number: int) -> str:
+        return f"{self.layout.root}retired/{number:020d}.json"
+
     def _read(self, number: int) -> tuple[list[EventRef], str | None]:
         current = self.store.read_tagged(self._page(number))
         if current is None:
             return [], None
+        if not current[0]:
+            # Closed pages are moved only after every payload has been fenced.
+            # Never mistake an evicted page for the next unused coordinate.
+            archived = self.store.read_tagged(self._retired(number))
+            if archived is None:
+                raise ObjectConflict("missing retired S3 audit page")
+            return [
+                EventRef(ident, entry, None, version)
+                for ident, entry, version in json.loads(archived[0])
+            ], None
         body, tag = current
         items = json.loads(body)
         if not isinstance(items, list) or not 1 <= len(items) <= BATCH_SIZE:
@@ -131,18 +144,25 @@ class Journal:
         routed = None
         receipt = None
         etag = None
+        collisions = 0
         while True:
             page, tag = self._read(number)
             if not page and number <= latest:
                 raise ObjectConflict("missing published S3 audit page")
             for ref in page:
                 if ref.entry_id == entry:
+                    if restore_id is not None and ref.id != restore_id:
+                        raise ObjectConflict("archive contains duplicate entry ids")
                     # An already retired write also succeeded. Never PUT its bytes again.
                     if number > latest:
                         self._advance(number)
                     return Receipt(key, sha, ref.version)
             last = page[-1].id if page else number * BATCH_SIZE
             if last == (number + 1) * BATCH_SIZE:
+                if number >= latest and tag:
+                    from .catalog import close_page
+
+                    close_page(self, number, page, tag)
                 number += 1
                 continue
             ident = last + 1 if restore_id is None else restore_id
@@ -172,6 +192,13 @@ class Journal:
                 if number > latest:
                     self._advance(number)
                 return receipt
+            import random
+            import time
+
+            collisions += 1
+            if collisions >= 64:
+                raise TimeoutError("S3 page contention")
+            time.sleep(random.uniform(0, min(0.1, 0.001 * 2 ** min(collisions, 7))))
 
     def route(self, kind: str, *parts: str) -> str:
         token = digest(canonical([kind, *parts]))
@@ -182,6 +209,7 @@ class Journal:
         routes = {self.route("object", kind, ident) for kind, ident in links}
         if subject and subject_id:
             routes.add(self.route("object", subject, subject_id))
+            routes.add(self.route("subject", subject, subject_id))
         if actor and actor_id:
             routes.add(self.route("actor", actor, actor_id))
         if correlation:
@@ -193,7 +221,7 @@ class Journal:
         # exact fields, and a successful commit already has every route in place.
         for prefix in prefixes:
             suffix = self._page(number).removeprefix(self.layout.batches)
-            self.store.swap(prefix + suffix, b"", etag=None)
+            self.store.ensure_marker(prefix + suffix)
 
     def lookup(self, ident: int) -> EventRef | None:
         if ident <= 0:
@@ -215,9 +243,9 @@ class Journal:
                 return None
             number += 1
 
-    def _numbers(self) -> Iterator[int]:
+    def _numbers(self, *, include_retired: bool = False) -> Iterator[int]:
         previous = None
-        for key in self.store.iter_keys(self.layout.batches):
+        for key, _ in self.store.iter_objects(self.layout.batches, skip_empty=not include_retired):
             number = self._number(key)
             if previous is not None and number != previous - 1:
                 self._check_gap(previous, number)
@@ -227,12 +255,22 @@ class Journal:
             self._check_gap(previous, -1)
 
     def _check_gap(self, higher: int, lower: int) -> None:
-        if not self.store.exists(f"{self.layout.root}restore-gaps/{higher}-{lower}"):
-            raise ObjectConflict("discontinuous S3 audit page sequence")
+        if self.store.exists(f"{self.layout.root}restore-gaps/{higher}-{lower}"):
+            return
+        prefix = self.layout.root + "retired/"
+        cursor = lower + 1
+        for key in self.store.iter_keys(prefix, after=self._retired(lower) if lower >= 0 else ""):
+            if key != self._retired(cursor):
+                break
+            cursor += 1
+            if cursor == higher:
+                return
+        raise ObjectConflict("discontinuous S3 audit page sequence")
 
     def _targets(self, route: str) -> Iterator[int]:
         for key in self.store.iter_keys(route):
-            yield self._number(self.layout.batches + key.removeprefix(route))
+            if "~" not in key.removeprefix(route):
+                yield self._number(self.layout.batches + key.removeprefix(route))
 
     def newest(self, route: str | None = None) -> Iterator[list[EventRef]]:
         for number in self._targets(route) if route else self._numbers():
@@ -252,7 +290,7 @@ class Journal:
         # Pin the mutable tail *before* listing live bodies. Otherwise a late writer
         # whose ULID sorts behind a LIST cursor could land inside a new seal.
         if route is None:
-            numbers = list(self._numbers())
+            numbers = list(self._numbers(include_retired=True))
             numbers.reverse()
         else:
             numbers = list(self._targets(route))
@@ -270,7 +308,7 @@ class Journal:
             for ref in page:
                 event = self.layout.event(ref.entry_id)
                 if event in live:
-                    if not ref.etag or ref.etag != live[event]:
+                    if ref.etag and ref.etag != live[event]:
                         ref = EventRef(ref.id, ref.entry_id, live[event], ref.version)
                     batch.append(ref)
             yield batch
@@ -294,7 +332,7 @@ class Journal:
         for batch in self.batches():
             yield from (ref for ref in batch if ref.id > after)
 
-    def retire(self, refs: Sequence[EventRef]) -> None:
+    def retire(self, refs: Sequence[EventRef], *, guard: Callable[[], None] | None = None) -> None:
         """Remove search fields first. Interrupted deletes can still read original bodies."""
         for number, group in groupby(sorted(refs), lambda ref: page_number(ref.id)):
             victims = {r.id: r.entry_id for r in group}
@@ -306,6 +344,8 @@ class Journal:
                     EventRef(r.id, r.entry_id, None, r.version) if r.id in victims else r
                     for r in page
                 ]
+                if guard:
+                    guard()
                 if self.replace(number, updated, tag):
                     break
             # A zero-byte current object fences an already in-flight If-None-Match
@@ -313,7 +353,44 @@ class Journal:
             for ref in page:
                 if ref.id not in victims:
                     continue
+                if guard:
+                    guard()
                 self._empty(ref)
+            if tag:
+                self._compact(number, page, tag, guard)
+
+    def _compact(
+        self, number: int, before: list[EventRef], tag: str, guard: Callable[[], None] | None
+    ) -> None:
+        """Keep retry coordinates outside the active index and discard obsolete postings."""
+        from .catalog import close_page, segment
+
+        current, current_tag = self._read(number)
+        if not current_tag:
+            return
+        closed = current[-1].id == (number + 1) * BATCH_SIZE
+        empty = closed and all(r.etag is None for r in current)
+        if guard:
+            guard()
+        if empty and self._head()[0] > number:
+            close_page(self, number, current, current_tag)
+            self.store.put(
+                self._retired(number), canonical([[r.id, r.entry_id, r.version] for r in current])
+            )
+            # Never free the key. A writer may have paused before its initial
+            # If-None-Match and otherwise republish this page below the floor.
+            self.store.swap(self._page(number), b"", etag=current_tag)
+        elif closed:
+            close_page(self, number, current, current_tag)
+        obsolete = segment(self, number, before, tag)
+        if obsolete and current_tag != tag:
+            self.store.delete_keys(obsolete[1])
+        if closed:
+            old = set().union(*(self.routes(r.projection) for r in before if r.projection))
+            live = set().union(*(self.routes(r.projection) for r in current if r.projection))
+            if not any(r.etag and not r.projection for r in current):
+                suffix = self._page(number).split("/")[-1]
+                self.store.delete_keys(prefix + suffix for prefix in old - live)
 
     def _empty(self, ref: EventRef) -> None:
         """Replace one retired body, whatever bytes it holds by now.
@@ -333,18 +410,3 @@ class Journal:
                 return
             expected = None
         raise ObjectConflict(f"audit event {ref.id} ({ref.entry_id}) keeps changing during pruning")
-
-    def restore(self, rows: Sequence[dict[str, Any]]) -> None:
-        """Publish original coordinates in increasing order on an isolated stream."""
-        if len({row["entry_id"] for row in rows}) != len(rows):
-            raise ObjectConflict("archive contains duplicate entry ids")
-        if self.store.list_keys(self.layout.batches, limit=1)[0]:
-            raise ObjectConflict("restore requires an unused target")
-        previous = -1
-        for row in sorted(rows, key=lambda row: row["id"]):
-            number = page_number(row["id"])
-            if number > previous + 1:
-                self.store.put(f"{self.layout.root}restore-gaps/{number}-{previous}", b"")
-            previous = number
-            fields = {k: v for k, v in row.items() if k not in {"v", "id"}}
-            self.append(PreparedEvent(canonical(fields).decode()), restore_id=row["id"])

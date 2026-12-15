@@ -5,18 +5,21 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import replace
+from functools import cached_property
 from itertools import count
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from ...event_format import canonical
-from ...integrity import canonical_created_at
+from ...integrity import HmacSigner, canonical_created_at
 from .. import ACTIVATION_FROM_ID, SealConflict
 
 if TYPE_CHECKING:
     from ...verify import SealRecord, SealRecords
 
 from .scope import Scope
+
+_SEAL_PAGE = 128
 
 
 def _parse(body: bytes | None) -> SealRecord:
@@ -65,36 +68,66 @@ class Seals(Scope):
     # -- seal records -----------------------------------------------------------------------------
 
     def seal_records(self) -> SealRecords:
-        from ...verify import _MAX_SEAL_RECORDS, SealRecords
+        from itertools import islice
 
-        keys = list(self.store.iter_keys(self.layout.seals))
-        parsed = _ordered([_parse(body) for _, body in self.storage.fetch(keys)])
-        records = SealRecords(parsed[:_MAX_SEAL_RECORDS])
-        records.capped = len(parsed) > _MAX_SEAL_RECORDS
-        return records
-
-    def known_seal_records(self) -> SealRecords:
-        """One LIST per 1,000 records, plus a GET for each one that is new or has another ETag.
-
-        Never capped: a cap drops the newest records, and sealing continues from those.
-        """
         from ...verify import SealRecords
 
+        keys = self.store.iter_keys(self.layout.seals)
+        parsed = []
+        while chunk := list(islice(keys, _SEAL_PAGE)):
+            self._renew()
+            parsed.extend(_parse(body) for _, body in self.storage.fetch(chunk))
+        return SealRecords(_ordered(parsed))
+
+    @cached_property
+    def _tips(self) -> tuple[SealRecords, set[str]]:
+        """Only the activation, newest range and newest floor can advance coverage.
+        Their signed checkpoints include the signer history, even on a new pod.
+        """
+        from ...verify import SealRecords, seal_is_intact
+
         seen = self.storage.seen_seals
-        current = {
-            key: seen[key] if tag is not None and key in seen and seen[key][0] == tag else None
-            for key, tag in self.store.iter_objects(self.layout.seals)
-        }
-        unread = [key for key, known in current.items() if known is None]
+        current = {}
+        for prefix in ("activation", "s-", "f-"):
+            pair = next(self.store.iter_objects(self.layout.seals + prefix, page=1), None)
+            if pair:
+                key, etag = pair
+                if etag and key in seen and seen[key][0] == etag:
+                    current[key] = seen[key]
+                else:
+                    current[key] = None
+        unread = [key for key, known in current.items() if not known]
+        ring = self.storage.verifier.seal_keyring if self.storage.verifier else {}
         for key, (tag, body) in zip(unread, self.storage.fetch_tagged(unread), strict=True):
-            if tag is None:
-                del current[key]  # retention removed it after the LIST
-            else:
-                current[key] = tag, _parse(body)
+            if tag is None or body is None:
+                raise SealConflict("seal changed while reading checkpoint")
+            record = _parse(body)
+            if not record.key_id or not seal_is_intact(record, ring):
+                raise SealConflict("REFUSED to extend Layer-2 history: untrusted checkpoint")
+            data = json.loads(body)
+            signature = data.pop("checkpoint_mac", "")
+            if not HmacSigner(ring[record.key_id]).verify(
+                canonical(["seal-v4", self.layout.root, key, data]), signature
+            ):
+                raise SealConflict("REFUSED invalid sealing checkpoint")
+            current[key] = (tag, record, data["signers"])
         known = {key: value for key, value in current.items() if value is not None}
-        # Replaced, never mutated: concurrent callers can at worst read an object again.
         self.storage.seen_seals = known
-        return SealRecords(_ordered([record for _, record in known.values()]))
+        return SealRecords(_ordered([v[1] for v in known.values()])), {
+            sid for v in known.values() for sid in v[2]
+        }
+
+    def known_seal_records(self) -> SealRecords:
+        return self._tips[0]
+
+    def sealing_idle(self) -> bool:
+        if not self.activation_exists() or self.store.exists(self.layout.prune):
+            return False
+        key = next(self.store.iter_keys(self.layout.batches, page=1), None)
+        if key is None:
+            return False
+        page, _ = self.storage.journal._read(self.storage.journal._number(key))
+        return bool(page and page[-1].id <= self.seal_hwm())
 
     def any_seal_record(self) -> bool:
         return bool(self.store.list_keys(self.layout.seals, limit=1)[0])
@@ -107,11 +140,8 @@ class Seals(Scope):
         return self.activation_exists()
 
     def signer_mismatch(self, allowed: Sequence[str]) -> tuple[bool, str | None]:
-        permitted = set(allowed)
-        for record in self.known_seal_records():
-            if record.key_id is None or record.key_id not in permitted:
-                return True, record.key_id
-        return False, None
+        unknown = self._tips[1].difference(allowed)
+        return bool(unknown), next(iter(unknown), None)
 
     def seal_hwm(self) -> int:
         return max(
@@ -131,5 +161,14 @@ class Seals(Scope):
             "sealed_at": canonical_created_at(values["sealed_at"]),
         }
         key = self.layout.seal(values["kind"], values["from_id"], values["to_id"])
+        verifier = self.storage.verifier
+        if not verifier:
+            raise SealConflict("missing signer")
+        record["signers"] = sorted(self._tips[1] | {values["key_id"]})
+        record["checkpoint_mac"] = HmacSigner(verifier.seal_keyring[values["key_id"]]).sign(
+            canonical(["seal-v4", self.layout.root, key, record])
+        )
+        self._guard()
         if not self.store.swap(key, canonical(record), etag=None):
             raise SealConflict(f"a seal record already exists at {key}")
+        del self._tips

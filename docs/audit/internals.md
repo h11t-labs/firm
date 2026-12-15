@@ -36,7 +36,8 @@ A stale hint adds reads without reserving ids. A slow writer cannot enter a seal
 
 Readers compute the page from the numeric id or list pages newest first. Exact lookup
 markers select candidate pages, including possible leftovers from unsuccessful attempts.
-Sealing pins the tail before listing event keys. Pruning keeps coordinates and replaces
+The next writer compacts the completed page into ETag-bound target postings and
+catalog summaries. A cold sealer uses signed checkpoints and reads new coordinates. Pruning keeps coordinates and replaces
 bodies with empty objects so a delayed conditional create cannot revive a pruned event.
 Verification reads original events and authenticates coordinates through range seals.
 
@@ -62,7 +63,7 @@ firm/audit/
     s3/
       store.py                         adapter and maintenance scopes
       journal.py, layout.py, codec.py  immutable event bytes and indexed pages
-      indexes.py, queries.py           derived search index and dashboard
+      indexes.py, catalog.py, queries.py  derived search index and dashboard
       scope.py                         maintenance scope using firm._core.s3.lease
       rows.py, seals.py                uncached projections and seal records
       archive.py, retention.py         recoverable ledger and prune intents
@@ -70,6 +71,7 @@ firm/audit/
   archive/
     store.py                           verified batch publication and archive reads
     archiver.py                        archive-before-prune for either backend
+    restore.py                         external merge and restartable S3 import
   object_store.py, event_format.py      audit defaults for firm._core.s3 and wire format
   schema.py, queries.py, migrations/    stable SQL schema and read surfaces
 ```

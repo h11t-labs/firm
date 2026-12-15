@@ -4,8 +4,8 @@ Revision ID: 0004
 Revises: 0003
 """
 
-from alembic import op
-from firm._core.dialects import get_dialect
+from alembic import context, op
+from sqlalchemy import select
 from firm.audit import schema
 
 revision = "0004"
@@ -22,15 +22,17 @@ def upgrade() -> None:
         schema.archive_imports,
     ):
         table.create(op.get_bind(), checkfirst=True)
-    conn = op.get_bind()
-    conn.execute(
-        get_dialect(conn.engine).insert_ignore(
-            schema.archive_policy, {"id": "1"}, index_elements=("id",)
-        )
-    )
 
 
 def downgrade() -> None:
+    if context.is_offline_mode():
+        raise RuntimeError("Audit downgrade requires an online emptiness check")
+    for table in (schema.archive_imports, schema.archive_members, schema.archive_batches):
+        if op.get_bind().execute(select(table).limit(1)).first():
+            raise RuntimeError("Cannot drop populated archive tables")
+    policy = op.get_bind().execute(select(schema.archive_policy)).one()
+    if policy.stream or policy.destination:
+        raise RuntimeError("Cannot disable an active archive policy")
     for table in (
         schema.archive_imports,
         schema.archive_members,

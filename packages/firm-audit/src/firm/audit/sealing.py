@@ -83,6 +83,12 @@ class Sealer:
 
         if self.audit._anchor_path is not None:
             self._heal_anchor()
+        try:
+            with self.audit.storage.connect() as view:
+                if view.sealing_idle():
+                    return 0
+        except (SealConflict, StorageBusy):
+            return 0
 
         try:
             activation = self._ensure_activation(key)
@@ -121,12 +127,6 @@ class Sealer:
             )
         except Exception as exc:
             self.audit.on_error(exc)
-            return
-
-        if records.capped:
-            self.audit.on_error(
-                RuntimeError("audit sealer refused anchor healing: seal-record scan hit its cap")
-            )
             return
 
         seals = [

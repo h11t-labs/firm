@@ -638,3 +638,13 @@ def test_persistent_serialization_failure_is_reported_not_raised(
         assert len(errors) == 1
     finally:
         audit.close()
+
+
+def test_signed_retention_across_seal_pages(db_url, at_time, monkeypatch):
+    monkeypatch.setattr("firm.audit.verify._PAGE", 3)
+    with AuditLog(db_url, mac_key=_SECRET, max_age=3600, grace=0) as log:
+        for i in range(7):
+            _seal_old(log, at_time, f"old.{i}")
+        assert log.verify(full=True).outcome == "ok"
+        assert log.retention.run_once() == 7
+        assert log.verify(full=True).outcome == "ok"

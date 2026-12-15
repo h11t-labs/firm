@@ -174,6 +174,16 @@ class MemoryS3:
                 raise S3Error("404")
             return {}
 
+    def delete_object(self, *, Bucket: str, Key: str, IfMatch: str) -> dict[str, str]:
+        with self.lock:
+            self.request_count += 1
+            body = self._current((Bucket, Key))
+            if body is not None:
+                if self._etag(body) != IfMatch:
+                    raise S3Error("PreconditionFailed")
+                self.objects[Bucket, Key].append(None)
+        return {}
+
     def delete_objects(self, **kwargs):
         with self.lock:
             self.request_count += 1

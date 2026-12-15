@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ...archive.restore import Restore
 
 from sqlalchemy import Connection, and_, inspect, select
 
@@ -21,7 +24,9 @@ def lock_policy(conn: Connection) -> Any:
     if not inspect(conn).has_table(schema.archive_policy.name):
         return None  # An existing pre-archive deployment remains supported.
     policy = conn.execute(
-        select(schema.archive_policy).where(schema.archive_policy.c.id == "1").with_for_update()
+        get_dialect(conn.engine).with_row_lock(
+            select(schema.archive_policy).where(schema.archive_policy.c.id == "1")
+        )
     ).first()
     if policy is None:
         raise ValueError("archive policy row missing; repair/upgrade the audit schema")
@@ -106,12 +111,17 @@ def verified_ids(
 
 def restore_sql(archive: Archive, receipts: list[Receipt | str], target: AuditLog) -> int:
     """Restore complete SQL archives into an empty target, atomically; dedupe overlaps."""
-    entries = archive.read_many(receipts)
-    native_sql = all(entry["source"] == "sql" for entry in entries)
-    if native_sql and len({e["stream"] for e in entries}) > 1:
+    from ...archive.restore import verified_input
+
+    with verified_input(archive, receipts) as entries:
+        return _insert_restore(entries, target)
+
+
+def _insert_restore(entries: Restore, target: AuditLog) -> int:
+    native_sql = all(source == "sql" for source, _ in entries.sources)
+    if native_sql and len(entries.sources) > 1:
         raise ValueError("restore one SQL stream into each empty target")
-    ids = [e["original_id"] for e in entries] if native_sql else []
-    if len(ids) != len(set(ids)):
+    if native_sql and entries.reused:
         raise ValueError("source reused SQL IDs; restore these batches into separate targets")
     with get_dialect(target.engine).begin_claim_tx(target.engine) as conn:
         if conn.execute(select(schema.audit_events.c.id).limit(1)).first() is not None:

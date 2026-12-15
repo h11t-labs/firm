@@ -22,6 +22,11 @@ class Scope:
         self.lease = lease
         self._expired_rows: dict[int, dict[str, Any]] = {}
 
+    def _guard(self) -> None:
+        if self.lease is None:
+            raise RuntimeError("maintenance write requires a lease")
+        self.lease.renew(force=True)
+
     def _renew(self) -> None:
         if self.lease is not None:
             self.lease.renew()

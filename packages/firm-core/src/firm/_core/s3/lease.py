@@ -62,12 +62,17 @@ class Lease:
     def _span(self) -> timedelta:
         return timedelta(seconds=self.ttl)
 
-    def renew(self) -> None:
+    def renew(self, *, force: bool = False) -> None:
         """Extend the lease when a third of it has passed; fail if someone else took it."""
-        if time.monotonic() - self._renewed < self.ttl / 3:
+        if not force and time.monotonic() - self._renewed < self.ttl / 3:
             return
         current = self.store.read_tagged(self.key)
-        if current is None or json.loads(current[0]).get("holder") != self.holder:
+        state = json.loads(current[0]) if current else {}
+        if (
+            current is None
+            or state.get("holder") != self.holder
+            or datetime.fromisoformat(state["expires"]) <= now_utc()
+        ):
             raise StorageBusy("the S3 maintenance lease was lost")
         if not self.store.swap(self.key, self._body(now_utc() + self._span), etag=current[1]):
             raise StorageBusy("the S3 maintenance lease was lost")

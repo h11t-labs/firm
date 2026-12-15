@@ -95,7 +95,7 @@ class Retention:
 
     def _run_plain(self, cutoff: datetime) -> int:
         total = 0
-        offset = 0
+        cursor = None
         while True:
             with self.audit.storage.claim() as conn:
                 policy = conn.archive_policy()
@@ -103,14 +103,15 @@ class Retention:
                     # One unlocked eligibility read per batch; the archive tables never join the
                     # SKIP LOCKED select (PostgreSQL rejects FOR UPDATE on an outer join's
                     # nullable side).
-                    rows = conn.expired_batch(cutoff, offset, _BATCH_SIZE)
+                    rows = conn.expired_batch(cutoff, cursor, _BATCH_SIZE)
+                    if rows:
+                        cursor = (rows[-1].created_at, rows[-1].id)
                     archived = conn.verified_ids(policy.stream, rows)
                     ids = [row.id for row in rows if row.id in archived]
                     found = len(rows)
                 else:
                     ids = conn.expired_ids(cutoff, _BATCH_SIZE)
                     found = len(ids)
-                offset += found - len(ids)
                 self.last_blocked_unarchived += found - len(ids)
                 if ids:
                     conn.delete_rows(ids)
@@ -144,9 +145,6 @@ class Retention:
             conn.lock_activation()
             # The first database read fixes the snapshot before the external anchor is consumed.
             records = load_seal_records(conn)
-            if records.capped:
-                self._refuse_tampered(None)
-                return 0
             keyring = self.audit.verifier.keyring
             seal_keyring = self.audit.verifier.seal_keyring
 

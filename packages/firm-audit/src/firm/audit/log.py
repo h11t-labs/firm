@@ -451,6 +451,9 @@ class AuditLog:
         # high-severity stderr line per detection, so a stock deployment's logstream shows it. Pass
         # a no-op to mute it, or a forwarder to ship it to Datadog/Loki/JSON logs.
         self.on_finding = on_finding if on_finding is not None else default_on_finding
+        self.sealer = Sealer(self)
+        self.verifier = Verifier(self)
+        self.storage.bind_verifier(self.verifier)
         self.retention = Retention(self)
         self._loop = (
             RetentionLoop(self.retention, retention_interval, on_error=self.on_error)
@@ -460,8 +463,6 @@ class AuditLog:
         if self._loop is not None:
             self._loop.start()
 
-        self.sealer = Sealer(self)
-        self.verifier = Verifier(self)
         self._seal_loop: SealLoop | None = None
         if background_sealing:
             self._warn_sealing_enabled(seal_interval)

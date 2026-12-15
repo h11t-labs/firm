@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ...event_format import canonical
+from .catalog import Catalog, close_page
 from .journal import _FIELDS, _MAX_PROJECTION, EventRef, project
 
 if TYPE_CHECKING:
@@ -44,6 +45,16 @@ class SearchEntry:
             frozenset((k, v) for k, v in links),
         )
 
+    @classmethod
+    def matches_row(
+        cls, row: dict[str, Any], wanted: dict[str, str], since: datetime | None = None
+    ) -> bool:
+        """Check the fetched event before returning a hit from derived postings."""
+        if not wanted and since is None:
+            return True
+        ref = EventRef(row["id"], row["entry_id"])
+        return cls.decode(ref, project(row)).matches(wanted, since)
+
     def matches(self, wanted: dict[str, str], since: datetime | None) -> bool:
         if since is not None and self.created_at < since:
             return False
@@ -70,12 +81,12 @@ class Index:
 
     def __init__(self, storage: S3Storage) -> None:
         self.storage = storage
-        self._snapshot: ContextVar[list[SearchEntry] | None] = ContextVar("s3_search", default=None)
+        self._snapshot: ContextVar[Catalog | None] = ContextVar("s3_search", default=None)
 
     @contextmanager
     def snapshot(self) -> Generator[None, None, None]:
         """One membership view for dashboard totals, facets and pagination."""
-        token = self._snapshot.set(list(self._projections(None)))
+        token = self._snapshot.set(Catalog(self))
         try:
             yield
         finally:
@@ -83,7 +94,7 @@ class Index:
 
     def _projections(self, route: str | None) -> Iterator[SearchEntry]:
         for batch in self.storage.journal.batches(route):
-            yield from self._decode(batch)
+            yield from self._decode([r for r in batch if r.etag is not None])
 
     def _decode(self, batch: list[EventRef]) -> Iterator[SearchEntry]:
         missing = [r for r in batch if not r.projection]
@@ -98,7 +109,7 @@ class Index:
         journal = self.storage.journal
         written = 0
         with self.storage.claim() as view:
-            for key in journal.store.iter_keys(journal.layout.batches):
+            for key, _ in journal.store.iter_objects(journal.layout.batches, skip_empty=True):
                 number = journal._number(key)
                 page, tag = journal._read(number)
                 updated = []
@@ -113,8 +124,15 @@ class Index:
                         continue
                     body, etag = current
                     if etag != ref.etag:
-                        updated.append(ref)
-                        continue
+                        from ...._core.s3.objects import ObjectConflict, digest
+
+                        # Only accept a byte-equivalent canonical event. A matching
+                        # timestamp or a valid JSON envelope alone proves nothing.
+                        _, expected = json.loads(
+                            journal.store.read(journal.layout.ticket(ref.entry_id))[0]
+                        )
+                        if digest(canonical(json.loads(body))) != expected:
+                            raise ObjectConflict(f"changed audit values for {ref.entry_id}")
                     values = project(json.loads(body))
                     journal.publish_routes(number, journal.routes(values))
                     updated.append(
@@ -130,6 +148,12 @@ class Index:
                     number, updated, tag
                 ):
                     written += 1
+                from .journal import page_number
+
+                if page_number(page[-1].id + 1) > number:
+                    committed, etag = journal._read(number)
+                    if etag:
+                        close_page(journal, number, committed, etag)
         return written
 
     def route(self, wanted: dict[str, str]) -> str | None:
@@ -139,14 +163,55 @@ class Index:
         if wanted.get("correlation_id"):
             return journal.route("correlation", wanted["correlation_id"])
         if wanted.get("subject_type") and wanted.get("subject_id"):
-            return journal.route("object", wanted["subject_type"], wanted["subject_id"])
+            return journal.route("subject", wanted["subject_type"], wanted["subject_id"])
         if wanted.get("actor_type") and wanted.get("actor_id"):
             return journal.route("actor", wanted["actor_type"], wanted["actor_id"])
         return None
 
+    @staticmethod
+    def exact(wanted: dict[str, str]) -> bool:
+        return set(wanted) in (
+            {"subject_type", "subject_id"},
+            {"actor_type", "actor_id"},
+            {"correlation_id"},
+            {"related_type", "related_id"},
+        )
+
+    def catalog(self) -> Catalog:
+        return self._snapshot.get() or Catalog(self)
+
     def newest(self, wanted: dict[str, str], since: datetime | None) -> Iterator[list[EventRef]]:
         """A limited timeline needs only matching pages and the returned event bodies."""
         route = self.route(wanted)
+        if wanted and not route:
+            catalog = self.catalog()
+            for n, _ in catalog.candidates(wanted):
+                yield [
+                    item.ref for item in reversed(catalog.page(n)) if item.matches(wanted, since)
+                ]
+            return
+        if route and self.exact(wanted) and since is None:
+            journal = self.storage.journal
+            # Sparse postings return entry ids directly. Validate against current page tags.
+            from .catalog import postings
+
+            tags = {
+                journal._number(k): tag
+                for k, tag in journal.store.iter_objects(journal.layout.batches, skip_empty=True)
+            }
+            selected = postings(journal, route, tags)
+            for n in sorted(selected, reverse=True):
+                posting = selected[n]
+                if posting and posting.direct:
+                    yield list(reversed(posting.direct))
+                else:
+                    refs, _ = journal._read(n)
+                    yield [
+                        e.ref
+                        for e in self._decode([r for r in reversed(refs) if r.etag])
+                        if e.matches(wanted, since)
+                    ]
+            return
         for page in self.storage.journal.newest(route):
             if not wanted and since is None:
                 yield page
@@ -154,8 +219,7 @@ class Index:
                 yield [item.ref for item in self._decode(page) if item.matches(wanted, since)]
 
     def search(self, wanted: dict[str, str], *, since: datetime | None = None) -> list[SearchEntry]:
-        snapshot = self._snapshot.get()
-        entries = self._projections(self.route(wanted)) if snapshot is None else snapshot
+        entries = self._projections(self.route(wanted))
         result = [item for item in entries if item.matches(wanted, since)]
         result.reverse()
         return result

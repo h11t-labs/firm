@@ -4,7 +4,8 @@ Revision ID: 0005
 Revises: 0004
 """
 
-from alembic import op
+from alembic import context, op
+from sqlalchemy import select
 from firm.audit import schema
 
 revision = "0005"
@@ -18,4 +19,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if context.is_offline_mode():
+        raise RuntimeError("Audit downgrade requires an online emptiness check")
+    if op.get_bind().execute(select(schema.s3_outbox).limit(1)).first():
+        raise RuntimeError("Cannot drop unpublished audit events")
     schema.s3_outbox.drop(op.get_bind(), checkfirst=True)

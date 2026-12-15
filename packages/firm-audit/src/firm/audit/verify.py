@@ -46,7 +46,6 @@ _RETIRED_SEAL_KEYS_ENV = "FIRM_AUDIT_RETIRED_SEAL_KEYS"
 _PAGE = 1000
 _MAX_AFFECTED = 20
 _MAX_FINDINGS = 1000
-_MAX_SEAL_RECORDS = 100_000
 _MAX_ANCHOR_LINE_CHARS = 4096
 _MAX_SCALAR_CHARS = 255
 _MAX_JSON_CHARS = 65_535
@@ -107,9 +106,7 @@ def _parse_datetime(value: Any) -> tuple[datetime | None, str | None]:
 
 
 class SealRecords(list[SealRecord]):
-    """A bounded, keyset-paged side-table scan."""
-
-    capped: bool = False
+    """Seal metadata collected from paginated storage reads."""
 
 
 def load_seal_records(conn: VerificationStore) -> SealRecords:
@@ -679,15 +676,6 @@ class Verifier:
                 else None
             )
             prior = conn.status_prior()
-            if records.capped:
-                findings.append(
-                    Finding(
-                        "warning",
-                        f"seal-record scan reached its {_MAX_SEAL_RECORDS}-record safety cap",
-                        "audit-integrity-storage",
-                    )
-                )
-                counters.warning += 1
             intact = self._check_records(records, keyring, seal_keyring, counters, findings)
             database_floor, floor = self._resolve_floor(records, intact, anchor, counters, findings)
             floor = self._reconcile_pending_prune(conn, database_floor, floor, counters, findings)

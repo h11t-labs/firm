@@ -87,7 +87,8 @@ lookup keys reveal repeated values and can be guessed for low-cardinality identi
 
 Use `firm-audit s3 --bucket events --stream STREAM_UUID refresh-index` or
 `storage.refresh_index()` for repair. This takes the maintenance lease, reads active
-event bodies, recreates missing lookup keys and repairs projections for matching ETags.
+event bodies, recreates missing lookup keys and repairs projections. When an ETag changed it checks
+the canonical event against its original ticket digest and rejects changed values.
 It returns the number of pages rewritten. It cannot reconstruct missing id assignments.
 A concurrent append can win a page update during repair. Repeat repair if necessary.
 
@@ -142,7 +143,8 @@ log.close()
 `flush_outbox(engine)` publishes staged events oldest first and deletes each outbox row after
 its write; pass `outbox_engine=engine` to the constructor to run that relay in the background
 (`outbox_interval`, default 5 s). Publication is at least once and idempotent, so concurrent
-relays are safe. `firm-audit s3 ... flush-outbox --database-url ...` does the same from a cron.
+relays are safe. Oversized events fail before staging. The relay keeps invalid legacy
+rows for repair, progresses past them and reports their ids. `firm-audit s3 ... flush-outbox --database-url ...` does the same from a cron.
 
 ## Tamper-evidence, retention and verification
 
@@ -175,8 +177,8 @@ detect loss of entire sealed ranges. Deletion before sealing can go undetected.
 
 ## Storage layout and costs
 
-Streams live under `{prefix}/streams/v3/{stream}/`. The default prefix is `firm-audit`.
-Earlier unreleased layouts are invisible to v3. Export with the old code before switching
+Streams live under `{prefix}/streams/v4/{stream}/`. The default prefix is `firm-audit`.
+Earlier unreleased layouts are invisible to v4. Export with the old code before switching
 and restore to an unused stream if needed. Archives still use `{prefix}/archives/v1/{batch}/`.
 
 | Folder | Contents |
@@ -184,36 +186,52 @@ and restore to an unused stream if needed. Archives still use `{prefix}/archives
 | `tickets/` | Earliest possible page and body digest per entry ULID |
 | `events/` | One prepared body per entry, replaced by an empty object on pruning |
 | `batches/` | Numeric coordinates, versions, ETags and exact search fields |
-| `targets/` | Candidate pages for an object, actor or correlation id |
+| `targets/` | Page markers and immutable postings bound to page ETags |
+| `catalog/` | Sharded page counts, action counts and time bounds |
+| `retired/` | Compact retry coordinates for evicted pages |
 | `seals/` | Signed activation, range seals and floors |
 | `state/` | Page hint, maintenance lease, verification status and pending prune intent |
 | `archive-ledger/` | Archive policy, pending input, membership, receipts and acknowledgements |
 
-- **Recording** usually takes six requests plus one conditional PUT per distinct lookup
-  key. Page transitions, conflicts and retries cost extra. Writers contend on the latest
-  page and rewrite it on each append. Versioned buckets can accumulate many old pages.
+- **Recording** normally needs six requests plus conditional PUTs for lookup keys.
+  Shared markers can need existence checks. Writers retry page contention with jitter.
+  The first append past a full page publishes its compact postings and updates the
+  catalog. This can take hundreds of extra PUTs for many distinct targets. Every
+  append rewrites the active page. Budget for page versions when versioning is on.
 - **Cold reads** need two GETs for a live numeric id. Recent history typically takes one
-  LIST, one page GET and one GET per result. Subject, related object, actor and correlation
-  timelines can skip unrelated pages. Empty and stale lookup markers only add candidates.
-- **Broad filters and dashboard totals** can scan every page and list event keys to check
-  ETags. Readers fetch older pages up to eight at a time. The dashboard shares one set of projections across totals, filters and pagination
-  within each request. Memory for that view grows with stream size. Changed objects and
-  search fields over 48 KiB can require additional body reads.
-- **Maintenance** can scan the stream. Unsigned age retention skips bodies outside the
-  expiry window using projected timestamps. Verification and signed pruning still read
-  original events. A durable intent lets maintenance resume a signed prune.
-- **Sealing** reads the events after the last seal and lists the seal records, one LIST per
-  1,000. A running sealer fetches only records that are new or have another ETag. A process
-  that starts, including each `firm-audit s3 ... seal` from a cron, first fetches every record
-  once. Prefer `background_sealing=True` for long histories.
-- **Retention** clears search fields and replaces pruned bodies with zero-byte objects
-  that block delayed writes. Changed bytes do not stop this: an expired unsigned event, or a
-  signed one whose signed values still verify, is replaced whatever its object looks like by
-  then. Changed signed values make retention refuse the range and keep it. Keep the empty
-  objects, tickets, coordinates and lookup keys. They accumulate even after pruning. Do not
-  expire current stream keys automatically.
-  Set lifecycle rules for noncurrent versions according to your recovery and retention
-  needs. Previous versions may retain personal data and Object Lock can delay removal.
+  LIST, one page GET and one GET per result. For exact targets a reader lists candidate
+  pages and checks their current ETags. Sparse postings include event ids and timestamps.
+  The keys themselves contain this metadata. Protect bucket listings and request logs.
+- **Dashboard totals** use per-page counts, distinct actions and timestamp bounds.
+  The reader lists up to 1,000 page names per request, reads one catalog shard per
+  4,096 pages and loads the unindexed tail. It skips unrelated pages and stops a
+  time-ordered query when no remaining timestamp can enter the result. A backdated
+  outbox event still participates in timestamp order. Multiple filters, deep offsets,
+  non-time sorts, overlapping time ranges and oversized summaries may require all
+  candidate pages. The directory grows with pages and action cardinality.
+- **Visibility** follows the published page. Readers trust closed-page summaries while
+  their page ETag matches. External deletion or mutation of a body can leave search
+  counts stale until repaired. Verification reads the original objects. Use it for
+  integrity checks. Search projections, postings and totals are unsigned.
+- **Sealing** reads authenticated checkpoints on the newest seal and floor and the
+  activation record, including after a pod restart. Idle checks inspect the tail.
+  First activation, verification and signed pruning can still scan the entire stream.
+  Full seal scans fetch in batches and no longer truncate the newest records.
+- **Retention** checks minimum timestamps before fetching unsigned candidates and
+  confirms expiry on each body. Signed pruning requires a verified range. Recovery
+  authenticates the floor and a destination-bound intent before writing. Retention
+  redacts projections and replaces bodies with empty objects to fence delayed retries.
+  Fully retired pages leave empty keys to block delayed page creation. LIST still
+  covers one key per 256 lifetime ids, skipping empty pages without GET. Tickets,
+  empty objects and compact retry coordinates remain. Their storage grows with lifetime
+  writes. Do not automatically expire current keys. Configure lifecycle rules for
+  noncurrent versions according to your recovery needs. They may retain personal data.
+
+Run `FIRM_AUDIT_SCALE=1 uv run pytest -s tests/audit/test_s3_scale.py` for the
+million-event regression. It bulk-loads local event bytes and page metadata, retaining
+only the target prefixes used by the queries. It measures SDK call counts, GET bytes
+and Python allocations with a fresh adapter per operation. Measure provider latency,
+writer throughput and total process memory separately.
 
 ## Copy-only archival
 
@@ -301,7 +319,15 @@ with AuditLog("sqlite:///isolated-restored.db") as target:
 archive.close()
 ```
 
-Both restores require an empty target. `restore_sql` into SQL and `archive.restore_s3(receipts,
+Start both restores with an isolated, empty target. Restore verifies and sorts batches
+in private temporary files. Allow space for roughly twice the uncompressed input and
+protect temporary storage like the archive. The files are disposable. SQL applies a
+single transaction. S3 persists a checkpoint every 256 entries. After interruption
+rerun the same input with the same keys, without concurrent writes or maintenance.
+The restore path accepts more than 100 batches and 10,000 events. The separate
+`read_many()` in-memory helper keeps its limits.
+
+`restore_sql` into SQL and `archive.restore_s3(receipts,
 target_s3_log)` into S3 keep original ids, timestamps and row signatures when the archive comes
 from the same kind of storage (and, for S3, the same stream), so rows still verify under the
 original key. A cross-source or cross-stream restore into S3 gets fresh ids, uses the target's
@@ -443,15 +469,15 @@ programmatically, alongside any SQL URLs.
 Replicas need SDK credentials, the bucket/stream/prefix configuration, and `FIRM_AUDIT_KEY` from
 a secret store when rows are signed. Use workload identity and prefix-scoped permissions:
 give readers LIST and GET, including version reads for versioned receipts. Writers need
-GET and conditional PUT for tickets, events, pages, lookup markers and `state/head.json`.
-Allow LIST for missing-key detection. Retention needs conditional PUT on pages and events.
+GET and conditional PUT for tickets, events, pages, catalog, lookup markers and `state/head.json`.
+Allow LIST for missing-key detection. Retention needs conditional PUT on pages, catalog, retired coordinates, markers and events.
 Maintenance needs write access to its state and seals. Grant DELETE for retention and for
 completing pending prune intents, and allow archivers to manage their ledger including
 pending-object cleanup. Archive destinations need PUT, GET and LIST. Persist retry tokens in
 application request state, never only on the pod filesystem.
 
 The provider must support lexicographic LIST with `StartAfter`, conditional creation
-(`If-None-Match: *`) and compare-and-swap (`If-Match`) on PutObject, with S3-compatible error
+(`If-None-Match: *`) and compare-and-swap (`If-Match`) on PutObject, conditional DeleteObject (`If-Match`), and S3-compatible error
 codes. Directory buckets (Express One Zone) are not supported. See AWS's
 [conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
 and [ListObjectsV2](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html)

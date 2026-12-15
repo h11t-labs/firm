@@ -82,13 +82,13 @@ def test_poll_cost_does_not_grow_with_history(client, monkeypatch, tmp_path, anc
         assert log.verify(full=True).outcome == "ok"
 
 
-def test_a_restarted_sealer_reads_each_seal_once(client):
+def test_a_restarted_sealer_reads_only_checkpoints(client):
     with _log(client) as log:
         for _ in range(20):
             log.record("event")
             log.sealer.run_once()
     with _log(client) as restarted:
-        assert _poll(client, restarted)[1]["GET", "seals"] == 21  # activation and 20 seals
+        assert _poll(client, restarted)[1]["GET", "seals"] == 2  # activation and newest seal
         assert _poll(client, restarted)[1]["GET", "seals"] == 0
 
 
@@ -115,9 +115,11 @@ def test_sealer_notices_records_changed_by_others(client):
         assert log.sealer.run_once() == 0 and len(errors) == 2
 
 
-def test_sealing_continues_past_the_verification_cap(client, monkeypatch, tmp_path):
-    """The cap bounds a verification scan. It must not hide the newest seals from the sealer."""
-    monkeypatch.setattr("firm.audit.verify._MAX_SEAL_RECORDS", 3)
+def test_sealing_uses_tips_without_full_scan(client, monkeypatch, tmp_path):
+    def unexpected_scan(self):
+        raise AssertionError("sealing scanned all historical records")
+
+    monkeypatch.setattr(S3View, "seal_records", unexpected_scan)
     errors: list[BaseException] = []
     with _log(client, anchor_path=str(tmp_path / "anchor"), on_error=errors.append) as log:
         for _ in range(8):

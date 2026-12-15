@@ -28,6 +28,8 @@ stay empty until the opt-in sealer or verifier writes to them:
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -40,11 +42,11 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    event,
 )
 from sqlalchemy.engine import Connection, Engine
 
 from .._core.clock import now_utc
-from .._core.dialects import get_dialect
 from .._core.schema import dt_type, long_text, pk_bigint
 from .._core.schema_setup import create_all_and_stamp, drop_all_and_unstamp
 
@@ -160,7 +162,8 @@ archive_members = Table(
     metadata,
     Column("fingerprint", String(64), primary_key=True),
     Column("event_id", pk_bigint(), nullable=False, unique=True),
-    Column("batch_id", String(36), nullable=False, index=True),
+    Column("batch_id", String(36), nullable=False),
+    Index("firm_audit_archive_members_on_batch_id", "batch_id"),
 )
 
 
@@ -183,7 +186,7 @@ s3_outbox = Table(
     Column("entry_id", String(26), nullable=False, unique=True),
     Column("body", long_text(), nullable=False),
     Column("created_at", _DT, nullable=False, default=now_utc),
-    Index("index_firm_audit_s3_outbox_on_stream_id", "stream", "id"),
+    Index("firm_audit_s3_outbox_on_stream_id", "stream", "id"),
 )
 
 
@@ -211,19 +214,12 @@ def create_all(bind: Engine | Connection) -> None:
     create_all_and_stamp(
         bind, metadata, migrations_package="firm.audit.migrations", version_table=VERSION_TABLE
     )
-    if isinstance(bind, Engine):
-        with bind.begin() as conn:
-            conn.execute(
-                get_dialect(conn.engine).insert_ignore(
-                    archive_policy, {"id": "1"}, index_elements=("id",)
-                )
-            )
-    else:
-        bind.execute(
-            get_dialect(bind.engine).insert_ignore(
-                archive_policy, {"id": "1"}, index_elements=("id",)
-            )
-        )
+
+
+@event.listens_for(archive_policy, "after_create")
+def _seed_policy(table: Table, connection: Connection, **kwargs: Any) -> None:
+    """Only initial creation may install an inactive policy."""
+    connection.execute(table.insert().values(id="1"))
 
 
 def drop_all(bind: Engine | Connection) -> None:

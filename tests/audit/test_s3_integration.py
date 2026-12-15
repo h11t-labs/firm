@@ -256,3 +256,34 @@ def test_live_archive_guard_and_late_event_after_floor(live):
     assert log.history()[0]["id"] == 2
     assert log.sealer.run_once() == 1
     assert log.verify(full=True).outcome == "ok"
+
+
+def test_live_page_rollover_readonly_and_compaction(live, monkeypatch):
+    make, _, client, _ = live
+    from firm.audit.storage.s3 import queries
+
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 4)
+    log = make(max_age=3600)
+    old = log.prepare(
+        "old", created_at=now_utc() - timedelta(days=2), references=[("Dossier", "1")]
+    )
+    receipt = log.write(old)
+    for i in range(7):
+        log.write(
+            log.prepare("other", created_at=now_utc() - timedelta(days=2), subject=("Doc", i))
+        )
+    log.record("fresh")
+    reader = make()
+    with (
+        patch.object(client, "put_object", side_effect=AssertionError("write during read")),
+        queries.dashboard_snapshot(reader),
+    ):
+        assert queries.audit_count(reader) == 9
+        assert queries.audit_count(reader, related_to=("Dossier", "1")) == 1
+        assert queries.audit_search(reader, related_to=("Dossier", "1"))[0]["id"] == 1
+        assert reader.history(subject=("Doc", "3"))[0]["id"] == 5
+    assert log.retention.run_once() == 8
+    assert log.write(old) == receipt
+    assert log.get(receipt) is None
+    assert queries.audit_stats(make())["events"] == 1
+    assert [row["id"] for row in make().history()] == [9]

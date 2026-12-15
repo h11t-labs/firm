@@ -23,7 +23,7 @@ from ..base import ACTIVATION_FROM_ID, STATUS_ID, RetryableConflict, SealConflic
 from ..models import ArchiveBatch, ArchivePolicy
 
 if TYPE_CHECKING:
-    from ...verify import SealRecords
+    from ...verify import SealRecords, Verifier
 
 _audits = schema.audit_events
 _seals = schema.seals
@@ -56,6 +56,9 @@ class SqlView:
 
     def any_seal_record(self) -> bool:
         return self.conn.execute(select(func.count()).select_from(_seals)).scalar_one() > 0
+
+    def sealing_idle(self) -> bool:
+        return False
 
     def activation_exists(self) -> bool:
         return (
@@ -199,11 +202,9 @@ class SqlView:
         """The oldest frozen-but-unpublished batch (locked), as ``(id, body)``."""
         batches = schema.archive_batches
         pending = self.conn.execute(
-            select(batches)
-            .where(batches.c.receipt.is_(None))
-            .order_by(batches.c.id)
-            .limit(1)
-            .with_for_update()
+            get_dialect(self.conn.engine).with_row_lock(
+                select(batches).where(batches.c.receipt.is_(None)).order_by(batches.c.id).limit(1)
+            )
         ).first()
         if pending is None:
             return None
@@ -217,12 +218,9 @@ class SqlView:
         dialect = get_dialect(self.conn.engine)
         # Locking reads see current reservations even under MySQL REPEATABLE READ.
         # Skip locked source rows so a delayed writer cannot stall discovery.
-        unreserved = (
-            ~select(member.c.event_id)
-            .where(member.c.event_id == _audits.c.id)
-            .with_for_update()
-            .exists()
-        )
+        unreserved = ~dialect.with_row_lock(
+            select(member.c.event_id).where(member.c.event_id == _audits.c.id)
+        ).exists()
         return list(
             self.conn.execute(
                 dialect.with_skip_locked(
@@ -254,16 +252,17 @@ class SqlView:
         )
         return [row.id for row in self.conn.execute(stmt)]
 
-    def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[Any]:
-        """One batch of expired rows in id order, skipping rows a concurrent pruner holds."""
+    def expired_batch(
+        self, cutoff: datetime, cursor: tuple[datetime, int] | None, limit: int
+    ) -> list[Any]:
+        """One batch in expiry order, skipping rows a concurrent pruner holds."""
         dialect = get_dialect(self.conn.engine)
-        stmt = dialect.with_skip_locked(
-            select(_audits)
-            .where(_audits.c.created_at < cutoff)
-            .order_by(_audits.c.id)
-            .offset(offset)
-            .limit(limit)
-        )
+        stamp = _audits.c.created_at
+        query = select(_audits).where(stamp < cutoff)
+        if cursor:
+            at, ident = cursor
+            query = query.where(or_(stamp > at, (stamp == at) & (_audits.c.id > ident)))
+        stmt = dialect.with_skip_locked(query.order_by(stamp, _audits.c.id).limit(limit))
         return list(self.conn.execute(stmt).all())
 
     def _delete_links(self, condition: Any) -> None:
@@ -338,6 +337,9 @@ class SqlStorage:
         except BaseException:
             self.close()
             raise
+
+    def bind_verifier(self, verifier: Verifier) -> None:
+        """SQL transactions need no separate crash recovery keyring."""
 
     def close(self) -> None:
         if self._owns_engine:

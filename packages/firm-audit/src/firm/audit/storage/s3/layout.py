@@ -93,5 +93,7 @@ class Layout:
             return f"{self.root}seals/activation.json"
         if kind == "seal":
             # ``from_id`` is the arbiter, exactly like the SQL unique index on it.
-            return f"{self.root}seals/s-{from_id:0{_ID_DIGITS}d}.json"
-        return f"{self.root}seals/f-{to_id:0{_ID_DIGITS}d}.json"
+            return (
+                f"{self.root}seals/s-{10**_ID_DIGITS - 1 - int(from_id or 0):0{_ID_DIGITS}d}.json"
+            )
+        return f"{self.root}seals/f-{10**_ID_DIGITS - 1 - to_id:0{_ID_DIGITS}d}.json"

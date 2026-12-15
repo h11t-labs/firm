@@ -19,7 +19,7 @@ from ..prepared import PreparedEvent
 from .models import ArchiveBatch, ArchivePolicy
 
 if TYPE_CHECKING:
-    from ..verify import SealRecords
+    from ..verify import SealRecords, Verifier
 
 #: The reserved ``from_id`` of the activation record (a real event id is positive).
 ACTIVATION_FROM_ID = -1
@@ -59,9 +59,10 @@ class SealStore(Protocol):
     def any_seal_record(self) -> bool: ...
 
     def known_seal_records(self) -> SealRecords:
-        """Every seal record, for continuing the history rather than judging it: a backend may
-        reuse records whose stored version is unchanged. Verification uses ``seal_records``."""
+        """Latest coverage for sealing. Verification uses ``seal_records``."""
         ...
+
+    def sealing_idle(self) -> bool: ...
 
     def activation_exists(self) -> bool: ...
 
@@ -99,8 +100,10 @@ class RetentionStore(Protocol):
         """Any ``limit`` expired ids, for a prune that no archive policy guards."""
         ...
 
-    def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[Any]:
-        """Expired rows in id order, with the content the archive guard fingerprints."""
+    def expired_batch(
+        self, cutoff: datetime, cursor: tuple[datetime, int] | None, limit: int
+    ) -> list[Any]:
+        """Expired rows after the cursor, including the content for fingerprinting."""
         ...
 
     def delete_rows(self, ids: Sequence[int]) -> None: ...
@@ -180,5 +183,7 @@ class Storage(EventStore, Protocol):
     def acknowledge_archive_batch(self, batch_id: str, receipt: str) -> None: ...
 
     def archive_status(self) -> dict[str, int]: ...
+
+    def bind_verifier(self, verifier: Verifier) -> None: ...
 
     def close(self) -> None: ...
