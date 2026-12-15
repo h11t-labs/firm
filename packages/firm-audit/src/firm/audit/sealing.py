@@ -33,7 +33,6 @@ from .verify import (
     _format_anchor_event,
     _format_checkpoint,
     _read_anchor,
-    load_seal_records,
     seal_is_intact,
 )
 
@@ -114,7 +113,7 @@ class Sealer:
         try:
             seal_keyring = self.audit.verifier.seal_keyring
             with self.audit.storage.connect() as conn:
-                records = load_seal_records(conn)
+                records = conn.known_seal_records()
             anchor = _read_anchor(
                 path,
                 coverage_cutoff=now_utc(),

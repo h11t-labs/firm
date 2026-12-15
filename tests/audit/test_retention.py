@@ -68,6 +68,33 @@ def test_plain_prune_deletes_only_old_rows(db_url: str) -> None:
         audit.close()
 
 
+def test_plain_prune_selects_ids_through_the_created_at_index(db_url: str, at_time) -> None:
+    """Without an archive policy the write transaction reads ids only: never full rows, and never
+    an id-ordered walk over history that has not expired."""
+    with AuditLog(database_url=db_url, max_age=3600.0) as audit:
+        with at_time(now_utc() - timedelta(hours=2)):
+            audit.record("old", data={"payload": "x" * 100})
+        audit.record("new")
+        selects: list[tuple] = []
+
+        def capture(_conn, _cursor, statement, parameters, _context, _many):
+            if statement.startswith("SELECT") and "created_at <" in statement:
+                selects.append((statement, parameters))
+
+        event.listen(audit.engine, "before_cursor_execute", capture)
+        assert audit.retention.run_once() == 1
+        event.remove(audit.engine, "before_cursor_execute", capture)
+
+        (statement, parameters), *rest = selects
+        assert not rest
+        assert statement.split("FROM")[0].split() == ["SELECT", "firm_audit_events.id"]
+        assert "ORDER BY" not in statement
+        if audit.engine.dialect.name == "sqlite":
+            with audit.engine.connect() as conn:
+                plan = conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters).all()
+            assert "USING COVERING INDEX index_firm_audit_events_on_created_at" in plan[0][3]
+
+
 def test_recording_never_triggers_retention(db_url: str) -> None:
     audit = AuditLog(database_url=db_url, max_age=0.001)
     try:

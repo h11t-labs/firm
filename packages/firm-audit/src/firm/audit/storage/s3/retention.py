@@ -81,7 +81,7 @@ class Pruning(Ledger, Seals):
         # sees an honest unsealed tail, never seals over rows that are half gone.
         covered = [
             self.layout.seal("seal", record.from_id, record.to_id or 0)
-            for record in self.seal_records()
+            for record in self.known_seal_records()
             if record.kind == "seal" and record.to_id is not None and record.to_id <= through
         ]
         self.store.delete_keys(covered)

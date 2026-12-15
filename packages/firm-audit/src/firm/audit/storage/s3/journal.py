@@ -11,7 +11,7 @@ import json
 from collections.abc import Iterator, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
-from itertools import chain, groupby
+from itertools import chain, groupby, takewhile
 from typing import Any
 
 from ...._core.s3.objects import ObjectConflict, ObjectStore, Receipt, digest
@@ -23,6 +23,7 @@ from .layout import Layout
 BATCH_SIZE = 256
 # Even a full page of large projections fits the 16 MiB object limit.
 _MAX_PROJECTION = 48 * 1024
+_RETIRE_ATTEMPTS = 5
 _FIELDS = ("action", "subject_type", "subject_id", "actor_type", "actor_id", "correlation_id")
 
 
@@ -274,6 +275,21 @@ class Journal:
                     batch.append(ref)
             yield batch
 
+    def above(self, after: int) -> Iterator[list[EventRef]]:
+        """Coordinates with an id above ``after``, oldest first, from the pages that hold them.
+
+        Unlike :meth:`batches` this does not check which bodies are live: that takes a LIST of
+        the whole stream. A caller that reads each body finds out by itself, and reads it after
+        its coordinate, so a late writer can only add higher ids than the ones seen here.
+        """
+        first = page_number(after + 1)
+        numbers = list(takewhile(lambda number: number >= first, self._numbers()))
+        numbers.reverse()
+        for page in self._older_pages(numbers):
+            if not page:
+                raise ObjectConflict("missing S3 audit page")
+            yield [ref for ref in page if ref.id > after]
+
     def entries(self, after: int = 0) -> Iterator[EventRef]:
         for batch in self.batches():
             yield from (ref for ref in batch if ref.id > after)
@@ -297,20 +313,26 @@ class Journal:
             for ref in page:
                 if ref.id not in victims:
                     continue
-                key = self.layout.event(ref.entry_id)
-                expected = ref.etag
-                if expected is None:
-                    current = self.store.read_tagged(key)
-                    if current is None or not current[0]:
-                        continue
-                    _, sha = json.loads(self.store.read(self.layout.ticket(ref.entry_id))[0])
-                    if digest(current[0]) != sha:
-                        raise ObjectConflict("audit event changed during pruning")
-                    expected = current[1]
-                if not self.store.swap(key, b"", etag=expected):
-                    current = self.store.read_tagged(key)
-                    if current and current[0]:
-                        raise ObjectConflict("audit event changed during pruning")
+                self._empty(ref)
+
+    def _empty(self, ref: EventRef) -> None:
+        """Replace one retired body, whatever bytes it holds by now.
+
+        Expiry or a verified range already authorized this, and a signed floor may be on
+        record. Refusing different bytes here would stall every later maintenance scope.
+        """
+        key = self.layout.event(ref.entry_id)
+        expected = ref.etag
+        for _ in range(_RETIRE_ATTEMPTS):
+            if expected is None:
+                current = self.store.read_tagged(key)
+                if current is None or not current[0]:
+                    return
+                expected = current[1]
+            if self.store.swap(key, b"", etag=expected):
+                return
+            expected = None
+        raise ObjectConflict(f"audit event {ref.id} ({ref.entry_id}) keeps changing during pruning")
 
     def restore(self, rows: Sequence[dict[str, Any]]) -> None:
         """Publish original coordinates in increasing order on an isolated stream."""

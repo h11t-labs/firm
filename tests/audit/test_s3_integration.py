@@ -106,6 +106,27 @@ def test_live_refresh_index_across_clients(live):
     assert reader.history(action="other")[0]["action"] == "other"
 
 
+def test_live_sealer_reuses_records_and_prune_accepts_changed_bytes(live):
+    make, _, client, bucket = live
+    log = make(mac_key=KEY, grace=0.0, max_age=1800)
+    receipts = [
+        log.write(log.prepare("old", created_at=now_utc() - timedelta(hours=2))) for _ in range(3)
+    ]
+    with patch("firm.audit.sealing.now_utc", lambda: now_utc() - timedelta(hours=1)):
+        assert log.sealer.run_once() == 3
+    assert log.sealer.run_once() == 0
+    # The provider's LIST and GET have to agree on ETags, or every poll reads every seal again.
+    with patch.object(log.storage, "fetch_tagged", wraps=log.storage.fetch_tagged) as reads:
+        assert log.sealer.run_once() == 0
+        assert reads.call_args_list and not any(call.args[0] for call in reads.call_args_list)
+    body = json.loads(log.storage.store.read(receipts[1].key)[0])
+    client.put_object(Bucket=bucket, Key=receipts[1].key, Body=json.dumps(body, indent=2).encode())
+    assert log.verify(full=True).outcome == "ok"
+    assert log.retention.run_once() == 3
+    assert log.history() == []
+    assert log.verify(full=True).tampered_count == 0
+
+
 def test_live_seal_verify_tamper_and_lease(live):
     make, _, client, bucket = live
     log = make(mac_key=KEY, grace=0.0, seal_batch_size=3)

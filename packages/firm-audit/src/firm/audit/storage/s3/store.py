@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...._core.s3.lease import Lease
 from ...._core.s3.objects import ObjectStore, Receipt, error_code
@@ -24,6 +24,9 @@ from .indexes import Index, SearchEntry
 from .journal import EventRef, Journal, project
 from .layout import Layout
 from .retention import Pruning
+
+if TYPE_CHECKING:
+    from ...verify import SealRecord
 
 
 class S3View(Pruning):
@@ -84,6 +87,8 @@ class S3Storage:
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
         self.journal = Journal(self.store, self.layout, self._pool)
         self.index = Index(self)
+        #: Parsed seal objects by key with their ETag, for the sealer (see known_seal_records).
+        self.seen_seals: dict[str, tuple[str, SealRecord]] = {}
         self.lease_ttl = lease_ttl
         self.lease_wait = lease_wait
 
@@ -134,6 +139,15 @@ class S3Storage:
                 return key, self.store.read(key)[0]
             except FileNotFoundError:
                 return key, None
+
+        return list(self._pool.map(one, keys))
+
+    def fetch_tagged(self, keys: Sequence[str]) -> list[tuple[str, bytes] | tuple[None, None]]:
+        """Read many objects concurrently with the ETag of the bytes read, in order."""
+
+        def one(key: str) -> tuple[str, bytes] | tuple[None, None]:
+            current = self.store.read_tagged(key)
+            return (None, None) if current is None else (current[1], current[0])
 
         return list(self._pool.map(one, keys))
 

@@ -202,9 +202,16 @@ and restore to an unused stream if needed. Archives still use `{prefix}/archives
 - **Maintenance** can scan the stream. Unsigned age retention skips bodies outside the
   expiry window using projected timestamps. Verification and signed pruning still read
   original events. A durable intent lets maintenance resume a signed prune.
+- **Sealing** reads the events after the last seal and lists the seal records, one LIST per
+  1,000. A running sealer fetches only records that are new or have another ETag. A process
+  that starts, including each `firm-audit s3 ... seal` from a cron, first fetches every record
+  once. Prefer `background_sealing=True` for long histories.
 - **Retention** clears search fields and replaces pruned bodies with zero-byte objects
-  that block delayed writes. Keep these objects, tickets, coordinates and lookup keys.
-  They accumulate even after pruning. Do not expire current stream keys automatically.
+  that block delayed writes. Changed bytes do not stop this: an expired unsigned event, or a
+  signed one whose signed values still verify, is replaced whatever its object looks like by
+  then. Changed signed values make retention refuse the range and keep it. Keep the empty
+  objects, tickets, coordinates and lookup keys. They accumulate even after pruning. Do not
+  expire current stream keys automatically.
   Set lifecycle rules for noncurrent versions according to your recovery and retention
   needs. Previous versions may retain personal data and Object Lock can delay removal.
 

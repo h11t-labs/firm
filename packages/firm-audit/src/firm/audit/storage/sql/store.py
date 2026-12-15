@@ -46,6 +46,9 @@ class SqlView:
 
         return seal_records(self.conn)
 
+    def known_seal_records(self) -> SealRecords:
+        return self.seal_records()
+
     def iter_rows(self, low: int, high: int | None) -> Iterator[Any]:
         from .projections import iter_rows
 
@@ -241,8 +244,18 @@ class SqlView:
 
     # -- pruning ----------------------------------------------------------------------------------
 
+    def expired_ids(self, cutoff: datetime, limit: int) -> list[int]:
+        """One batch of expired ids, skipping rows a concurrent pruner holds.
+
+        Unordered on purpose: the ``created_at`` index alone answers this, and any order on
+        ``id`` would walk the unexpired history while holding the write transaction."""
+        stmt = get_dialect(self.conn.engine).with_skip_locked(
+            select(_audits.c.id).where(_audits.c.created_at < cutoff).limit(limit)
+        )
+        return [row.id for row in self.conn.execute(stmt)]
+
     def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[Any]:
-        """One batch of expired rows, skipping rows a concurrent pruner holds."""
+        """One batch of expired rows in id order, skipping rows a concurrent pruner holds."""
         dialect = get_dialect(self.conn.engine)
         stmt = dialect.with_skip_locked(
             select(_audits)

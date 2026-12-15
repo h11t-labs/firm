@@ -99,21 +99,23 @@ class Retention:
         while True:
             with self.audit.storage.claim() as conn:
                 policy = conn.archive_policy()
-                rows = conn.expired_batch(cutoff, offset, _BATCH_SIZE)
                 if policy is not None and policy.stream:
                     # One unlocked eligibility read per batch; the archive tables never join the
                     # SKIP LOCKED select (PostgreSQL rejects FOR UPDATE on an outer join's
                     # nullable side).
+                    rows = conn.expired_batch(cutoff, offset, _BATCH_SIZE)
                     archived = conn.verified_ids(policy.stream, rows)
                     ids = [row.id for row in rows if row.id in archived]
+                    found = len(rows)
                 else:
-                    ids = [row.id for row in rows]
-                offset += len(rows) - len(ids)
-                self.last_blocked_unarchived += len(rows) - len(ids)
+                    ids = conn.expired_ids(cutoff, _BATCH_SIZE)
+                    found = len(ids)
+                offset += found - len(ids)
+                self.last_blocked_unarchived += found - len(ids)
                 if ids:
                     conn.delete_rows(ids)
             total += len(ids)
-            if len(rows) < _BATCH_SIZE:
+            if found < _BATCH_SIZE:
                 self._alert_if_blocked_over_threshold()
                 return total
 

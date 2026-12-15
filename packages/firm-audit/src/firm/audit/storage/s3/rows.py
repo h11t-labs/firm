@@ -93,9 +93,21 @@ class EventRows(Scope):
 
     def settled_rows_after(self, hwm: int, cutoff: datetime, limit: int) -> list[Any]:
         rows = []
-        for refs in self._pages(hwm):
+        live: set[str] | None = None
+        for refs in self.storage.journal.above(hwm):
+            self._renew()
+            if any(ref.etag is None for ref in refs):
+                # Retired, or an interrupted prune left the body: then it still counts.
+                if live is None:
+                    live = {
+                        key
+                        for key, _ in self.store.iter_objects(self.layout.events, skip_empty=True)
+                    }
+                refs = [ref for ref in refs if ref.etag or self.layout.event(ref.entry_id) in live]
             for ref, body in self.storage.fetch_events(refs):
-                row = decode_row(body, ref) if body is not None else None
+                if not body:  # removed or emptied: verification does not count it either
+                    continue
+                row = decode_row(body, ref)
                 if row is not None and datetime.fromisoformat(row["created_at"]) > cutoff:
                     return rows
                 rows.append(SealInput(ref.id, row.get("row_mac") if row else None))
@@ -125,6 +137,9 @@ class EventRows(Scope):
 
     def rows_between(self, low: int, high: int) -> list[StoredEvent]:
         return [StoredEvent(row["id"], row) for row in self._rows(low, high)]
+
+    def expired_ids(self, cutoff: datetime, limit: int) -> list[int]:
+        return [row.id for row in self.expired_batch(cutoff, 0, limit)]
 
     def expired_batch(self, cutoff: datetime, offset: int, limit: int) -> list[StoredEvent]:
         found = []
