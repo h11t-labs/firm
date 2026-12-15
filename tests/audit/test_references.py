@@ -211,3 +211,22 @@ def test_scope_inheritance_and_name_precedence(audit: AuditLog) -> None:
     rows = audit.history(related_to=client_pair)
     assert len(rows) == 1
     assert rows[0]["references"] == [{"type": "Client", "id": "1", "name": "last"}]
+
+
+def test_reference_limits_precede_insert(audit: AuditLog) -> None:
+    with pytest.raises(ValueError, match="255"):
+        audit.record("oversized", references=[("Document", "x" * 256)])
+    with pytest.raises(ValueError, match="65535"):
+        audit.record("oversized", references=[Ref("Document", 1, "x" * 65536)])
+    assert audit.history() == []
+
+
+def test_move_preserves_original_links(audit: AuditLog) -> None:
+    source, destination = Dossier(1), Dossier(2)
+    doc = ("Document", 7)
+    audit.record("created", subject=doc, references=[source])
+    audit.record("moved", subject=doc, references=[source, destination])
+    audit.record("edited", subject=doc, references=[destination])
+    assert [r["action"] for r in audit.history(related_to=source)] == ["moved", "created"]
+    assert [r["action"] for r in audit.history(related_to=destination)] == ["edited", "moved"]
+    assert len(audit.history(subject=doc)) == 3
