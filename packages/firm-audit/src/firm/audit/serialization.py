@@ -14,6 +14,7 @@ wire format stays independent of the queue's.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from .._core.tagged_json import TaggedJSON
@@ -31,3 +32,26 @@ def load_json(blob: str | None) -> dict[str, Any] | None:
     if blob is None:
         return None
     return _codec.loads(blob)
+
+
+def dump_context(context: dict[str, Any] | None, links: list[dict[str, Any]]) -> str | None:
+    """Keep old bytes unchanged. The reserved tag cannot collide with user dictionaries."""
+    payload = dump_json(context)
+    if not links:
+        return payload
+    # Embed the encoded user payload verbatim so tagged dates and UUIDs round-trip.
+    return (
+        '{"__firm_audit__":"references/v1","links":'
+        + json.dumps(links, separators=(",", ":"))
+        + ',"context":'
+        + (payload or "null")
+        + "}"
+    )
+
+
+def context_fields(blob: str | None) -> dict[str, Any]:
+    """Expose the signed snapshot separately from the caller's context."""
+    value = load_json(blob)
+    if isinstance(value, dict) and value.get("__firm_audit__") == "references/v1":
+        return {"context": value["context"], "references": value["links"]}
+    return {"context": value, "references": []}

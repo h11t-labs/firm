@@ -3,6 +3,10 @@
 <a class="crumb" href="{{ urls.prefix }}/audit">{{ icons.back }}Audit</a>
 <div class="pagehead"><h1>Event #{{ event.id }}</h1></div>
 <Kv cells={{ cells }} />
+{% if links %}
+<Section title="References" />
+<ul>{% for href, label in links %}<li><a href="{{ href }}">{{ label }}</a></li>{% endfor %}</ul>
+{% endif %}
 {% for label, value in (("Data", event.data), ("Changes", event.changes), ("Context", event.context)) %}
 {% if value %}
 <Section title={{ label }} />

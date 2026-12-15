@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from importlib import resources
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from sqlalchemy.engine import Connection
 
@@ -385,6 +385,7 @@ class _Handler:
                     params.get("action", [None])[0],
                     params.get("subject", [None])[0],
                     params.get("actor", [None])[0],
+                    params.get("related_to", [None])[0],
                     params.get("correlation_id", [None])[0],
                     params.get("sort", [None])[0],
                     params.get("dir", [None])[0],
@@ -622,6 +623,7 @@ class _Handler:
         action: str | None,
         subject: str | None,
         actor: str | None,
+        related_to: str | None,
         correlation_id: str | None,
         sort: str | None,
         dir: str | None,
@@ -639,6 +641,13 @@ class _Handler:
         subject_type, subject_id = _split_ref(subject)
         actor_type, actor_id = _split_ref(actor)
         action_filter = action or None
+        relation = None
+        if related_to:
+            kind, _, ident = related_to.partition(":")
+            kind = unquote(kind)
+            if not kind or not ident or max(len(kind), len(ident)) > 255:
+                return self.error("Related object requires Type:id.", 400)
+            relation = (kind, ident)
         correlation_filter = correlation_id or None
         with dash.audit.connect() as conn:
             total = audit_queries.audit_count(
@@ -648,6 +657,7 @@ class _Handler:
                 subject_id=subject_id,
                 actor_type=actor_type,
                 actor_id=actor_id,
+                related_to=relation,
                 correlation_id=correlation_filter,
             )
             page = _clamp_page(page, total, per_page_n)
@@ -662,6 +672,7 @@ class _Handler:
                     subject_id=subject_id,
                     actor_type=actor_type,
                     actor_id=actor_id,
+                    related_to=relation,
                     correlation_id=correlation_filter,
                     sort=sort,
                     dir=dir,
@@ -672,6 +683,7 @@ class _Handler:
                     "action": action or "",
                     "subject": subject or "",
                     "actor": actor or "",
+                    "related_to": related_to or "",
                     "correlation_id": correlation_id or "",
                 },
                 integrity=self._integrity(conn),

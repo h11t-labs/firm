@@ -32,6 +32,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     Float,
+    ForeignKey,
     Index,
     Integer,
     MetaData,
@@ -132,6 +133,24 @@ verify_status = Table(
     # by the dashboard's integrity banner as linked chips + per-finding "what/why" (D22).
     Column("affected_identifiers", Text),
     Column("duration_seconds", Float),
+)
+
+
+# Derived search index. The signed event carries the authoritative links and labels.
+audit_references = Table(
+    "firm_audit_references",
+    metadata,
+    Column(
+        "event_id",
+        pk_bigint(),
+        ForeignKey("firm_audit_events.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    # Case-insensitive collations can equate distinct snapshot IDs in the same event.
+    Column("position", Integer, primary_key=True),
+    Column("ref_type", String(255), nullable=False),
+    Column("ref_id", String(255), nullable=False),
+    Index("firm_audit_references_on_target", "ref_type", "ref_id", "event_id"),
 )
 
 

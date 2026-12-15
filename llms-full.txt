@@ -1288,6 +1288,33 @@ channel = Channel(engine=engine)
 ```
 
 
+## Related audit events
+
+```python
+from firm.audit import AuditLog, Ref
+
+with AuditLog("sqlite:///audit.db") as audit:
+    dossier = Ref("Dossier", 456)
+    audit.record("dossier.created", subject=dossier)
+    with audit.scope(dossier):
+        audit.record("document.created", subject=("Document", 123), references=[("Client", 7)])
+        audit.record("email.sent", subject=("Email", 321))
+    timeline = audit.history(related_to=dossier)
+```
+
+Nested scopes combine with explicit links. Duplicates collapse by type and ID,
+keeping the last nonempty name. The subject itself is omitted from the links.
+Scopes snapshot objects on entry and reset on exit, including exceptions.
+A child asyncio task inherits the creating context. For a detached job, include the
+dossier ID in its arguments and call
+`audit.record("job.completed", references=[("Dossier", dossier_id)])` in the worker.
+
+A scope carries references for this log's `record` calls. Transactions
+stay independent. Use `audit.record(..., conn=conn)` inside an existing transaction.
+The standalone `firm.audit.record(conn, ..., references=[dossier])` takes explicit links
+only. Roll back the transaction on any write error.
+
+
 
 ================================================================================
 # Source: docs/queue/overview.md
@@ -3139,6 +3166,9 @@ it plus two side tables — see [Tamper-evidence](tamper-evidence.md)):
 | `context` | Free-form JSON request metadata (ip, request id, ...). |
 | `created_at` | When the event was recorded. |
 
+History results also include `references`, decoded from the context envelope. The separate
+`firm_audit_references` table indexes those links for `related_to` queries.
+
 Actor and subject are **references**: pass a domain object (`.id` → its id), an explicit
 `("Type", id)` tuple, a bare `"label"` string (a role/kind like `"cron"` — stored as the type), or
 a `Ref(type, id, name)` — and each of type / id / name is optional, so a non-entity actor needs no
@@ -3209,6 +3239,10 @@ audit = AuditLog(database_url="sqlite:///audit.db")
 By default `AuditLog(...)` creates the `firm_audit_events` table if it's missing
 (`create_schema=True`). For production schema management, use the bundled Alembic migration and
 pass `create_schema=False` — see [Database backends](../database-backends.md#migrations).
+
+For an existing database, apply audit migration `0003` before upgrading the application.
+Retention also uses the reference table. See [reference storage](internals.md#reference-storage)
+for upgrade and rollback details.
 
 ## Record events
 
@@ -3304,6 +3338,10 @@ Next: **[Retention & querying](retention-and-querying.md)** and
 **[Configuration](configuration.md)**.
 
 
+To collect events from different subjects into one timeline, use
+[`audit.scope()` and `related_to`](../cookbook.md#related-audit-events).
+
+
 
 ================================================================================
 # Source: docs/audit/retention-and-querying.md
@@ -3311,10 +3349,29 @@ Next: **[Retention & querying](retention-and-querying.md)** and
 
 # Retention & querying
 
+## Object timelines
+
+Use `audit.history(related_to=dossier)` for the dossier's own events and events that
+explicitly reference it. Each event appears once. Other filters narrow that timeline
+before the limit applies. An actor match alone never qualifies. Use `subject=dossier`
+for direct changes only. Links reflect the instant of recording. When moving a document,
+link the move to both dossiers and subsequent actions to the destination.
+
+Each result includes a `references` list of dictionaries with `type`, `id` and optional
+display value `name`. IDs are strings. An object with an ID, a custom
+`__firm_audit_ref__()`, a pair or a `Ref` can supply a link. Both type and ID are required.
+Keep identifiers unique across tenants sharing a log. Filters do not enforce permissions.
+
+In the dashboard, open an event and click a reference or enter `Dossier:456` in
+**Related to**. CLI history accepts `--related-to Dossier:456`.
+The first colon separates type from ID. In the dashboard form, encode a colon in
+the type as `%3A`. Colons inside IDs need no escaping. See the [scope example](../cookbook.md#related-audit-events).
+
 ## Querying with `history()`
 
 ```python
 audit.history(
+    related_to=None,         # subject or explicit reference, requires both type and ID
     subject=None,            # a domain object, ("Type", id), a Ref, or a bare "label" string
     subject_type=None,        # or filter by type alone …
     subject_id=None,           # … or id alone (either, or both, independently)
@@ -4270,7 +4327,7 @@ role/label actor (no id) shows just its type, and an absent actor/subject shows 
 ```
 
 Filters: `--action`, `--subject-type`, `--subject-id`, `--actor-type`, `--actor-id`,
-`--correlation-id`, `--limit` (default 20). Each is independent — use any one alone, any
+`--correlation-id`, `--related-to Type:id`, `--limit` (default 20). Each is independent — use any one alone, any
 combination, or all of them together.
 
 ```bash
@@ -4431,6 +4488,25 @@ runtime, so it's a documented contract rather than an enforced one.
 The `id` PK uses the `Integer` variant on SQLite (so it maps to `INTEGER PRIMARY KEY`/rowid and
 autoincrements), `BigInteger` elsewhere. `created_at` is `DATETIME(6)` on MySQL for sub-second
 precision, matching `firm.cache` and `firm.queue`.
+
+
+## Reference storage
+
+Upgrade SQL databases with `alembic -c alembic.audit.ini upgrade head` before deploying
+reference-aware clients. Revision 0003 adds `firm_audit_references`. Existing subjects
+remain searchable. No historical relationships are inferred. Roll back application
+code first and leave the table in place. Downgrade refuses to drop a populated index.
+
+Linked events wrap caller context and reference snapshots in a reserved
+`__firm_audit__` envelope tagged `references/v1`. Its combined limit is 65,535 UTF-8 bytes.
+This preserves the existing MAC input layout. Events without links retain their original
+bytes. Use `context_fields` from `firm.audit.serialization` when reading raw context.
+
+SQL inserts the reverse index (type, ID, event ID) in the event transaction. Retention
+removes links with the event. The primary key pairs event ID with link position so IDs
+that compare equal under the database collation can coexist in one snapshot. Queries use
+the same collation as subjects. Verification covers the signed snapshot when enabled.
+It does not certify search index completeness.
 
 
 
@@ -5330,8 +5406,9 @@ audit = AuditLog("sqlite:///audit.db", engine=None, create_schema=True,
                  max_age=None, background_retention=False, retention_interval=3600.0)
 
 audit.record(action, subject=None, actor=None, data=None, changes=None,
-             correlation_id=None, context=None, conn=None)
-audit.history(subject=None, subject_type=None, subject_id=None,
+             correlation_id=None, references=(), context=None, conn=None)
+audit.scope(*references)  # context manager for record()
+audit.history(related_to=None, subject=None, subject_type=None, subject_id=None,
               actor=None, actor_type=None, actor_id=None, action=None,
               correlation_id=None, since=None, limit=100)   # -> list[dict]
 # subject_type=/subject_id= filter independently (either alone, or both); same for actor_*.
@@ -5341,7 +5418,7 @@ audit.close()                       # or:  with AuditLog(...) as audit: ...
 
 # shared-DB, same-transaction (atomic with the business change):
 record(conn, action, subject=None, actor=None, data=None, changes=None,
-       correlation_id=None, context=None)
+       correlation_id=None, references=(), context=None)
 
 # subject/actor accept the same forms — type and id are each optional:
 #   invoice                     domain object with `.id`  -> (ClassName, id)
@@ -5361,7 +5438,7 @@ Read queries (for custom dashboards), `Connection` in / dicts out — paginated 
 from firm.audit import queries
 
 queries.audit_stats(conn)            # -> {"events": int, "actions": int, "last_event_at": dt|None}
-queries.audit_count(conn, action=None, subject=None, subject_type=None, subject_id=None,
+queries.audit_count(conn, related_to=None, action=None, subject=None, subject_type=None, subject_id=None,
                     actor=None, actor_type=None, actor_id=None, correlation_id=None)   # -> int
 queries.audit_search(conn, **same_filters, sort="created_at", dir="desc",
                      limit=25, offset=0)   # -> list[dict]  (the history() shape + row_mac)

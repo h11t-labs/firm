@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from .verify import SealRecord
 
 _audits = schema.audit_events
+_links = schema.audit_references
 _seals = schema.seals
 _BATCH_SIZE = 1000
 _SKIP_ALERT_THRESHOLD = 1000
@@ -103,6 +104,8 @@ class Retention:
                 )
                 ids = [row.id for row in conn.execute(stmt)]
                 if ids:
+                    # Injected SQLite engines may have foreign key enforcement disabled.
+                    conn.execute(delete(_links).where(_links.c.event_id.in_(ids)))
                     conn.execute(delete(_audits).where(_audits.c.id.in_(ids)))
             total += len(ids)
             if len(ids) < _BATCH_SIZE:
@@ -287,6 +290,7 @@ class Retention:
                     key_id=seal_key.id,
                 )
             )
+            conn.execute(delete(_links).where(_links.c.event_id <= through))
             deleted = conn.execute(delete(_audits).where(_audits.c.id <= through)).rowcount
             conn.execute(delete(_seals).where(_seals.c.kind == "seal", _seals.c.to_id <= through))
 

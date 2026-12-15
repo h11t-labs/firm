@@ -5,7 +5,9 @@ from __future__ import annotations
 import hmac
 import os
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from functools import lru_cache
 from typing import Any
@@ -52,6 +54,7 @@ def record(
     data: dict[str, Any] | None = None,
     changes: dict[str, Any] | None = None,
     correlation_id: str | None = None,
+    references: Iterable[Reference] = (),
     context: dict[str, Any] | None = None,
 ) -> None:
     """Record an event inside the caller's transaction (the shared-DB, atomic path).
@@ -72,6 +75,7 @@ def record(
         changes=changes,
         correlation_id=correlation_id,
         context=context,
+        references=references,
         key=_env_key(),
     )
 
@@ -112,6 +116,7 @@ class AuditLog:
         else:
             raise ValueError("AuditLog requires either database_url or engine")
 
+        self._scope: ContextVar[tuple[events.Ref, ...]] = ContextVar("audit_scope", default=())
         self.max_age = max_age
 
         # Tamper-evidence key: explicit ``mac_key=`` wins (pass "" to force it off and ignore
@@ -239,6 +244,15 @@ class AuditLog:
             stacklevel=3,
         )
 
+    @contextmanager
+    def scope(self, *references: Reference) -> Generator[None, None, None]:
+        """Attach reference snapshots to this log's writes in this execution context."""
+        token = self._scope.set(self._scope.get() + events.snapshots(references))
+        try:
+            yield
+        finally:
+            self._scope.reset(token)
+
     def record(
         self,
         action: str,
@@ -248,6 +262,7 @@ class AuditLog:
         data: dict[str, Any] | None = None,
         changes: dict[str, Any] | None = None,
         correlation_id: str | None = None,
+        references: Iterable[Reference] = (),
         context: dict[str, Any] | None = None,
         conn: Connection | None = None,
     ) -> None:
@@ -264,6 +279,7 @@ class AuditLog:
                 changes=changes,
                 correlation_id=correlation_id,
                 context=context,
+                references=(*self._scope.get(), *references),
                 key=self._key,
             )
         else:
@@ -277,6 +293,7 @@ class AuditLog:
                     changes=changes,
                     correlation_id=correlation_id,
                     context=context,
+                    references=(*self._scope.get(), *references),
                     key=self._key,
                 )
 
@@ -284,6 +301,7 @@ class AuditLog:
         self,
         *,
         subject: Reference = None,
+        related_to: Reference = None,
         subject_type: str | None = None,
         subject_id: Any | None = None,
         actor: Reference = None,
@@ -298,6 +316,7 @@ class AuditLog:
             return events.history(
                 conn,
                 subject=subject,
+                related_to=related_to,
                 subject_type=subject_type,
                 subject_id=subject_id,
                 actor=actor,

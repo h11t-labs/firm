@@ -22,6 +22,10 @@ By default `AuditLog(...)` creates the `firm_audit_events` table if it's missing
 (`create_schema=True`). For production schema management, use the bundled Alembic migration and
 pass `create_schema=False` — see [Database backends](../database-backends.md#migrations).
 
+For an existing database, apply audit migration `0003` before upgrading the application.
+Retention also uses the reference table. See [reference storage](internals.md#reference-storage)
+for upgrade and rollback details.
+
 ## Record events
 
 ```python
@@ -114,3 +118,7 @@ with AuditLog(database_url="sqlite:///audit.db") as audit:
 
 Next: **[Retention & querying](retention-and-querying.md)** and
 **[Configuration](configuration.md)**.
+
+
+To collect events from different subjects into one timeline, use
+[`audit.scope()` and `related_to`](../cookbook.md#related-audit-events).

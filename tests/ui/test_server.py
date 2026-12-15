@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
@@ -17,6 +18,9 @@ from firm.cache import schema as cache_schema
 from firm.queue import schema as queue_schema
 from firm.ui.context import build_dashboard
 from firm.ui.server import create_server
+
+if TYPE_CHECKING:
+    from tests.ui.conftest import Seeder
 
 
 @contextmanager
@@ -785,3 +789,25 @@ def test_page_overshoot_clamps_query_to_last_page(base_url, seed) -> None:
     status, body = _get(base_url + "/cache?page=999")
     assert status == 200
     assert "clamp-me" in body  # the row is on the (clamped) last page, not an empty page 999
+
+
+def test_audit_reference_link(base_url: str, seed: Seeder) -> None:
+    from firm.audit import AuditLog, Ref
+
+    with AuditLog(engine=seed.engine) as log:
+        log.record("unrelated.action")
+        log.record(
+            "document.created", references=[Ref("Dossier", "a:b", "<case>"), ("CRM:Case", 7)]
+        )
+        ident = log.history()[0]["id"]
+    status, detail = _get(f"{base_url}/audit/{ident}")
+    assert status == 200 and "&lt;case&gt;" in detail
+    assert 'href="/audit?related_to=CRM%253ACase%3A7"' in detail
+    assert "document.created" in _get(base_url + "/audit?related_to=CRM%253ACase%3A7")[1]
+    link = "/audit?related_to=Dossier%3Aa%3Ab"
+    assert f'href="{link}"' in detail
+    status, page = _get(base_url + link)
+    assert status == 200 and "document.created" in page and "unrelated.action" not in page
+    with pytest.raises(HTTPError) as error:
+        _get(base_url + "/audit?related_to=Dossier")
+    assert error.value.code == 400

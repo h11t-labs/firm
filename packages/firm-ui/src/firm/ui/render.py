@@ -1174,6 +1174,13 @@ def audit_detail_page(
         title=f"Event #{event['id']}",
         parts=parts,
         active_part="audit",
+        links=[
+            (
+                _audit_href(urls, {"related_to": f"{quote(r['type'], safe='')}:{r['id']}"}),
+                _ref_display(r["type"], r["id"], r["name"]),
+            )
+            for r in event.get("references", [])
+        ],
         event=event,
         cells=cells,
         theme=theme,

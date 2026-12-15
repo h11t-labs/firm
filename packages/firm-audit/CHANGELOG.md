@@ -6,6 +6,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Added
+
+- Optional `references=` and `AuditLog.scope()` link events to multiple objects.
+  Use `history(related_to=...)` or `history --related-to Type:id` for their timelines.
+  SQL deployments need migration `0003` before using links.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added
