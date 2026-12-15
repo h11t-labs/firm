@@ -36,6 +36,9 @@ it plus two side tables — see [Tamper-evidence](tamper-evidence.md)):
 | `context` | Free-form JSON request metadata (ip, request id, ...). |
 | `created_at` | When the event was recorded. |
 
+History results also include `references`, decoded from the context envelope. The separate
+`firm_audit_references` table indexes those links for `related_to` queries.
+
 Actor and subject are **references**: pass a domain object (`.id` → its id), an explicit
 `("Type", id)` tuple, a bare `"label"` string (a role/kind like `"cron"` — stored as the type), or
 a `Ref(type, id, name)` — and each of type / id / name is optional, so a non-entity actor needs no

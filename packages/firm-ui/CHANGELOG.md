@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Added
+
+- Filter audit events by related object and open timelines from event details.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

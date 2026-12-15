@@ -8,6 +8,7 @@ mutator anywhere in the package is :mod:`.retention`'s opt-in, age-based pruning
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, NamedTuple, Union
 
@@ -16,7 +17,7 @@ from sqlalchemy import Connection, select
 from .._core.clock import now_utc
 from . import schema
 from .integrity import Key, new_ulid, row_mac
-from .serialization import dump_json, load_json
+from .serialization import context_fields, dump_context, dump_json, load_json
 
 _audits = schema.audit_events
 
@@ -142,6 +143,53 @@ def _ref(obj: Reference) -> tuple[str | None, str | None, str | None]:
     return type(obj).__name__, _norm(obj.id), None
 
 
+def _snapshot(obj: Reference) -> tuple[str, str, str | None]:
+    kind, ident, label = _ref(obj)
+    if not kind or not ident:
+        raise ValueError("related objects require both type and id")
+    if len(kind) > 255 or len(ident) > 255:
+        raise ValueError("reference type and id must each fit 255 characters")
+    return kind, ident, label
+
+
+def snapshots(items: Iterable[Reference]) -> tuple[Ref, ...]:
+    return tuple(Ref(*_snapshot(item)) for item in items)
+
+
+def _links(
+    items: Iterable[Reference], subject: tuple[str | None, str | None]
+) -> list[dict[str, Any]]:
+    names: dict[tuple[str, str], str | None] = {}
+    for item in items:
+        kind, ident, label = _snapshot(item)
+        pair = (kind, ident)
+        if pair != subject:
+            names[pair] = label or names.get(pair)
+    return [{"type": k, "id": i, "name": names[k, i]} for k, i in sorted(names)]
+
+
+def index_links(conn: Connection, event_id: int, links: list[dict[str, Any]]) -> None:
+    """Insert the normalized lookup keys in the event transaction."""
+    conn.execute(
+        schema.audit_references.insert(),
+        [
+            {"event_id": event_id, "position": pos, "ref_type": link["type"], "ref_id": link["id"]}
+            for pos, link in enumerate(links)
+        ],
+    )
+
+
+def related_predicate(obj: Reference) -> Any:
+    """Use both target indexes before ordering and limiting the combined timeline."""
+    kind, ident, _ = _snapshot(obj)
+    refs = schema.audit_references.c
+    direct = select(_audits.c.id).where(
+        _audits.c.subject_type == kind, _audits.c.subject_id == ident
+    )
+    linked = select(refs.event_id).where(refs.ref_type == kind, refs.ref_id == ident)
+    return _audits.c.id.in_(direct.union_all(linked))
+
+
 def append(
     conn: Connection,
     *,
@@ -151,12 +199,13 @@ def append(
     data: dict[str, Any] | None = None,
     changes: dict[str, Any] | None = None,
     correlation_id: str | None = None,
+    references: Iterable[Reference] = (),
     context: dict[str, Any] | None = None,
     key: Key | None = None,
 ) -> None:
     """Insert one audit row on ``conn``. The sole mutating call on the write path.
 
-    Without ``key`` this is exactly the pre-tamper-evidence insert: the same columns, one
+    Without links or ``key`` this is exactly the pre-tamper-evidence insert: the same columns, one
     statement, no extra reads or round-trips, ``entry_id``/``row_mac``/``key_id`` left NULL.
 
     With ``key`` (Layer 1) the writer additionally, still in this one INSERT and without any
@@ -170,7 +219,10 @@ def append(
     actor_type, actor_id, actor_label = _ref(actor)
     data_json = dump_json(data)
     changes_json = dump_json(changes)
-    context_json = dump_json(context)
+    links = _links(references, (subject_type, subject_id))
+    context_json = dump_context(context, links)
+    if links and context_json and len(context_json.encode()) > _TEXT_MAX_BYTES:
+        raise ValueError("combined audit references and context exceed 65535 bytes")
     values: dict[str, Any] = {
         "action": action,
         "subject_type": subject_type,
@@ -206,7 +258,12 @@ def append(
             context=context_json,
             created_at=values["created_at"],
         )
-    conn.execute(_audits.insert().values(**values))
+    result = conn.execute(_audits.insert().values(**values))
+    if links:
+        primary_key = result.inserted_primary_key
+        if primary_key is None:
+            raise ValueError("provider did not return audit event identity")
+        index_links(conn, primary_key[0], links)
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -222,7 +279,7 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
         "correlation_id": row.correlation_id,
         "data": load_json(row.data),
         "changes": load_json(row.changes),
-        "context": load_json(row.context),
+        **context_fields(row.context),
         "created_at": row.created_at,
     }
 
@@ -237,6 +294,7 @@ def history(
     conn: Connection,
     *,
     subject: Reference = None,
+    related_to: Reference = None,
     subject_type: str | None = None,
     subject_id: Any | None = None,
     actor: Reference = None,
@@ -280,6 +338,8 @@ def history(
         stmt = stmt.where(_audits.c.action == action)
     if correlation_id is not None:
         stmt = stmt.where(_audits.c.correlation_id == correlation_id)
+    if related_to is not None:
+        stmt = stmt.where(related_predicate(related_to))
     if since is not None:
         stmt = stmt.where(_audits.c.created_at >= since)
     return [_row_to_dict(row) for row in conn.execute(stmt).all()]

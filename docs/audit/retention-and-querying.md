@@ -1,9 +1,28 @@
 # Retention & querying
 
+## Object timelines
+
+Use `audit.history(related_to=dossier)` for the dossier's own events and events that
+explicitly reference it. Each event appears once. Other filters narrow that timeline
+before the limit applies. An actor match alone never qualifies. Use `subject=dossier`
+for direct changes only. Links reflect the instant of recording. When moving a document,
+link the move to both dossiers and subsequent actions to the destination.
+
+Each result includes a `references` list of dictionaries with `type`, `id` and optional
+display value `name`. IDs are strings. An object with an ID, a custom
+`__firm_audit_ref__()`, a pair or a `Ref` can supply a link. Both type and ID are required.
+Keep identifiers unique across tenants sharing a log. Filters do not enforce permissions.
+
+In the dashboard, open an event and click a reference or enter `Dossier:456` in
+**Related to**. CLI history accepts `--related-to Dossier:456`.
+The first colon separates type from ID. In the dashboard form, encode a colon in
+the type as `%3A`. Colons inside IDs need no escaping. See the [scope example](../cookbook.md#related-audit-events).
+
 ## Querying with `history()`
 
 ```python
 audit.history(
+    related_to=None,         # subject or explicit reference, requires both type and ID
     subject=None,            # a domain object, ("Type", id), a Ref, or a bare "label" string
     subject_type=None,        # or filter by type alone …
     subject_id=None,           # … or id alone (either, or both, independently)

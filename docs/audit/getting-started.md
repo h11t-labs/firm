@@ -114,3 +114,7 @@ with AuditLog(database_url="sqlite:///audit.db") as audit:
 
 Next: **[Retention & querying](retention-and-querying.md)** and
 **[Configuration](configuration.md)**.
+
+
+To collect events from different subjects into one timeline, use
+[`audit.scope()` and `related_to`](../cookbook.md#related-audit-events).

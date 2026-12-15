@@ -1079,3 +1079,30 @@ engine = create_engine_for("postgresql://localhost/myapp")
 cache = Cache(engine=engine)
 channel = Channel(engine=engine)
 ```
+
+
+## Related audit events
+
+```python
+from firm.audit import AuditLog, Ref
+
+with AuditLog("sqlite:///audit.db") as audit:
+    dossier = Ref("Dossier", 456)
+    audit.record("dossier.created", subject=dossier)
+    with audit.scope(dossier):
+        audit.record("document.created", subject=("Document", 123), references=[("Client", 7)])
+        audit.record("email.sent", subject=("Email", 321))
+    timeline = audit.history(related_to=dossier)
+```
+
+Nested scopes combine with explicit links. Duplicates collapse by type and ID,
+keeping the last nonempty name. The subject itself is omitted from the links.
+Scopes snapshot objects on entry and reset on exit, including exceptions.
+A child asyncio task inherits the creating context. For a detached job, include the
+dossier ID in its arguments and call
+`audit.record("job.completed", references=[("Dossier", dossier_id)])` in the worker.
+
+A scope carries references for this log's `record` calls. Transactions
+stay independent. Use `audit.record(..., conn=conn)` inside an existing transaction.
+The standalone `firm.audit.record(conn, ..., references=[dossier])` takes explicit links
+only. Roll back the transaction on any write error.

@@ -18,7 +18,9 @@ depends_on = None
 
 
 def upgrade() -> None:
-    schema.metadata.create_all(op.get_bind())
+    # Keep revision 0002 usable without the reference index introduced in 0003.
+    tables = [schema.audit_events, schema.seals, schema.verify_status]
+    schema.metadata.create_all(op.get_bind(), tables=tables)
 
 
 def downgrade() -> None:

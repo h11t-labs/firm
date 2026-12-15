@@ -200,8 +200,9 @@ audit = AuditLog("sqlite:///audit.db", engine=None, create_schema=True,
                  max_age=None, background_retention=False, retention_interval=3600.0)
 
 audit.record(action, subject=None, actor=None, data=None, changes=None,
-             correlation_id=None, context=None, conn=None)
-audit.history(subject=None, subject_type=None, subject_id=None,
+             correlation_id=None, references=(), context=None, conn=None)
+audit.scope(*references)  # context manager for record()
+audit.history(related_to=None, subject=None, subject_type=None, subject_id=None,
               actor=None, actor_type=None, actor_id=None, action=None,
               correlation_id=None, since=None, limit=100)   # -> list[dict]
 # subject_type=/subject_id= filter independently (either alone, or both); same for actor_*.
@@ -211,7 +212,7 @@ audit.close()                       # or:  with AuditLog(...) as audit: ...
 
 # shared-DB, same-transaction (atomic with the business change):
 record(conn, action, subject=None, actor=None, data=None, changes=None,
-       correlation_id=None, context=None)
+       correlation_id=None, references=(), context=None)
 
 # subject/actor accept the same forms — type and id are each optional:
 #   invoice                     domain object with `.id`  -> (ClassName, id)
@@ -231,7 +232,7 @@ Read queries (for custom dashboards), `Connection` in / dicts out — paginated 
 from firm.audit import queries
 
 queries.audit_stats(conn)            # -> {"events": int, "actions": int, "last_event_at": dt|None}
-queries.audit_count(conn, action=None, subject=None, subject_type=None, subject_id=None,
+queries.audit_count(conn, related_to=None, action=None, subject=None, subject_type=None, subject_id=None,
                     actor=None, actor_type=None, actor_id=None, correlation_id=None)   # -> int
 queries.audit_search(conn, **same_filters, sort="created_at", dir="desc",
                      limit=25, offset=0)   # -> list[dict]  (the history() shape + row_mac)

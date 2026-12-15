@@ -99,11 +99,14 @@ def _apply_filters(
     subject_id: str | None,
     actor_type: str | None,
     actor_id: str | None,
+    related_to: Reference = None,
     correlation_id: str | None,
 ) -> Any:
     """Shared by :func:`audit_search` and :func:`audit_count`, so the count always matches exactly
     the rows a search would return for the same filters. Each half filters independently, so
     ``subject_type="Invoice"`` alone matches every invoice regardless of id."""
+    if related_to is not None:
+        stmt = stmt.where(events.related_predicate(related_to))
     if action is not None:
         stmt = stmt.where(_audits.c.action == action)
     if subject_type is not None:
@@ -129,6 +132,7 @@ def audit_count(
     actor: Reference = None,
     actor_type: str | None = None,
     actor_id: Any | None = None,
+    related_to: Reference = None,
     correlation_id: str | None = None,
 ) -> int:
     """The number of events matching these filters — for pagination, not the (unfiltered) log-wide
@@ -143,6 +147,7 @@ def audit_count(
         subject_id=subject_id,
         actor_type=actor_type,
         actor_id=actor_id,
+        related_to=related_to,
         correlation_id=correlation_id,
     )
     return conn.execute(stmt).scalar_one()
@@ -158,6 +163,7 @@ def audit_search(
     actor: Reference = None,
     actor_type: str | None = None,
     actor_id: Any | None = None,
+    related_to: Reference = None,
     correlation_id: str | None = None,
     sort: str = DEFAULT_SORT,
     dir: str = "desc",
@@ -188,6 +194,7 @@ def audit_search(
         subject_id=subject_id,
         actor_type=actor_type,
         actor_id=actor_id,
+        related_to=related_to,
         correlation_id=correlation_id,
     )
 

@@ -78,3 +78,22 @@ runtime, so it's a documented contract rather than an enforced one.
 The `id` PK uses the `Integer` variant on SQLite (so it maps to `INTEGER PRIMARY KEY`/rowid and
 autoincrements), `BigInteger` elsewhere. `created_at` is `DATETIME(6)` on MySQL for sub-second
 precision, matching `firm.cache` and `firm.queue`.
+
+
+## Reference storage
+
+Upgrade SQL databases with `alembic -c alembic.audit.ini upgrade head` before deploying
+reference-aware clients. Revision 0003 adds `firm_audit_references`. Existing subjects
+remain searchable. No historical relationships are inferred. Roll back application
+code first and leave the table in place. Downgrade refuses to drop a populated index.
+
+Linked events wrap caller context and reference snapshots in a reserved
+`__firm_audit__` envelope tagged `references/v1`. Its combined limit is 65,535 UTF-8 bytes.
+This preserves the existing MAC input layout. Events without links retain their original
+bytes. Use `context_fields` from `firm.audit.serialization` when reading raw context.
+
+SQL inserts the reverse index (type, ID, event ID) in the event transaction. Retention
+removes links with the event. The primary key pairs event ID with link position so IDs
+that compare equal under the database collation can coexist in one snapshot. Queries use
+the same collation as subjects. Verification covers the signed snapshot when enabled.
+It does not certify search index completeness.

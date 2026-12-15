@@ -10,6 +10,16 @@ from . import __version__, schema
 from .events import history as query_history
 from .log import AuditLog
 
+
+def related_filter(ctx: object, param: object, value: str | None) -> tuple[str, str] | None:
+    if value is None:
+        return None
+    kind, _, ident = value.partition(":")
+    if not kind or not ident or max(len(kind), len(ident)) > 255:
+        raise click.BadParameter("expected Type:id")
+    return kind, ident
+
+
 click = require_click("audit")
 
 _db_option = db_option("FIRM_AUDIT_DATABASE_URL")
@@ -56,6 +66,7 @@ def _ref_str(kind: str | None, ident: str | None, label: str | None) -> str:
 @click.option("--subject-id", default=None, help="Filter by subject id.")
 @click.option("--actor-type", default=None, help="Filter by actor type.")
 @click.option("--actor-id", default=None, help="Filter by actor id.")
+@click.option("--related-to", callback=related_filter, help="Subject or reference (Type:id).")
 @click.option("--correlation-id", default=None, help="Filter by correlation id.")
 @click.option("--limit", default=20, show_default=True, help="Max rows to show.")
 def history(
@@ -65,6 +76,7 @@ def history(
     subject_id: str | None,
     actor_type: str | None,
     actor_id: str | None,
+    related_to: tuple[str, str] | None,
     correlation_id: str | None,
     limit: int,
 ) -> None:
@@ -78,6 +90,7 @@ def history(
                 subject_id=subject_id,
                 actor_type=actor_type,
                 actor_id=actor_id,
+                related_to=related_to,
                 correlation_id=correlation_id,
                 limit=limit,
             )

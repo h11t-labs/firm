@@ -33,7 +33,7 @@ role/label actor (no id) shows just its type, and an absent actor/subject shows 
 ```
 
 Filters: `--action`, `--subject-type`, `--subject-id`, `--actor-type`, `--actor-id`,
-`--correlation-id`, `--limit` (default 20). Each is independent — use any one alone, any
+`--correlation-id`, `--related-to Type:id`, `--limit` (default 20). Each is independent — use any one alone, any
 combination, or all of them together.
 
 ```bash
