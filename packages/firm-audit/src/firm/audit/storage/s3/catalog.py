@@ -1,6 +1,6 @@
 """Derived, ETag-bound page summaries and exact per-target postings.
 
-A writer closes a page before rolling over. A changed or uncovered page is always
+The writer that fills a page closes it. A changed or uncovered page is always
 read directly. A reader pins the directory once per request. No writer lock is
 needed for a projection rebuild, since only matching ETags are admissible.
 """
@@ -98,7 +98,8 @@ def segment(
 ) -> tuple[list[Any], list[str]] | None:
     """Build the same closed-page index on rollover, repair and bulk import."""
     live = [r for r in page if r.etag]
-    if any(not r.projection for r in live):
+    # Retention skips pages by their summary, so a page with bodies left to remove has none.
+    if any(r.unfinished for r in page) or any(not r.projection for r in live):
         return
     summary = summarize(tag, [r.projection for r in live if r.projection]).encode()
     if len(canonical(summary)) > _MAX_SUMMARY:

@@ -147,9 +147,15 @@ class EventRows(Scope):
                 if ref.id > after
                 and (not ref.projection or datetime.fromisoformat(ref.projection[0]) < cutoff)
             ]
+            unfinished = {ref.id for ref in refs if ref.unfinished}
             for row in self.storage.iter_events(candidates):
                 if datetime.fromisoformat(row["created_at"]) < cutoff:
+                    if row["id"] in unfinished:
+                        unfinished.clear()  # retiring this row finishes its whole page
                     yield row
+            if self.lease and unfinished and min(unfinished) > after:
+                # An earlier prune died after its last body and before it recorded that.
+                journal.finish_retirement(n, guard=self._renew)
 
     def has_expired(self, cutoff: datetime) -> bool:
         return next(self._expired(cutoff), None) is not None

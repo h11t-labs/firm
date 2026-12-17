@@ -36,7 +36,7 @@ A stale hint adds reads without reserving ids. A slow writer cannot enter a seal
 
 Readers compute the page from the numeric id or list pages newest first. Exact lookup
 markers select candidate pages, including possible leftovers from unsuccessful attempts.
-The next writer compacts the completed page into ETag-bound target postings and
+The writer that fills a page compacts it into ETag-bound target postings and
 catalog summaries. A cold sealer uses signed checkpoints and reads new coordinates. Pruning keeps coordinates and replaces
 bodies with empty objects so a delayed conditional create cannot revive a pruned event.
 Verification reads original events and authenticates coordinates through range seals.

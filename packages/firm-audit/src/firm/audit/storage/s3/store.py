@@ -23,7 +23,7 @@ from .codec import _when, decode_row, jsonable, row_dict
 from .indexes import Index, SearchEntry
 from .journal import EventRef, Journal
 from .layout import Layout
-from .retention import Pruning
+from .retention import PruneBlocked, Pruning
 
 if TYPE_CHECKING:
     from ...verify import SealRecord, Verifier
@@ -86,7 +86,7 @@ class S3Storage:
         )
         self.layout = Layout(f"{self.store.prefix}streams/v1/{self.stream}/")
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
-        self.journal = Journal(self.store, self.layout, self._pool)
+        self.journal = Journal(self.store, self.layout, self._pool, self._report)
         self.index = Index(self)
         #: Parsed seal objects by key with their ETag, for the sealer (see known_seal_records).
         self.seen_seals: dict[str, tuple[str, SealRecord, list[str]]] = {}
@@ -95,6 +95,10 @@ class S3Storage:
 
     def bind_verifier(self, verifier: Verifier) -> None:
         self.verifier = verifier
+
+    def _report(self, exc: BaseException) -> None:
+        if self.verifier is not None:
+            self.verifier.audit.on_error(exc)
 
     def close(self) -> None:
         if self._closed:
@@ -106,12 +110,16 @@ class S3Storage:
     # -- concurrency scopes ------------------------------------------------------------------------
 
     @contextmanager
-    def _maintenance(self, wait: float | None = None) -> Generator[S3View, None, None]:
+    def _maintenance(self, *, judging: bool = False) -> Generator[S3View, None, None]:
         lease = Lease(self.store, self.layout.lease, ttl=self.lease_ttl)
-        lease.acquire(self.lease_wait if wait is None else wait)
+        lease.acquire(self.lease_ttl if judging else self.lease_wait)
         try:
             view = S3View(self, lease)
-            view.complete_pending_prune()
+            try:
+                view.complete_pending_prune()
+            except PruneBlocked:
+                if not judging:  # verification has to name the record that blocks it
+                    raise
             # Start a fresh read view after recovery may have retired a prefix.
             yield S3View(self, lease)
         finally:
@@ -121,7 +129,7 @@ class S3Storage:
     def snapshot(self, *, write: bool = False) -> Generator[S3View, None, None]:
         # Verification (the read snapshot) waits out a whole lease rather than fail: sealing and
         # retention skip a busy round instead (see Sealer/Retention), so verify gets its turn.
-        with self._maintenance(None if write else self.lease_ttl) as view:
+        with self._maintenance(judging=not write) as view:
             yield view
 
     @contextmanager

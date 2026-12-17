@@ -197,9 +197,12 @@ and restore to an unused stream if needed. Archives still use `{prefix}/archives
 
 - **Recording** normally needs six requests plus conditional PUTs for lookup keys.
   Shared markers can need existence checks. Writers retry page contention with jitter.
-  The first append past a full page publishes its compact postings and updates the
-  catalog. This can take hundreds of extra PUTs for many distinct targets. Every
-  append rewrites the active page. Budget for page versions when versioning is on.
+  The append that fills a page also publishes its compact postings and updates the
+  catalog. This can take hundreds of extra PUTs for many distinct targets, so that one
+  call is slower. Other writers continue on the next page. The event is already stored by
+  then: a failure goes to `on_error`, readers load the page directly and the next full page
+  repairs it. Every append rewrites the active page. Budget for page versions when
+  versioning is on.
 - **Cold reads** need two GETs for a live numeric id. Recent history typically takes one
   LIST, one page GET and one GET per result. For exact targets a reader lists candidate
   pages and checks their current ETags. Sparse postings include event ids and timestamps
@@ -221,10 +224,14 @@ and restore to an unused stream if needed. Archives still use `{prefix}/archives
   activation record, including after a pod restart. Idle checks inspect the tail.
   First activation, verification and signed pruning can still scan the entire stream.
   Full seal scans fetch in batches and no longer truncate the newest records.
+  Verification and retention also check the checkpoint on each seal record. An invalid one
+  is tampering: retention refuses before it removes anything and `verify` names the record.
 - **Retention** checks minimum timestamps before fetching unsigned candidates and
   confirms expiry on each body. Signed pruning requires a verified range. Recovery
   authenticates the floor and a destination-bound intent before writing. Retention
   redacts projections and replaces bodies with empty objects to fence delayed retries.
+  The page records which bodies still have to go, so the next run or `refresh-index`
+  finishes an interrupted prune.
   Fully retired pages leave empty keys to block delayed page creation. LIST still
   covers one key per 256 lifetime ids, skipping empty pages without GET. Tickets,
   empty objects and compact retry coordinates remain. Their storage grows with lifetime

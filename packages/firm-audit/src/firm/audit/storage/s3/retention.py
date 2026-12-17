@@ -17,6 +17,10 @@ from .journal import EventRef
 from .seals import Seals, _parse
 
 
+class PruneBlocked(ValueError):
+    """The pending prune cannot record its floor, which comes before any removal."""
+
+
 @dataclass(frozen=True)
 class PruneIntent:
     """Only a floor record can authorize resuming a deletion through its signed boundary."""
@@ -109,10 +113,12 @@ class Pruning(Ledger, Seals):
         self._guard()
         try:
             self.insert_seal(**intent.floor)
-        except SealConflict:
-            existing = json.loads(self.store.read(self.layout.seal("floor", None, through))[0])
-            if existing.get("seal_mac") != intent.floor["seal_mac"]:
-                raise
+        except SealConflict as exc:
+            existing = self.store.read_tagged(self.layout.seal("floor", None, through))
+            if existing is None:
+                raise PruneBlocked(f"cannot finish the pending S3 prune: {exc}") from exc
+            if json.loads(existing[0]).get("seal_mac") != intent.floor["seal_mac"]:
+                raise ValueError(f"another floor blocks the pending S3 prune: {exc}") from exc
         # Covered seals go before their rows: a reader without the lease that looks mid-way then
         # sees an honest unsealed tail, never seals over rows that are half gone.
         covered = [

@@ -11,6 +11,10 @@ import pytest
 from firm._core.clock import now_utc
 from firm.audit import AuditLog, S3Storage
 from firm.audit.object_store import ObjectConflict
+from firm.audit.storage.s3 import queries
+from firm.audit.storage.s3.catalog import directory
+from firm.audit.storage.s3.journal import Journal
+from firm.audit.storage.s3.store import S3View
 
 KEY = "s3-pruning-row-and-seal-secret-0123456789"
 STREAM = "00000000-0000-0000-0000-000000000001"
@@ -148,3 +152,110 @@ def test_an_event_that_keeps_changing_is_named(object_client):
             log.retention.run_once()
         assert log.retention.run_once() == 1  # the writer stopped: the next run finishes
         assert not _live_bodies(object_client)
+
+
+def _interrupt_prune(log: AuditLog, emptied: int) -> None:
+    """Retire the page coordinates, then die after replacing ``emptied`` bodies."""
+    empty = Journal._empty
+    left = iter(range(emptied))
+
+    def die(self, ref):
+        if next(left, None) is None:
+            raise TimeoutError
+        empty(self, ref)
+
+    with patch.object(Journal, "_empty", die), pytest.raises(TimeoutError):
+        log.retention.run_once()
+
+
+@pytest.mark.parametrize("emptied", [0, 2])
+@pytest.mark.parametrize("between", ["refresh", "rollover", "nothing"])
+def test_interrupted_unsigned_prune_always_finishes(object_client, monkeypatch, emptied, between):
+    """A page summary must not hide retired events whose bodies are still stored."""
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 4)
+    with _log(object_client, max_age=3600.0) as log:
+        _record_old(log, 4 if between == "refresh" else 3)
+        _interrupt_prune(log, emptied)
+        assert log.history() == []
+        if between == "refresh":
+            assert log.storage.refresh_index() == 0
+        elif between == "rollover":  # ordinary writes fill the page with events that stay
+            for _ in range(3):
+                log.record("new")
+        kept = 3 if between == "rollover" else 0
+
+        log.retention.run_once()
+        assert len(_live_bodies(object_client)) == kept
+        assert len(log.history()) == queries.audit_count(log) == kept
+        page, tag = log.storage.journal._read(0)
+        assert not any(ref.unfinished for ref in page)
+        if between != "nothing":  # the finished page is covered, so nobody has to read it again
+            assert tag is None or directory(log.storage.journal, {0: tag})
+        assert log.retention.run_once() == 0
+
+
+def test_prune_that_died_before_its_last_page_write_is_settled(object_client):
+    with _log(object_client, max_age=3600.0) as log:
+        _record_old(log, 3)
+        with (
+            patch.object(Journal, "_settle", side_effect=TimeoutError),
+            pytest.raises(TimeoutError),
+        ):
+            log.retention.run_once()
+        assert not _live_bodies(object_client)
+        assert any(ref.unfinished for ref in log.storage.journal._read(0)[0])
+        assert log.retention.run_once() == 0
+        assert not any(ref.unfinished for ref in log.storage.journal._read(0)[0])
+
+
+def _break_newest_seal(client, field: str) -> None:
+    key = min(key for _, key in client.objects if "/seals/s-" in key)
+    versions = client.objects["events", key]
+    versions.append(json.dumps({**json.loads(versions[-1]), field: "0" * 64}).encode())
+
+
+def _seal_twice(log: AuditLog) -> None:
+    for _ in range(2):
+        _record_old(log, 3)
+        assert _seal_old(log) == 3
+
+
+@pytest.mark.parametrize("field", ["checkpoint_mac", "seal_mac"])
+def test_an_untrusted_checkpoint_refuses_the_prune_before_it_starts(object_client, field):
+    errors: list[BaseException] = []
+    with _log(object_client, mac_key=KEY, grace=0.0, max_age=3600.0, on_error=errors.append) as log:
+        _seal_twice(log)
+        _break_newest_seal(object_client, field)
+        assert log.retention.run_once() == 0
+        assert log.retention.last_refused_tampered == 1
+        assert not log.storage.store.exists(log.storage.layout.prune)
+        assert len(_live_bodies(object_client)) == 6
+        for full in (False, True):
+            report = log.verify(full=full)
+            assert report.outcome == "tampered"
+            assert report.findings[0].identifier == "seal record 3"
+
+
+@pytest.mark.parametrize("field", ["checkpoint_mac", "seal_mac"])
+def test_verify_names_the_untrusted_checkpoint_behind_a_pending_prune(object_client, field):
+    with _log(object_client, mac_key=KEY, grace=0.0, max_age=3600.0) as log:
+        _seal_twice(log)
+        with (
+            patch.object(S3View, "insert_seal", side_effect=TimeoutError),
+            pytest.raises(TimeoutError),
+        ):
+            log.retention.run_once()
+        _break_newest_seal(object_client, field)
+        for _ in range(2):
+            report = log.verify(full=True)
+            assert report.outcome == "tampered"
+            assert report.findings[0].identifier == "seal record 3"
+            with pytest.raises(ValueError, match="pending S3 prune"):
+                log.retention.run_once()
+        assert len(_live_bodies(object_client)) == 6
+
+        key = min(key for _, key in object_client.objects if "/seals/s-" in key)
+        object_client.objects["events", key].pop()  # the operator restores the record
+        assert log.verify(full=True).outcome == "ok"
+        assert not _live_bodies(object_client)
+        assert not log.storage.store.exists(log.storage.layout.prune)

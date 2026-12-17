@@ -1,12 +1,17 @@
 """Cold S3 reads, search projections and repair across independent pods."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
 from firm.audit import AuditLog, S3Storage
 from firm.audit.object_store import ObjectConflict
-from firm.audit.storage.s3 import queries
+from firm.audit.storage.s3 import catalog, queries
+from firm.audit.storage.s3.catalog import directory
 
 
 def test_cold_search_is_read_only_and_bounded(s3_log, object_client, monkeypatch):
@@ -133,3 +138,60 @@ def test_no_expired_payload_reads(s3_log, monkeypatch):
     monkeypatch.setattr(storage.store, "read", check)
     s3_log.max_age = 3600
     assert s3_log.retention.run_once() == 0
+
+
+def _covered(log: AuditLog) -> set[int]:
+    journal = log.storage.journal
+    tags = {
+        journal._number(key): tag for key, tag in journal.store.iter_objects(journal.layout.batches)
+    }
+    return set(directory(journal, tags))
+
+
+def test_a_full_page_is_indexed_once(s3_log, object_client, monkeypatch):
+    """Many writers meet a page that just filled up. They must not repeat its index work."""
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 8)
+    postings: list[str] = []
+    put = object_client.put_object
+
+    def count(**kwargs):
+        if "~" in kwargs["Key"]:
+            postings.append(kwargs["Key"])
+        return put(**kwargs)
+
+    monkeypatch.setattr(object_client, "put_object", count)
+    for i in range(8):
+        s3_log.record("event", correlation_id=str(i))
+    assert len(postings) == 8 and _covered(s3_log) == {0}
+
+    barrier = Barrier(6)
+    stream = s3_log.storage.stream
+
+    def write(_):
+        with AuditLog(storage=S3Storage("events", stream=stream, client=object_client)) as pod:
+            barrier.wait()
+            pod.record("next")
+
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(write, range(6)))
+    assert len(postings) == 8
+    assert queries.audit_count(s3_log) == 14
+
+
+def test_a_failed_page_index_neither_loses_nor_hides_events(object_client, monkeypatch):
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 4)
+    errors: list[BaseException] = []
+    storage = S3Storage("events", stream=str(uuid4()), client=object_client)
+    with AuditLog(storage=storage, on_error=errors.append) as log:
+        with monkeypatch.context() as patch:
+            patch.setattr(catalog, "close_page", Mock(side_effect=ObjectConflict("contention")))
+            for i in range(6):
+                log.record("event", subject=("Document", i))
+        assert [str(error) for error in errors] == ["contention"]
+        assert _covered(log) == set()
+        assert queries.audit_count(log) == 6  # read from the page itself
+        assert log.history(subject=("Document", 2))[0]["id"] == 3
+        for _ in range(2):
+            log.record("event")
+        assert _covered(log) == {0, 1}  # the next full page also repairs its predecessor
+        assert len(errors) == 1

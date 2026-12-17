@@ -15,6 +15,7 @@ from ...integrity import HmacSigner, canonical_created_at
 from .. import ACTIVATION_FROM_ID, SealConflict
 
 if TYPE_CHECKING:
+    from ...integrity import Key
     from ...verify import SealRecord, SealRecords
 
 from .scope import Scope
@@ -70,14 +71,38 @@ class Seals(Scope):
     def seal_records(self) -> SealRecords:
         from itertools import islice
 
-        from ...verify import SealRecords
+        from ...verify import SealRecords, seal_is_intact
 
+        ring = self._ring()
         keys = self.store.iter_keys(self.layout.seals)
         parsed = []
         while chunk := list(islice(keys, _SEAL_PAGE)):
             self._renew()
-            parsed.extend(_parse(body) for _, body in self.storage.fetch(chunk))
+            for key, body in self.storage.fetch(chunk):
+                record = _parse(body)
+                # Sealing and pruning build on this signature, so judge it along with the record.
+                if (
+                    body is not None
+                    and seal_is_intact(record, ring)
+                    and self._signers(key, body, record, ring) is None
+                ):
+                    record = replace(record, errors=("the sealing checkpoint is not authentic",))
+                parsed.append(record)
         return SealRecords(_ordered(parsed))
+
+    def _ring(self) -> dict[str, Key]:
+        return self.storage.verifier.seal_keyring if self.storage.verifier else {}
+
+    def _signers(
+        self, key: str, body: bytes, record: SealRecord, ring: dict[str, Key]
+    ) -> list[str] | None:
+        """The signer history of an intact record, or ``None`` if the checkpoint is forged."""
+        data = json.loads(body)
+        signature = data.pop("checkpoint_mac", "")
+        message = canonical(["seal-v1", self.layout.root, key, data])
+        if not HmacSigner(ring[record.key_id or ""]).verify(message, signature):
+            return None
+        return data["signers"]
 
     @cached_property
     def _tips(self) -> tuple[SealRecords, set[str]]:
@@ -97,20 +122,17 @@ class Seals(Scope):
                 else:
                     current[key] = None
         unread = [key for key, known in current.items() if not known]
-        ring = self.storage.verifier.seal_keyring if self.storage.verifier else {}
+        ring = self._ring()
         for key, (tag, body) in zip(unread, self.storage.fetch_tagged(unread), strict=True):
             if tag is None or body is None:
                 raise SealConflict("seal changed while reading checkpoint")
             record = _parse(body)
             if not record.key_id or not seal_is_intact(record, ring):
                 raise SealConflict("REFUSED to extend Layer-2 history: untrusted checkpoint")
-            data = json.loads(body)
-            signature = data.pop("checkpoint_mac", "")
-            if not HmacSigner(ring[record.key_id]).verify(
-                canonical(["seal-v1", self.layout.root, key, data]), signature
-            ):
+            signers = self._signers(key, body, record, ring)
+            if signers is None:
                 raise SealConflict("REFUSED invalid sealing checkpoint")
-            current[key] = (tag, record, data["signers"])
+            current[key] = (tag, record, signers)
         known = {key: value for key, value in current.items() if value is not None}
         self.storage.seen_seals = known
         return SealRecords(_ordered([v[1] for v in known.values()])), {

@@ -47,6 +47,11 @@ class EventRef:
     version: str | None = field(default=None, compare=False)
     projection: list[Any] | None = field(default=None, compare=False, repr=False)
 
+    @property
+    def unfinished(self) -> bool:
+        """Retired, but its body may still be stored: an empty projection marks that state."""
+        return self.etag is None and self.projection is not None
+
     def encode(self) -> list[Any]:
         return [self.id, self.entry_id, self.etag, self.version, self.projection]
 
@@ -56,6 +61,8 @@ class Journal:
     store: ObjectStore
     layout: Layout
     pool: Executor
+    #: Receives failures of derived work that follows a committed event.
+    report: Callable[[BaseException], None] = lambda exc: None
 
     def _page(self, number: int) -> str:
         # Newest first even for a single limited LIST.
@@ -159,10 +166,6 @@ class Journal:
                     return Receipt(key, sha, ref.version)
             last = page[-1].id if page else number * BATCH_SIZE
             if last == (number + 1) * BATCH_SIZE:
-                if number >= latest and tag:
-                    from .catalog import close_page
-
-                    close_page(self, number, page, tag)
                 number += 1
                 continue
             ident = last + 1 if restore_id is None else restore_id
@@ -191,6 +194,8 @@ class Journal:
             if self.replace(number, page, tag):
                 if number > latest:
                     self._advance(number)
+                if ident == (number + 1) * BATCH_SIZE:
+                    self._index_full_page(number)
                 return receipt
             import random
             import time
@@ -199,6 +204,24 @@ class Journal:
             if collisions >= 64:
                 raise TimeoutError("S3 page contention")
             time.sleep(random.uniform(0, min(0.1, 0.001 * 2 ** min(collisions, 7))))
+
+    def _index_full_page(self, number: int) -> None:
+        """Publish the summary and postings of the page this writer just filled.
+
+        Only one writer wins the last slot, so others roll over without repeating this work.
+        It also covers the previous page if that page's writer died here. The event itself is
+        committed and readers load an uncovered page directly, so a failure is only reported.
+        """
+        from .catalog import close_page, directory
+
+        try:
+            pages = {n: self._read(n) for n in (number, number - 1) if n >= 0}
+            covered = directory(self, {n: tag for n, (_, tag) in pages.items()})
+            for n, (page, tag) in pages.items():
+                if tag and n not in covered:
+                    close_page(self, n, page, tag)
+        except Exception as exc:
+            self.report(exc)
 
     def route(self, kind: str, *parts: str) -> str:
         token = digest(canonical([kind, *parts]))
@@ -333,7 +356,11 @@ class Journal:
             yield from (ref for ref in batch if ref.id > after)
 
     def retire(self, refs: Sequence[EventRef], *, guard: Callable[[], None] | None = None) -> None:
-        """Remove search fields first. Interrupted deletes can still read original bodies."""
+        """Remove search fields first. Interrupted deletes can still read original bodies.
+
+        The page itself records which bodies still have to go, so a later run finds them
+        whatever happens to the derived summaries in between.
+        """
         for number, group in groupby(sorted(refs), lambda ref: page_number(ref.id)):
             victims = {r.id: r.entry_id for r in group}
             while True:
@@ -341,7 +368,7 @@ class Journal:
                 if not victims.items() <= {(ref.id, ref.entry_id) for ref in page}:
                     raise ObjectConflict("audit coordinates changed during pruning")
                 updated = [
-                    EventRef(r.id, r.entry_id, None, r.version) if r.id in victims else r
+                    EventRef(r.id, r.entry_id, None, r.version, []) if r.id in victims else r
                     for r in page
                 ]
                 if guard:
@@ -350,14 +377,42 @@ class Journal:
                     break
             # A zero-byte current object fences an already in-flight If-None-Match
             # from resurrecting a retired payload, even after the pruning pod exits.
+            emptied = set()
             for ref in page:
-                if ref.id not in victims:
-                    continue
-                if guard:
-                    guard()
-                self._empty(ref)
+                if ref.id in victims or ref.unfinished:
+                    if guard:
+                        guard()
+                    self._empty(ref)
+                    emptied.add(ref.id)
+            self._settle(number, emptied, guard)
             if tag:
                 self._compact(number, page, tag, guard)
+
+    def finish_retirement(self, number: int, *, guard: Callable[[], None] | None = None) -> None:
+        """Complete an interrupted prune of one page, from the state the page itself records."""
+        page, _ = self._read(number)
+        unfinished = [ref for ref in page if ref.unfinished]
+        if unfinished:
+            self.retire(unfinished, guard=guard)
+
+    def _settle(
+        self, number: int, emptied: set[int], guard: Callable[[], None] | None = None
+    ) -> None:
+        """Record that these bodies are gone. Writers may append to the same page meanwhile."""
+        while True:
+            if guard:
+                guard()
+            page, tag = self._read(number)
+            if not any(ref.unfinished and ref.id in emptied for ref in page):
+                return
+            settled = [
+                EventRef(r.id, r.entry_id, None, r.version)
+                if r.unfinished and r.id in emptied
+                else r
+                for r in page
+            ]
+            if self.replace(number, settled, tag):
+                return
 
     def _compact(
         self, number: int, before: list[EventRef], tag: str, guard: Callable[[], None] | None
