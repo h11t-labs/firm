@@ -147,6 +147,7 @@ def audit_search(
     dir: str = "desc",
     limit: int = 25,
     offset: int = 0,
+    include_archive: bool = False,
 ) -> list[dict[str, Any]]:
     """One page of matching events, as dicts (the ``history()`` shape plus ``row_mac``), with
     :func:`firm.audit.queries.audit_search`'s sort and tiebreak (id descending) rules."""
@@ -170,15 +171,28 @@ def audit_search(
         return []
     storage = _storage(log)
     refs = storage.index.catalog().select(wanted, sort, dir == "desc", offset, limit)
-    return [
-        _event(row) for row in storage.iter_events(refs) if SearchEntry.matches_row(row, wanted)
-    ]
+    rows = [row for row in storage.iter_events(refs) if SearchEntry.matches_row(row, wanted)]
+    return _events(storage, rows, include_archive)
 
 
-def audit_detail(log: AuditLog, event_id: int) -> dict[str, Any] | None:
+def _events(
+    storage: S3Storage, rows: list[dict[str, Any]], include_archive: bool
+) -> list[dict[str, Any]]:
+    result = [_event(row) for row in rows]
+    if include_archive and rows:
+        with storage.connect() as view:
+            confirmed = view.archived_page(rows)
+        for event in result:
+            event["archived"] = event["id"] in confirmed
+    return result
+
+
+def audit_detail(
+    log: AuditLog, event_id: int, *, include_archive: bool = False
+) -> dict[str, Any] | None:
     """One event by id, plus ``row_mac``, or ``None`` when no such event exists."""
     row = _storage(log).read_row(event_id)
-    return None if row is None else _event(row)
+    return None if row is None else _events(_storage(log), [row], include_archive)[0]
 
 
 def verify_status_row(log: AuditLog) -> dict[str, Any] | None:

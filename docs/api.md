@@ -235,8 +235,9 @@ queries.audit_stats(conn)            # -> {"events": int, "actions": int, "last_
 queries.audit_count(conn, related_to=None, action=None, subject=None, subject_type=None, subject_id=None,
                     actor=None, actor_type=None, actor_id=None, correlation_id=None)   # -> int
 queries.audit_search(conn, **same_filters, sort="created_at", dir="desc",
-                     limit=25, offset=0)   # -> list[dict]  (the history() shape + row_mac)
-queries.audit_detail(conn, event_id)       # -> dict | None
+                     limit=25, offset=0, include_archive=False)  # history() shape + row_mac
+queries.audit_detail(conn, event_id, include_archive=False)  # -> dict | None
+# include_archive=True adds an archived boolean for matching, acknowledged batches.
 queries.SORT_COLUMNS, queries.DEFAULT_SORT # the sortable columns and the default
 # filters behave exactly as in history() (a bare string filters by type only, and passing both
 # forms for one field raises ValueError); an unknown sort/dir falls back to the default, and a

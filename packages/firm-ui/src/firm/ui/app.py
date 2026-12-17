@@ -708,6 +708,7 @@ class _Handler:
                 queries.audit_stats(conn),
                 queries.audit_search(
                     conn,
+                    include_archive=True,
                     action=action_filter,
                     subject_type=subject_type,
                     subject_id=subject_id,
@@ -800,7 +801,7 @@ class _Handler:
 
     def _audit_detail(self, event_id: int, *, s3: bool = False) -> UIResponse:
         with self._audit_source(s3) as (conn, queries):
-            event = queries.audit_detail(conn, event_id)
+            event = queries.audit_detail(conn, event_id, include_archive=True)
             row_ctx = queries.row_integrity_context(conn) if event is not None else None
         if event is None:
             return self._not_found()

@@ -177,8 +177,10 @@ detect loss of entire sealed ranges. Deletion before sealing can go undetected.
 
 ## Storage layout and costs
 
-Streams live under `{prefix}/streams/v4/{stream}/`. The default prefix is `firm-audit`.
-Earlier unreleased layouts are invisible to v4. Export with the old code before switching
+Streams live under `{prefix}/streams/v1/{stream}/`. The default prefix is `firm-audit`.
+Each stream is an independent log with its own ids, seals and retention. Share its UUID
+across replicas. Start with a fresh prefix or stream when switching from a development
+layout. Export existing data with the old code before switching
 and restore to an unused stream if needed. Archives still use `{prefix}/archives/v1/{batch}/`.
 
 | Folder | Contents |
@@ -200,7 +202,9 @@ and restore to an unused stream if needed. Archives still use `{prefix}/archives
   append rewrites the active page. Budget for page versions when versioning is on.
 - **Cold reads** need two GETs for a live numeric id. Recent history typically takes one
   LIST, one page GET and one GET per result. For exact targets a reader lists candidate
-  pages and checks their current ETags. Sparse postings include event ids and timestamps.
+  pages and checks their current ETags. Sparse postings include event ids and timestamps
+  when the resulting filename fits in 255 bytes. Longer postings store the count and
+  readers load the page to find the matching ids.
   The keys themselves contain this metadata. Protect bucket listings and request logs.
 - **Dashboard totals** use per-page counts, distinct actions and timestamp bounds.
   The reader lists up to 1,000 page names per request, reads one catalog shard per
@@ -452,6 +456,13 @@ For the dashboard, `firm-ui --audit-s3-bucket events --audit-s3-stream STREAM_UU
 optional `--audit-s3-prefix`, `--audit-s3-region`, `--audit-s3-endpoint`) shows the S3 log on
 the same audit page as SQL — cards, filters, sorting, pagination, integrity strip and per-row
 status — at `/audit/s3`, under a source strip naming the bucket, prefix and stream.
+An archive icon beside an event and **Archived** on its detail page mean that the
+source recorded a verified archive batch matching the event content. This works
+independently of signing on both SQL and S3. One-off exports and pending batches
+do not qualify. The dashboard reads the source ledger without checking whether
+the archive still exists. S3 uses one LIST per group of nearby ids and a HEAD for
+each distinct matching batch. Retention removes events from the active list later.
+
 `--audit-archive-bucket cold` adds the archive view at `/audit/archive`: pages of 25 batches
 (pending and unreadable ones flagged, signed rows per batch); click one to see its verified
 events with their recorded signatures. An archive lists forward only, so the pager shows the

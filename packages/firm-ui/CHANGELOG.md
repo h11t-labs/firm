@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Show an archive icon and detail status for SQL and S3 events with a confirmed archive copy.
 - Filter SQL and S3 audit events by related object and open timelines from event details.
 
 - An `AuditLog` configured with `S3Storage` is shown on the same audit page as SQL (`/audit/s3`): cards, filters,

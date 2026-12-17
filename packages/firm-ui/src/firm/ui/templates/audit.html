@@ -22,11 +22,14 @@
 {% if rows %}
 <div class="tw"><table><tr>
 {% if integrity_active %}<th class="row-status-th" title="Tamper-evidence">{{ icons.shield }}</th>{% endif %}
+{% if show_archive %}<th class="row-status-th" title="Archive" aria-label="Archive">{{ icons.archive }}</th>{% endif %}
 {% for col in columns %}<SortTh label={{ col.label }} url={{ col.url }} active={{ col.active }} arrow={{ col.arrow }} />{% endfor %}<th>Data</th>
 </tr>
 {% for r in rows %}
 {% set payload = r.data | json_preview %}
-<tr>{% if integrity_active %}<td class="row-status-cell">{{ r.status_icon }}</td>{% endif %}<td class="mono"><a href="{{ audit_base }}/{{ r.id }}">#{{ r.id }}</a></td>
+<tr>{% if integrity_active %}<td class="row-status-cell">{{ r.status_icon }}</td>{% endif %}
+{% if show_archive %}<td class="row-status-cell">{% if r.archived %}<span class="row-status ok" role="img" aria-label="Archived" title="Archived">{{ icons.archive }}</span>{% endif %}</td>{% endif %}
+<td class="mono"><a href="{{ audit_base }}/{{ r.id }}">#{{ r.id }}</a></td>
 <td class="secondary"><When value={{ r.created_at }} /></td>
 <td class="mono"><a href="{{ audit_href({'action': r.action}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.action }}</a></td>
 <td class="mono">{% if r.subject_display %}<a href="{{ audit_href({'subject': r.subject_filter}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.subject_display }}</a>{% else %}<Dash />{% endif %}</td>

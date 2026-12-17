@@ -222,3 +222,24 @@ def test_retention_across_seal_pages(
         assert log.verify(full=True).outcome == "ok"
         assert log.retention.run_once() == 5
         assert log.verify(full=True).outcome == "ok"
+
+
+def test_rollover_at_257_keeps_keys_portable(s3_log, object_client):
+    assert f"/streams/v1/{STREAM}/" in s3_log.storage.layout.root
+    for i in range(257):
+        s3_log.record("view", correlation_id=f"request-{i // 4}")
+    assert s3_log.get(257)["action"] == "view"
+    assert [r["id"] for r in s3_log.history(correlation_id="request-63")] == [256, 255, 254, 253]
+    assert all(len(key.rsplit("/", 1)[-1].encode()) <= 255 for _, key in object_client.objects)
+
+
+def test_dashboard_checks_archived_content_without_reading_archive(s3_log, object_client, archive):
+    receipt = s3_log.record("original")
+    worker = Archiver(s3_log, archive)
+    worker.enable()
+    worker.run_once()
+    assert "archived" not in queries.audit_detail(s3_log, 1)
+    assert queries.audit_detail(s3_log, 1, include_archive=True)["archived"]
+    versions = object_client.objects["events", receipt.key]
+    versions.append(json.dumps({**json.loads(versions[-1]), "action": "replacement"}).encode())
+    assert not queries.audit_detail(s3_log, 1, include_archive=True)["archived"]

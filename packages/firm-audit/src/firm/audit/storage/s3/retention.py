@@ -86,7 +86,7 @@ class Pruning(Ledger, Seals):
         return HmacSigner(ring[record.key_id]).sign(
             canonical(
                 [
-                    "firm-prune-v4",
+                    "firm-prune-v1",
                     self.store.identity,
                     self.layout.root,
                     json.loads(intent.encode()),

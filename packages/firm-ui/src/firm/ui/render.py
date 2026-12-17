@@ -1189,6 +1189,7 @@ def audit_page(
         urls=urls,
         integrity_view=_integrity_view(urls, integrity, base),
         integrity_active=integrity_active,
+        show_archive=any(r.get("archived") for r in rows),
         cards=cards,
         rows=rows,
         filters=filters,
@@ -1231,6 +1232,8 @@ def audit_detail_page(
         ("correlation id", event["correlation_id"] if event["correlation_id"] else _dash()),
         ("recorded", _when(event["created_at"])),
     ]
+    if event.get("archived"):
+        cells.append(("archive", "Archived"))
     # The integrity cell only appears when tamper-evidence is in use (same gate as the table).
     if row_ctx is not None and row_ctx["active"]:
         status = row_status(event, row_ctx)

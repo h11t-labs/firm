@@ -287,3 +287,19 @@ def test_live_page_rollover_readonly_and_compaction(live, monkeypatch):
     assert log.get(receipt) is None
     assert queries.audit_stats(make())["events"] == 1
     assert [row["id"] for row in make().history()] == [9]
+
+
+def test_live_rollover_repeated_targets(live, monkeypatch):
+    make, *_ = live
+    from firm.audit.storage.s3 import queries
+
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 10)
+    log = make()
+    for i in range(10):
+        log.record("view", subject=("Document", 7), correlation_id=str(i // 4))
+    log.record("next")
+    reader = make()
+    assert reader.get(11)["action"] == "next"
+    assert [r["id"] for r in reader.history(correlation_id="0")] == [4, 3, 2, 1]
+    assert queries.audit_count(reader, subject=("Document", 7)) == 10
+    assert len(queries.audit_search(reader, subject=("Document", 7))) == 10

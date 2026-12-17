@@ -16,7 +16,7 @@ import pytest
 
 from firm._core.clock import now_utc
 from firm.audit import AuditLog, S3Storage
-from firm.audit.archive import Archive
+from firm.audit.archive import Archive, Archiver
 from firm.audit.object_store import ObjectStore
 from firm.ui import build_dashboard, create_server, render
 from firm.ui.app import DashboardApp, Headers, UIRequest
@@ -388,3 +388,32 @@ def test_archive_shows_recorded_row_signatures(tmp_path):
         assert '<span class="muted">0 / 1</span>' in listing
     finally:
         dash.close()
+
+
+@pytest.mark.parametrize("s3", [False, True])
+def test_archive_badge_requires_acknowledgement(tmp_path, s3):
+    url = f"sqlite:///{tmp_path / 'archive.db'}"
+    client = MemoryS3()
+    archive = Archive(ObjectStore("archives", client=client))
+    with _log(client) if s3 else AuditLog(url) as log:
+        log.record("first")
+        log.record("second")
+        worker = Archiver(log, archive, stream=STREAM)
+        worker.enable()
+        dash = build_dashboard(audit_s3=log) if s3 else build_dashboard(audit_url=url)
+        app = DashboardApp(dash)
+        base = "/audit/s3" if s3 else "/audit"
+        try:
+            with (
+                patch.object(archive, "publish", side_effect=TimeoutError),
+                pytest.raises(TimeoutError),
+            ):
+                worker.run_once(batch_size=1)
+            assert 'title="Archived"' not in _get(app, base)[1]
+            assert "Archived" not in _get(app, base + "/1")[1]
+            worker.run_once(batch_size=1)
+            assert _get(app, base)[1].count('title="Archived"') == 1
+            assert "Archived" in _get(app, base + "/1")[1]
+            assert "Archived" not in _get(app, base + "/2")[1]
+        finally:
+            dash.close()

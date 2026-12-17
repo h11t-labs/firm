@@ -65,7 +65,11 @@ def _marker(journal: Journal, number: int, tag: str, refs: list[EventRef]) -> st
         if len(refs) <= 10
         else ""
     )
-    return f"{suffix}~{_token(tag)}~{len(refs)}~{direct}"
+    base = f"{suffix}~{_token(tag)}~{len(refs)}~"
+    # Filesystem-backed S3 servers can limit each path component to 255 bytes.
+    # An empty payload keeps the exact count and tells readers to fetch the page.
+    marker = base + direct
+    return marker if len(marker.encode()) <= 255 else base
 
 
 def close_page(journal: Journal, number: int, page: Sequence[EventRef], tag: str) -> None:

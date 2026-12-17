@@ -107,7 +107,7 @@ class Seals(Scope):
             data = json.loads(body)
             signature = data.pop("checkpoint_mac", "")
             if not HmacSigner(ring[record.key_id]).verify(
-                canonical(["seal-v4", self.layout.root, key, data]), signature
+                canonical(["seal-v1", self.layout.root, key, data]), signature
             ):
                 raise SealConflict("REFUSED invalid sealing checkpoint")
             current[key] = (tag, record, data["signers"])
@@ -166,7 +166,7 @@ class Seals(Scope):
             raise SealConflict("missing signer")
         record["signers"] = sorted(self._tips[1] | {values["key_id"]})
         record["checkpoint_mac"] = HmacSigner(verifier.seal_keyring[values["key_id"]]).sign(
-            canonical(["seal-v4", self.layout.root, key, record])
+            canonical(["seal-v1", self.layout.root, key, record])
         )
         self._guard()
         if not self.store.swap(key, canonical(record), etag=None):

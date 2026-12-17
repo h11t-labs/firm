@@ -84,7 +84,7 @@ class S3Storage:
                 client=client,
             )
         )
-        self.layout = Layout(f"{self.store.prefix}streams/v4/{self.stream}/")
+        self.layout = Layout(f"{self.store.prefix}streams/v1/{self.stream}/")
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
         self.journal = Journal(self.store, self.layout, self._pool)
         self.index = Index(self)

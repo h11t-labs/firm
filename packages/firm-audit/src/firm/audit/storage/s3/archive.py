@@ -118,6 +118,43 @@ class Ledger(EventRows):
             ]
         )
 
+    def archived_page(self, rows: Sequence[dict[str, Any]]) -> set[int]:
+        """Match visible events without scanning gaps or listing historical batches."""
+        from ...archive.store import fingerprint
+
+        by_id = {row["id"]: row for row in rows}
+        prefix = self.layout.archive_members
+        # Seek to each sparse group. A recent contiguous page takes just one LIST.
+        ids = sorted(by_id)
+        confirmed: set[int] = set()
+        acked: dict[str, bool] = {}
+        i = 0
+        while i < len(ids):
+            low = ids[i]
+            while i < len(ids) and ids[i] - low < 256:
+                i += 1
+            high = ids[i - 1]
+            after = f"{prefix}{low - 1:0{_ID_DIGITS}d}."
+            for key in self.store.iter_keys(prefix, after=after, page=high - low + 2):
+                member = self.layout.parse_member(key)
+                if member is None:
+                    continue
+                ident, stored, batch = member
+                if ident > high:
+                    break
+                if ident not in by_id:
+                    continue
+                if batch not in acked:
+                    acked[batch] = self.store.exists(self.layout.archive_acked + batch)
+                if (
+                    acked[batch]
+                    and fingerprint(self.archive_entry(self.storage.stream, by_id[ident])) == stored
+                ):
+                    confirmed.add(ident)
+            else:
+                break  # exhausted the ledger, including any later groups
+        return confirmed
+
     def verified_ids(
         self, stream: str, rows: Sequence[StoredEvent], *, span: tuple[int, int] | None = None
     ) -> set[int]:

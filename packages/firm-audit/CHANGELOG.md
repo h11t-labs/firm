@@ -8,7 +8,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
-- Stream v4 adds ETag-bound postings and page summaries, signed recovery intents and
+- Search and detail queries accept `include_archive=True` to check archive acknowledgements.
+- S3 index filenames fit the 255-byte component limit on filesystem-backed stores.
+- Stream v1 adds ETag-bound postings and page summaries, signed recovery intents and
   sealing checkpoints, retired page compaction and resumable S3 restore. Large restores
   use temporary external sorting. Protect noncurrent versions and temporary files.
 - S3 writers publish ids and exact search fields in bounded pages. Cold readers need only
@@ -32,7 +34,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   through a storage seam. Maintenance runs
   under one lease (`StorageBusy`). `prepare()`/`write()` give idempotent retries across processes
   (`UnknownEventOutcome`), and `firm-audit s3` has the SQL commands' counterparts. Objects live
-  under `{prefix}/streams/v4/{stream}/` (`tickets/`, `targets/`, `events/`, `seals/`, `state/`, `batches/`,
+  under `{prefix}/streams/v1/{stream}/` (`tickets/`, `targets/`, `events/`, `seals/`, `state/`, `batches/`,
   `archive-ledger/`), archives under `{prefix}/archives/v1/`.
 - `AuditLog.prepare()` / `write()` also support SQL with idempotent insertion under the unique
   entry id; retries of changed bytes or provenance are rejected. `get()` and `import_provenance()`
