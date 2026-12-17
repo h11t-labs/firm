@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from ...._core.s3.objects import ObjectConflict, digest
@@ -205,7 +206,32 @@ class Catalog:
             "last_event_at": datetime.fromisoformat(latest) if latest else None,
         }
 
-    def candidates(self, wanted: dict[str, str]) -> Iterator[tuple[int, Posting | None]]:
+    @cached_property
+    def archived_through(self) -> int:
+        # Count and search must share the same boundary within a dashboard request.
+        with self.index.storage.connect() as view:
+            return view.archived_through()
+
+    def _boundary(self, n: int, archived: bool | None) -> bool:
+        from .journal import page_number
+
+        return archived is not None and n == page_number(self.archived_through)
+
+    def _matches(
+        self, n: int, wanted: dict[str, str], archived: bool | None
+    ) -> Iterator[SearchEntry]:
+        for entry in self.page(n):
+            if archived is not None and (entry.ref.id <= self.archived_through) != archived:
+                continue
+            if entry.matches(wanted, None):
+                yield entry
+
+    def candidates(
+        self, wanted: dict[str, str], archived: bool | None = None
+    ) -> Iterator[tuple[int, Posting | None]]:
+        from .journal import page_number
+
+        boundary = page_number(self.archived_through) if archived is not None else None
         route = self.index.route(wanted)
         selected = None
         if route and list(self.tags) != [0]:
@@ -213,6 +239,8 @@ class Catalog:
                 self.routes[route] = postings(self.journal, route, self.tags)
             selected = self.routes[route]
         for n in self.tags:
+            if boundary is not None and n != boundary and (n < boundary) != archived:
+                continue
             summary = self.summary[n]
             if not summary.count or (
                 "action" in wanted and wanted["action"] not in summary.actions
@@ -220,27 +248,39 @@ class Catalog:
                 continue
             if selected is not None and n not in selected:
                 continue
-            yield n, selected.get(n) if selected else None
+            # A posting can span both sides of the archive boundary.
+            yield n, selected.get(n) if selected and n != boundary else None
 
-    def count(self, wanted: dict[str, str]) -> int:
-        if not wanted:
+    def count(self, wanted: dict[str, str], *, archived: bool | None = None) -> int:
+        if archived is None and not wanted:
             return sum(s.count for s in self.summary.values())
-        if set(wanted) == {"action"}:
+        if archived is None and set(wanted) == {"action"}:
             return sum(s.actions.get(wanted["action"], 0) for s in self.summary.values())
         total = 0
-        for n, posting in self.candidates(wanted):
-            if posting and self.index.exact(wanted):
+        for n, posting in self.candidates(wanted, archived):
+            if not wanted and not self._boundary(n, archived):
+                total += self.summary[n].count
+            elif set(wanted) == {"action"} and not self._boundary(n, archived):
+                total += self.summary[n].actions.get(wanted["action"], 0)
+            elif posting and self.index.exact(wanted):
                 total += posting.count
             else:
-                total += sum(e.matches(wanted, None) for e in self.page(n))
+                total += sum(1 for _ in self._matches(n, wanted, archived))
         return total
 
     def select(
-        self, wanted: dict[str, str], sort: str, desc: bool, offset: int, limit: int
+        self,
+        wanted: dict[str, str],
+        sort: str,
+        desc: bool,
+        offset: int,
+        limit: int,
+        *,
+        archived: bool | None = None,
     ) -> list[EventRef]:
         # Visit pages by their best possible value, including late outbox events.
         # Keep the SQL tie-break (descending id) even for ascending time.
-        selected = dict(self.candidates(wanted))
+        selected = dict(self.candidates(wanted, archived))
         pages = list(selected)
         if sort == "created_at":
             pages.sort(
@@ -281,7 +321,7 @@ class Catalog:
                         )
                     )
             else:
-                best.extend(e for e in self.page(n) if e.matches(wanted, None))
+                best.extend(self._matches(n, wanted, archived))
             best.sort(key=lambda e: e.ref.id, reverse=True)
             best.sort(key=lambda e: e.sort_key(sort), reverse=desc)
             del best[size:]

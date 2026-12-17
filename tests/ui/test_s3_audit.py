@@ -411,9 +411,22 @@ def test_archive_badge_requires_acknowledgement(tmp_path, s3):
                 worker.run_once(batch_size=1)
             assert 'title="Archived"' not in _get(app, base)[1]
             assert "Archived" not in _get(app, base + "/1")[1]
+            assert ">#1</a>" in _get(app, base, "show_archived=0")[1]
             worker.run_once(batch_size=1)
             assert _get(app, base)[1].count('title="Archived"') == 1
             assert "Archived" in _get(app, base + "/1")[1]
             assert "Archived" not in _get(app, base + "/2")[1]
+            checkbox = 'type="checkbox" name="show_archived" value="1"'
+            assert checkbox + " checked" in _get(app, base)[1]
+            status, both = _get(app, base, "show_archived=1&show_archived=0")
+            assert status == 200 and ">#1</a>" in both and ">#2</a>" in both
+            assert 'class="filter-actions"' in both
+            assert f'class="btn" href="{base}"' in both
+            status, recent = _get(app, base, "show_archived=0")
+            assert status == 200 and ">#2</a>" in recent and ">#1</a>" not in recent
+            assert checkbox + ">" in recent
+            assert "show_archived=0&sort=id" in html.unescape(recent)
+            assert "No audit events match" in _get(app, base, "show_archived=0&action=first")[1]
+            assert _get(app, base, "show_archived=maybe")[0] == 400
         finally:
             dash.close()

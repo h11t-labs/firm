@@ -115,6 +115,7 @@ def audit_count(
     actor_id: Any | None = None,
     related_to: Reference = None,
     correlation_id: str | None = None,
+    archived: bool | None = None,
 ) -> int:
     """The number of events matching these filters (see :func:`audit_search`)."""
     wanted = _filters(
@@ -128,7 +129,7 @@ def audit_count(
         related_to=related_to,
         correlation_id=correlation_id,
     )
-    return _storage(log).index.catalog().count(wanted)
+    return _storage(log).index.catalog().count(wanted, archived=archived)
 
 
 def audit_search(
@@ -148,6 +149,7 @@ def audit_search(
     limit: int = 25,
     offset: int = 0,
     include_archive: bool = False,
+    archived: bool | None = None,
 ) -> list[dict[str, Any]]:
     """One page of matching events, as dicts (the ``history()`` shape plus ``row_mac``), with
     :func:`firm.audit.queries.audit_search`'s sort and tiebreak (id descending) rules."""
@@ -170,7 +172,9 @@ def audit_search(
     if limit == 0:
         return []
     storage = _storage(log)
-    refs = storage.index.catalog().select(wanted, sort, dir == "desc", offset, limit)
+    refs = storage.index.catalog().select(
+        wanted, sort, dir == "desc", offset, limit, archived=archived
+    )
     rows = [row for row in storage.iter_events(refs) if SearchEntry.matches_row(row, wanted)]
     return _events(storage, rows, include_archive)
 

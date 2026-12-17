@@ -361,6 +361,24 @@ details.payload pre { margin: .5rem 0 0; white-space: pre-wrap; }
 .filters input[type="date"] { min-width: 0; }
 .filters label.grow { flex: 1 1 24rem; }  /* one long field, e.g. an archive manifest key */
 .filters label.grow input { width: 100%; }
+.audit-filters { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(4, minmax(0, 1fr)) 8.5rem auto; }
+.audit-filters input[type="text"] { min-width: 0; width: 100%; }
+.audit-filters label.show-archived { flex-direction: row; align-items: center; justify-content: center;
+  height: 2.25rem; gap: .4rem; font-size: var(--fs-md); color: var(--text-2); cursor: pointer; }
+.show-archived input { margin: 0; accent-color: var(--accent); }
+.audit-filters .filter-actions { display: flex; gap: .6rem; }
+@media (max-width: 65rem) {
+  .audit-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .audit-filters .filter-actions { grid-column: span 2; justify-content: end; }
+}
+@media (max-width: 44rem) {
+  .audit-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .audit-filters .filter-actions > * { flex: 1; }
+}
+@media (max-width: 23rem) {
+  .audit-filters { grid-template-columns: minmax(0, 1fr); }
+  .audit-filters .filter-actions { grid-column: 1; }
+}
 
 /* -- sortable table header --------------------------------------------------- */
 th a { color: var(--text-3); display: inline-flex; align-items: center; gap: .25rem; }

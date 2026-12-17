@@ -488,6 +488,7 @@ class _Handler:
             params.get("actor", [None])[0],
             params.get("related_to", [None])[0],
             params.get("correlation_id", [None])[0],
+            params.get("show_archived", ["1"])[0],
             params.get("sort", [None])[0],
             params.get("dir", [None])[0],
             max(1, _to_int(params.get("page", ["1"])[0], 1)),
@@ -666,6 +667,7 @@ class _Handler:
         actor: str | None,
         related_to: str | None,
         correlation_id: str | None,
+        show_archived: str,
         sort: str | None,
         dir: str | None,
         page: int,
@@ -690,9 +692,13 @@ class _Handler:
                 return self.error("Related object requires Type:id.", 400)
             relation = (kind, ident)
         correlation_filter = correlation_id or None
+        if show_archived not in ("0", "1"):
+            return self.error("Invalid archive filter.", 400)
+        archive_filter = False if show_archived == "0" else None
         with self._audit_source(s3, listing=True) as (conn, queries):
             total = queries.audit_count(
                 conn,
+                archived=archive_filter,
                 action=action_filter,
                 subject_type=subject_type,
                 subject_id=subject_id,
@@ -709,6 +715,7 @@ class _Handler:
                 queries.audit_search(
                     conn,
                     include_archive=True,
+                    archived=archive_filter,
                     action=action_filter,
                     subject_type=subject_type,
                     subject_id=subject_id,
@@ -727,6 +734,7 @@ class _Handler:
                     "actor": actor or "",
                     "related_to": related_to or "",
                     "correlation_id": correlation_id or "",
+                    "show_archived": "0" if show_archived == "0" else "",
                 },
                 views=self._audit_views("s3" if s3 else "sql"),
                 base="/audit/s3" if s3 else "/audit",

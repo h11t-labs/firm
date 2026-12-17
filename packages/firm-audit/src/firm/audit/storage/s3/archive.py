@@ -82,9 +82,25 @@ class Ledger(EventRows):
             found[event_id] = (fingerprint, batch_id)
         return found
 
-    def unreserved_rows(self, limit: int) -> list[Any]:
+    def archive_checkpoint(self) -> int:
         current = self.store.read_tagged(self.layout.root + "archive-ledger/checkpoint")
-        after = int(current[0]) if current else 0
+        return int(current[0]) if current else 0
+
+    def archived_through(self) -> int:
+        """Batches commit in id order. Include a confirmed batch awaiting checkpoint repair."""
+        through = self.archive_checkpoint()
+        for key in self.store.iter_keys(self.layout.archive_pending):
+            batch_id = key.removeprefix(self.layout.archive_pending)
+            if self.store.exists(self.layout.archive_acked + batch_id):
+                pending = self.store.read_tagged(key)
+                if pending is None:
+                    return self.archive_checkpoint()
+                batch = ArchiveBatch(batch_id, pending[0].decode())
+                through = max(through, max(m.event_id for m in batch.members()))
+        return through
+
+    def unreserved_rows(self, limit: int) -> list[Any]:
+        after = self.archive_checkpoint()
         # The checkpoint moves only after verified acknowledgement. A missing
         # payload must stop discovery, otherwise a repair could be skipped.
         selected = []

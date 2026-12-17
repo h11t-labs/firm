@@ -456,6 +456,12 @@ For the dashboard, `firm-ui --audit-s3-bucket events --audit-s3-stream STREAM_UU
 optional `--audit-s3-prefix`, `--audit-s3-region`, `--audit-s3-endpoint`) shows the S3 log on
 the same audit page as SQL — cards, filters, sorting, pagination, integrity strip and per-row
 status — at `/audit/s3`, under a source strip naming the bucket, prefix and stream.
+**Show archived** is checked by default. Clear it to hide events in acknowledged
+archive batches. Reset shows all active events again. The filter applies before pagination and combines with the
+other search fields. Pruned events are only available in the separate archive view.
+SQL checks membership by id. S3 uses the last acknowledged id because it archives
+in order. The icon additionally checks that the current event content matches.
+
 An archive icon beside an event and **Archived** on its detail page mean that the
 source recorded a verified archive batch matching the event content. This works
 independently of signing on both SQL and S3. One-off exports and pending batches

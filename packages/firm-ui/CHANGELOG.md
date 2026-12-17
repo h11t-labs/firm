@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Use **Show archived** (on by default) to include archived events and keep Filter and Reset together on narrow screens.
 - Show an archive icon and detail status for SQL and S3 events with a confirmed archive copy.
 - Filter SQL and S3 audit events by related object and open timelines from event details.
 

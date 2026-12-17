@@ -7,16 +7,24 @@
 <div class="cards">
 {% for card in cards %}<Card label={{ card.label }} number={{ card.number }} state={{ card.state }} href={{ card.href }} failed={{ card.failed }} />{% endfor %}
 </div>
-<form method="get" action="{{ audit_base }}" class="filters">
+<form method="get" action="{{ audit_base }}" class="filters audit-filters">
 {{ field("action", "Action") }}
 {{ field("subject", "Subject (Type:id)") }}
 {{ field("actor", "Actor (Type:id)") }}
 {{ field("related_to", "Related to (Type:id)") }}
 {{ field("correlation_id", "Correlation ID") }}
+<label class="show-archived">
+<input type="checkbox" name="show_archived" value="1"{% if filters.get("show_archived") != "0" %} checked{% endif %}>Show archived
+</label>
+{# The first value wins. Browsers omit unchecked checkboxes. #}
+<input type="hidden" name="show_archived" value="0">
+<input type="hidden" name="per_page" value="{{ per_page }}">
 <input type="hidden" name="sort" value="{{ sort }}">
 <input type="hidden" name="dir" value="{{ dir }}">
+<div class="filter-actions">
 <button type="submit" class="primary">{{ icons.filter }}Filter</button>
 <a class="btn" href="{{ audit_base }}">{{ icons.x }}Reset</a>
+</div>
 </form>
 <Section title="Events"><PageSize current={{ per_page }} options={{ pagesize }} /></Section>
 {% if rows %}
@@ -31,10 +39,10 @@
 {% if show_archive %}<td class="row-status-cell">{% if r.archived %}<span class="row-status ok" role="img" aria-label="Archived" title="Archived">{{ icons.archive }}</span>{% endif %}</td>{% endif %}
 <td class="mono"><a href="{{ audit_base }}/{{ r.id }}">#{{ r.id }}</a></td>
 <td class="secondary"><When value={{ r.created_at }} /></td>
-<td class="mono"><a href="{{ audit_href({'action': r.action}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.action }}</a></td>
-<td class="mono">{% if r.subject_display %}<a href="{{ audit_href({'subject': r.subject_filter}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.subject_display }}</a>{% else %}<Dash />{% endif %}</td>
-<td class="mono">{% if r.actor_display %}<a href="{{ audit_href({'actor': r.actor_filter}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.actor_display }}</a>{% else %}<Dash />{% endif %}</td>
-<td class="mono secondary">{% if r.correlation_id %}<a href="{{ audit_href({'correlation_id': r.correlation_id}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.correlation_id }}</a>{% endif %}</td>
+<td class="mono"><a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'action': r.action}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.action }}</a></td>
+<td class="mono">{% if r.subject_display %}<a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'subject': r.subject_filter}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.subject_display }}</a>{% else %}<Dash />{% endif %}</td>
+<td class="mono">{% if r.actor_display %}<a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'actor': r.actor_filter}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.actor_display }}</a>{% else %}<Dash />{% endif %}</td>
+<td class="mono secondary">{% if r.correlation_id %}<a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'correlation_id': r.correlation_id}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.correlation_id }}</a>{% endif %}</td>
 <td class="mono secondary truncate cell-data" title="{{ payload }}">{{ payload }}</td></tr>
 {% endfor %}
 </table></div>

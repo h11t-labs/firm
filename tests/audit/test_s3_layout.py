@@ -243,3 +243,21 @@ def test_dashboard_checks_archived_content_without_reading_archive(s3_log, objec
     versions = object_client.objects["events", receipt.key]
     versions.append(json.dumps({**json.loads(versions[-1]), "action": "replacement"}).encode())
     assert not queries.audit_detail(s3_log, 1, include_archive=True)["archived"]
+
+
+def test_archive_filter_splits_closed_page_before_pagination(s3_log, archive, monkeypatch):
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 4)
+    for i in range(13):
+        s3_log.record("even" if i % 2 else "odd", references=[("Dossier", 7)])
+    worker = Archiver(s3_log, archive)
+    worker.enable()
+    worker.run_once(batch_size=6)
+    with queries.dashboard_snapshot(s3_log):
+        for archived, ids in [(True, [6, 5, 4, 3, 2, 1]), (False, [13, 12, 11, 10, 9, 8, 7])]:
+            for filters in [{}, {"action": "even"}, {"related_to": ("Dossier", 7)}]:
+                expected = [n for n in ids if not filters.get("action") or n % 2 == 0]
+                assert queries.audit_count(s3_log, archived=archived, **filters) == len(expected)
+                rows = queries.audit_search(
+                    s3_log, archived=archived, sort="id", offset=1, limit=3, **filters
+                )
+                assert [row["id"] for row in rows] == expected[1:4]

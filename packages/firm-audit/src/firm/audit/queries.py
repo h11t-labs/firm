@@ -102,10 +102,24 @@ def _apply_filters(
     actor_id: str | None,
     related_to: Reference = None,
     correlation_id: str | None,
+    archived: bool | None,
+    conn: Connection,
 ) -> Any:
     """Shared by :func:`audit_search` and :func:`audit_count`, so the count always matches exactly
     the rows a search would return for the same filters. Each half filters independently, so
     ``subject_type="Invoice"`` alone matches every invoice regardless of id."""
+    if archived is not None:
+        member, batches = schema.archive_members, schema.archive_batches
+        if inspect(conn).has_table(schema.archive_policy.name):
+            acknowledged = (
+                select(member.c.event_id)
+                .join(batches, batches.c.id == member.c.batch_id)
+                .where(member.c.event_id == _audits.c.id, batches.c.receipt.is_not(None))
+                .exists()
+            )
+            stmt = stmt.where(acknowledged if archived else ~acknowledged)
+        elif archived:
+            stmt = stmt.where(False)
     if related_to is not None:
         stmt = stmt.where(events.related_predicate(related_to))
     if action is not None:
@@ -135,6 +149,7 @@ def audit_count(
     actor_id: Any | None = None,
     related_to: Reference = None,
     correlation_id: str | None = None,
+    archived: bool | None = None,
 ) -> int:
     """The number of events matching these filters — for pagination, not the (unfiltered) log-wide
     total in :func:`audit_stats`. Filters are exactly :func:`audit_search`'s; see it for the two
@@ -150,6 +165,8 @@ def audit_count(
         actor_id=actor_id,
         related_to=related_to,
         correlation_id=correlation_id,
+        archived=archived,
+        conn=conn,
     )
     return conn.execute(stmt).scalar_one()
 
@@ -171,6 +188,7 @@ def audit_search(
     limit: int = 25,
     offset: int = 0,
     include_archive: bool = False,
+    archived: bool | None = None,
 ) -> list[dict[str, Any]]:
     """One page of matching events, as dicts (the ``history()`` shape plus ``row_mac``).
 
@@ -198,6 +216,8 @@ def audit_search(
         actor_id=actor_id,
         related_to=related_to,
         correlation_id=correlation_id,
+        archived=archived,
+        conn=conn,
     )
 
     columns = SORT_COLUMNS.get(sort, SORT_COLUMNS[DEFAULT_SORT])

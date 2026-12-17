@@ -232,11 +232,12 @@ Read queries (for custom dashboards), `Connection` in / dicts out — paginated 
 from firm.audit import queries
 
 queries.audit_stats(conn)            # -> {"events": int, "actions": int, "last_event_at": dt|None}
-queries.audit_count(conn, related_to=None, action=None, subject=None, subject_type=None, subject_id=None,
+queries.audit_count(conn, archived=None, related_to=None, action=None, subject=None, subject_type=None, subject_id=None,
                     actor=None, actor_type=None, actor_id=None, correlation_id=None)   # -> int
 queries.audit_search(conn, **same_filters, sort="created_at", dir="desc",
                      limit=25, offset=0, include_archive=False)  # history() shape + row_mac
 queries.audit_detail(conn, event_id, include_archive=False)  # -> dict | None
+# archived=True/False filters by confirmed archive membership before pagination.
 # include_archive=True adds an archived boolean for matching, acknowledged batches.
 queries.SORT_COLUMNS, queries.DEFAULT_SORT # the sortable columns and the default
 # filters behave exactly as in history() (a bare string filters by type only, and passing both
