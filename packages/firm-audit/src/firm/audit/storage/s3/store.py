@@ -60,8 +60,9 @@ class S3Storage:
     def __init__(
         self,
         bucket: ObjectStore | str,
-        stream: str,
+        log_id: str | None = None,
         *,
+        stream: str | None = None,
         prefix: str = "firm-audit",
         region: str | None = None,
         endpoint_url: str | None = None,
@@ -72,7 +73,12 @@ class S3Storage:
     ) -> None:
         self.verifier: Verifier | None = None
         self._closed = False
-        self.stream = uuid_text(stream)
+        if log_id is not None and stream is not None:
+            raise ValueError("pass either log_id or stream, not both")
+        identifier = log_id if log_id is not None else stream
+        if identifier is None:
+            raise ValueError("S3Storage requires a log_id")
+        self.log_id = uuid_text(identifier)
         self.store = (
             bucket
             if isinstance(bucket, ObjectStore)
@@ -84,7 +90,7 @@ class S3Storage:
                 client=client,
             )
         )
-        self.layout = Layout(f"{self.store.prefix}streams/v1/{self.stream}/")
+        self.layout = Layout(f"{self.store.prefix}logs/v1/{self.log_id}/")
         self.outbox_destination = digest(
             canonical([self.store.endpoint_url, self.store.bucket, self.layout.root])
         )
@@ -95,6 +101,11 @@ class S3Storage:
         self.seen_seals: dict[str, tuple[str, SealRecord, list[str]]] = {}
         self.lease_ttl = lease_ttl
         self.lease_wait = lease_wait
+
+    @property
+    def stream(self) -> str:
+        """Identity used by the shared archive and outbox protocols."""
+        return self.log_id
 
     def bind_verifier(self, verifier: Verifier) -> None:
         self.verifier = verifier

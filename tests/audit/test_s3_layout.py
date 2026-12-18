@@ -225,7 +225,7 @@ def test_retention_across_seal_pages(
 
 
 def test_rollover_at_257_keeps_keys_portable(s3_log, object_client):
-    assert f"/streams/v1/{STREAM}/" in s3_log.storage.layout.root
+    assert s3_log.storage.layout.root == f"firm-audit/logs/v1/{STREAM}/"
     for i in range(257):
         s3_log.record("view", correlation_id=f"request-{i // 4}")
     assert s3_log.get(257)["action"] == "view"
@@ -261,3 +261,26 @@ def test_archive_filter_splits_closed_page_before_pagination(s3_log, archive, mo
                     s3_log, archived=archived, sort="id", offset=1, limit=3, **filters
                 )
                 assert [row["id"] for row in rows] == expected[1:4]
+
+
+def test_log_id_is_the_archive_identity(object_client, archive):
+    from firm.audit import S3Storage
+
+    with pytest.raises(ValueError, match="requires a log_id"):
+        S3Storage("events", client=object_client)
+    with pytest.raises(ValueError, match="not both"):
+        S3Storage("events", log_id=STREAM, stream=STREAM, client=object_client)
+    storage = S3Storage("events", log_id=STREAM, prefix="tenant", client=object_client)
+    with AuditLog(storage=storage) as log:
+        event = log.record("created")
+        assert event and event.key.startswith(f"tenant/logs/v1/{STREAM}/events/")
+        assert storage.stream == storage.log_id == STREAM
+        worker = Archiver(log, archive)
+        worker.enable()
+        receipt = worker.run_once()
+        assert receipt and receipt.key.startswith("firm-audit/archives/v1/")
+        assert archive.read(receipt)[0]["stream"] == STREAM
+    with AuditLog(
+        storage=S3Storage("events", stream=STREAM, prefix="tenant", client=object_client)
+    ) as legacy:
+        assert legacy.get(1)["action"] == "created"

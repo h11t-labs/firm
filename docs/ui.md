@@ -28,7 +28,7 @@ An audit log kept in S3, and audit archives, are read from their buckets instead
 `firm-audit[s3]`):
 
 ```bash
-firm-ui --audit-s3-bucket events --audit-s3-stream STREAM_UUID \
+firm-ui --audit-s3-bucket events --audit-s3-log-id LOG_UUID \
         --audit-archive-bucket cold
 ```
 

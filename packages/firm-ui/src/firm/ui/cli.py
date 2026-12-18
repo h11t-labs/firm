@@ -54,14 +54,14 @@ def main(argv: list[str] | None = None) -> None:
 
     audit_s3 = None
     if args.audit_s3_bucket:
-        if not args.audit_s3_stream:
-            parser.error("--audit-s3-stream is required for S3 audit")
+        if not args.audit_s3_log_id:
+            parser.error("--audit-s3-log-id is required for S3 audit")
         from firm.audit import AuditLog, S3Storage
 
         audit_s3 = AuditLog(
             storage=S3Storage(
                 args.audit_s3_bucket,
-                stream=args.audit_s3_stream,
+                log_id=args.audit_s3_log_id,
                 prefix=args.audit_s3_prefix,
                 region=args.audit_s3_region,
                 endpoint_url=args.audit_s3_endpoint,
@@ -166,9 +166,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--audit-s3-bucket",
         default=os.getenv("FIRM_AUDIT_S3_BUCKET"),
         help="Bucket of an S3 audit log; adds the S3 view to the audit tab "
-        "(needs --audit-s3-stream).",
+        "(needs --audit-s3-log-id).",
     )
-    parser.add_argument("--audit-s3-stream", default=os.getenv("FIRM_AUDIT_S3_STREAM"))
+    parser.add_argument(
+        "--audit-s3-log-id",
+        "--audit-s3-stream",
+        default=os.getenv("FIRM_AUDIT_S3_LOG_ID") or os.getenv("FIRM_AUDIT_S3_STREAM"),
+    )
     parser.add_argument(
         "--audit-s3-prefix", default=os.getenv("FIRM_AUDIT_S3_PREFIX", "firm-audit")
     )

@@ -38,7 +38,7 @@ def storage_options(function: Any) -> Any:
 
 
 def _stream(_ctx: Any, _param: Any, value: str | None) -> str | None:
-    """Validate ``--stream`` before anything connects, so a typo is a usage error."""
+    """Validate the log UUID before anything connects, so a typo is a usage error."""
     if value is None:
         return None
     try:
@@ -48,7 +48,7 @@ def _stream(_ctx: Any, _param: Any, value: str | None) -> str | None:
 
 
 def stream_option(**kwargs: Any) -> Any:
-    return click.option("--stream", required=True, callback=_stream, **kwargs)
+    return click.option("--log-id", "--stream", "stream", required=True, callback=_stream, **kwargs)
 
 
 def output(value: Any) -> None:
@@ -57,13 +57,13 @@ def output(value: Any) -> None:
 
 @click.group(help="Database-free S3 audit operations. Existing bucket required.")
 @storage_options
-@stream_option(envvar="FIRM_AUDIT_S3_STREAM")
+@stream_option(envvar=["FIRM_AUDIT_S3_LOG_ID", "FIRM_AUDIT_S3_STREAM"])
 @click.pass_context
 def s3(ctx: Any, stream: str, **config: Any) -> None:
     from .log import AuditLog
     from .storage.s3 import S3Storage
 
-    ctx.obj = AuditLog(storage=S3Storage(stream=stream, **config))
+    ctx.obj = AuditLog(storage=S3Storage(log_id=stream, **config))
     ctx.call_on_close(ctx.obj.close)
 
 
@@ -296,7 +296,7 @@ def run_s3(
 
     with AuditLog(
         storage=S3Storage(
-            source_bucket, stream=stream, prefix=source_prefix, client=storage.store.client
+            source_bucket, log_id=stream, prefix=source_prefix, client=storage.store.client
         )
     ) as source:
         worker = Archiver(source, storage)
@@ -338,7 +338,7 @@ def export_s3(
     # Reuse the configured endpoint/client so compatible providers work on both sides.
     with AuditLog(
         storage=S3Storage(
-            source_bucket, stream=stream, prefix=source_prefix, client=storage.store.client
+            source_bucket, log_id=stream, prefix=source_prefix, client=storage.store.client
         )
     ) as source:
         receipt = storage.export_s3(
@@ -468,7 +468,7 @@ def restore_s3(
 
     with AuditLog(
         storage=S3Storage(
-            target_bucket, stream=stream, prefix=target_prefix, client=storage.store.client
+            target_bucket, log_id=stream, prefix=target_prefix, client=storage.store.client
         )
     ) as target:
         output({"restored": storage.restore_s3(manifest, target)})

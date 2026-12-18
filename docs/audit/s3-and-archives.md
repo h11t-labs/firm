@@ -15,7 +15,7 @@ sql = AuditLog(storage=SqlStorage(database_url="sqlite:///audit.db"))
 s3 = AuditLog(
     storage=S3Storage(
         "my-audit-bucket",
-        stream="00000000-0000-0000-0000-000000000001",
+        log_id="00000000-0000-0000-0000-000000000001",
     )
 )
 # The application uses the same methods and integrity options with either storage.
@@ -23,7 +23,7 @@ sql.close()
 s3.close()
 ```
 
-Configure bucket/endpoint/stream and lease settings on `S3Storage`; configure keys, grace,
+Configure bucket, endpoint, log UUID and lease settings on `S3Storage`; configure keys, grace,
 sealing, verification, retention and outbox relay settings on `AuditLog`. The log closes its
 adapter on exit, including any owned engine, SDK client or worker pool. An explicitly injected
 SQLAlchemy engine or SDK client stays caller-owned. Configure `create_schema` on `SqlStorage`
@@ -50,7 +50,7 @@ Three things differ from SQL, and each is a deliberate consequence of having no 
   event is staged in a `firm_audit_s3_outbox` table in *your* database inside your transaction
   and published afterwards: committed means it will appear, rolled back means it never does.
 
-Choose a stable stream UUID per logical log and share it across replicas; prefixes isolate
+Choose a stable log UUID per logical log and share it across replicas; prefixes isolate
 environments.
 
 ## Recording and history
@@ -61,7 +61,7 @@ from firm.audit import AuditLog, S3Storage
 log = AuditLog(
     storage=S3Storage(
         "my-audit-bucket",
-        stream="00000000-0000-0000-0000-000000000001",
+        log_id="00000000-0000-0000-0000-000000000001",
         prefix="production/audit",
         region="eu-west-1",
     )
@@ -85,7 +85,7 @@ up to 256 ids with plaintext timestamps, actions, actor and subject identities,
 correlation ids and reference pairs. Protect these pages like the events. Hashed
 lookup keys reveal repeated values and can be guessed for low-cardinality identifiers.
 
-Use `firm-audit s3 --bucket events --stream STREAM_UUID refresh-index` or
+Use `firm-audit s3 --bucket events --log-id LOG_UUID refresh-index` or
 `storage.refresh_index()` for repair. This takes the maintenance lease, reads active
 event bodies, recreates missing lookup keys and repairs projections. When an ETag changed it checks
 the canonical event against its original ticket digest and rejects changed values.
@@ -104,7 +104,7 @@ from dataclasses import asdict
 import json
 from firm.audit import AuditLog, S3Storage, PreparedEvent, UnknownEventOutcome
 
-log = AuditLog(storage=S3Storage("my-audit-bucket", stream="00000000-0000-0000-0000-000000000001"))
+log = AuditLog(storage=S3Storage("my-audit-bucket", log_id="00000000-0000-0000-0000-000000000001"))
 prepared = log.prepare("invoice.paid", subject=("Invoice", 42))
 retry_token = json.dumps(asdict(prepared))
 try:
@@ -133,7 +133,7 @@ from firm.audit.storage.s3.outbox import create_outbox
 
 engine = create_engine("sqlite:///app.db")
 create_outbox(engine)
-log = AuditLog(storage=S3Storage("my-audit-bucket", stream="00000000-0000-0000-0000-000000000001"))
+log = AuditLog(storage=S3Storage("my-audit-bucket", log_id="00000000-0000-0000-0000-000000000001"))
 with engine.begin() as conn:
     log.record("order.created", subject=("Order", 1), conn=conn)
 published = log.flush_outbox(engine)
@@ -143,7 +143,7 @@ log.close()
 `flush_outbox(engine)` publishes staged events oldest first and deletes each outbox row after
 its write; pass `outbox_engine=engine` to the constructor to run that relay in the background
 (`outbox_interval`, default 5 s). Publication is at least once and idempotent, so concurrent
-relays are safe. Each row is bound to the endpoint, bucket, prefix and stream. Configure
+relays are safe. Each row is bound to the endpoint, bucket, prefix and log UUID. Configure
 writers and relays identically, including the endpoint URL. Use migration `0006` or
 `create_outbox(engine)` for a standalone table. Stop old relays before upgrading.
 Rows without a destination remain unpublished. After checking their intended target,
@@ -164,7 +164,7 @@ retention retires whole verified seal ranges behind a signed floor.
 from firm.audit import AuditLog, S3Storage
 
 log = AuditLog(
-    storage=S3Storage("my-audit-bucket", stream="00000000-0000-0000-0000-000000000001"),
+    storage=S3Storage("my-audit-bucket", log_id="00000000-0000-0000-0000-000000000001"),
     mac_key="a-32+char-row-secret-................",
     max_age=90 * 86400,
     background_sealing=True,
@@ -184,11 +184,18 @@ detect loss of entire sealed ranges. Deletion before sealing can go undetected.
 
 ## Storage layout and costs
 
-Streams live under `{prefix}/streams/v1/{stream}/`. The default prefix is `firm-audit`.
-Each stream is an independent log with its own ids, seals and retention. Share its UUID
-across replicas. Start with a fresh prefix or stream when switching from a development
-layout. Export existing data with the old code before switching
-and restore to an unused stream if needed. Archives still use `{prefix}/archives/v1/{batch}/`.
+Each log lives under `{prefix}/logs/v1/{log_id}/` and has its own ids, seals and retention.
+The default prefix is `firm-audit`. Share the same log UUID across replicas. Archives
+remain under `{prefix}/archives/v1/{batch}/`. The archive format and outbox still call
+this UUID `stream`. Existing `stream=`, `--stream`, `--audit-s3-stream` and
+`FIRM_AUDIT_S3_STREAM` inputs remain aliases for the new names.
+
+**Upgrading a development deployment** requires a coordinated cutover. The old
+`streams/v1/` keys are not read automatically. Pause writers, drain the outbox and
+export with the old code. Restore to an empty log under the new path using the same
+UUID to preserve ids and signatures. Keep original seals and anchors separately.
+Re-enable archive policy before resuming pruning. The outbox destination digest
+includes the path, so pending rows bound to the old layout will not be relayed.
 
 | Folder | Contents |
 | --- | --- |
@@ -197,6 +204,7 @@ and restore to an unused stream if needed. Archives still use `{prefix}/archives
 | `batches/` | Numeric coordinates, versions, ETags and exact search fields |
 | `targets/` | Page markers and immutable postings bound to page ETags |
 | `catalog/` | Sharded page counts, action counts and time bounds |
+| `restore-gaps/` | Intervals omitted by a sparse native restore |
 | `retired/` | Compact retry coordinates for evicted pages |
 | `seals/` | Signed activation, range seals and floors |
 | `state/` | Page hint, maintenance lease, verification status and pending prune intent |
@@ -251,6 +259,15 @@ million-event regression. It bulk-loads local event bytes and page metadata, ret
 only the target prefixes used by the queries. It measures SDK call counts, GET bytes
 and Python allocations with a fresh adapter per operation. Measure provider latency,
 writer throughput and total process memory separately.
+
+Run `FIRM_AUDIT_SCALE=1 uv run pytest -s tests/audit/test_s3_lifecycle_scale.py`
+for a second million-event workload. It expires 512 events, archives the first 256
+and verifies the pruning guard retains the other 256. It interrupts the second
+manifest write, reopens the log and resumes publication alongside four writers
+adding 64 events each. Fresh adapters check repeated pruning, archived ids and
+all 256 concurrent writes. Each phase reports requests, GET body bytes and local
+elapsed time. Writer contention makes request counts vary. Both workloads use
+a local S3 test double. Restarts recreate adapters in the same process.
 
 ## Copy-only archival
 
@@ -378,7 +395,7 @@ from firm.audit import AuditLog, S3Storage
 from firm.audit.archive import Archiver
 
 with AuditLog(
-    storage=S3Storage("my-audit-bucket", stream="00000000-0000-0000-0000-000000000001"),
+    storage=S3Storage("my-audit-bucket", log_id="00000000-0000-0000-0000-000000000001"),
     max_age=30 * 86400,
 ) as log:
     archive = Archive(ObjectStore("my-archive-bucket"))
@@ -438,41 +455,41 @@ rows the guard kept, and above 1,000 retention routes an "archiver looks stalled
 `firm-audit s3` has the SQL commands' S3 counterparts, plus the write and outbox commands:
 
 ```bash
-firm-audit s3 --bucket events --stream STREAM_UUID stats
-firm-audit s3 --bucket events --stream STREAM_UUID refresh-index
-firm-audit s3 --bucket events --stream STREAM_UUID history --subject-type Invoice --limit 20
-firm-audit s3 --bucket events --stream STREAM_UUID seal
-firm-audit s3 --bucket events --stream STREAM_UUID verify --full
-firm-audit s3 --bucket events --stream STREAM_UUID prune
-firm-audit s3 --bucket events --stream STREAM_UUID prepare invoice.paid --event-file retry.json
-firm-audit s3 --bucket events --stream STREAM_UUID write retry.json
-firm-audit s3 --bucket events --stream STREAM_UUID get 42
-firm-audit s3 --bucket events --stream STREAM_UUID flush-outbox --database-url sqlite:///app.db
+firm-audit s3 --bucket events --log-id LOG_UUID stats
+firm-audit s3 --bucket events --log-id LOG_UUID refresh-index
+firm-audit s3 --bucket events --log-id LOG_UUID history --subject-type Invoice --limit 20
+firm-audit s3 --bucket events --log-id LOG_UUID seal
+firm-audit s3 --bucket events --log-id LOG_UUID verify --full
+firm-audit s3 --bucket events --log-id LOG_UUID prune
+firm-audit s3 --bucket events --log-id LOG_UUID prepare invoice.paid --event-file retry.json
+firm-audit s3 --bucket events --log-id LOG_UUID write retry.json
+firm-audit s3 --bucket events --log-id LOG_UUID get 42
+firm-audit s3 --bucket events --log-id LOG_UUID flush-outbox --database-url sqlite:///app.db
 ```
 
 Archive commands:
 
 ```bash
 firm-audit archive --bucket cold export-sql --database-url sqlite:///audit.db --stream STREAM_UUID --batch-id BATCH_UUID
-firm-audit archive --bucket cold export-s3 --source-bucket events --stream STREAM_UUID --batch-id BATCH_UUID
+firm-audit archive --bucket cold export-s3 --source-bucket events --log-id LOG_UUID --batch-id BATCH_UUID
 firm-audit archive --bucket cold run-sql --database-url sqlite:///audit.db --stream STREAM_UUID --enable-prune-guard
-firm-audit archive --bucket cold run-s3 --source-bucket events --stream STREAM_UUID --enable-prune-guard
+firm-audit archive --bucket cold run-s3 --source-bucket events --log-id LOG_UUID --enable-prune-guard
 firm-audit archive --bucket cold list                      # every batch, one JSON line each
 firm-audit archive --bucket cold dump -o archive.jsonl      # every event once, verified; the
                                                             # file is replaced only on success
 firm-audit archive --bucket cold read MANIFEST_KEY
 firm-audit archive --bucket cold inspect MANIFEST_KEY
 firm-audit archive --bucket cold restore-sql MANIFEST_KEY --target-url sqlite:///isolated.db
-firm-audit archive --bucket cold restore-s3 MANIFEST_KEY --target-bucket restored --stream STREAM_UUID
+firm-audit archive --bucket cold restore-s3 MANIFEST_KEY --target-bucket restored --log-id LOG_UUID
 ```
 
 Store group flags precede the subcommand: `--bucket`, `--prefix`, `--region`, `--endpoint-url`.
 `run-sql`/`run-s3` export one batch; schedule them to drain a backlog.
 
-For the dashboard, `firm-ui --audit-s3-bucket events --audit-s3-stream STREAM_UUID` (with
+For the dashboard, `firm-ui --audit-s3-bucket events --audit-s3-log-id LOG_UUID` (with
 optional `--audit-s3-prefix`, `--audit-s3-region`, `--audit-s3-endpoint`) shows the S3 log on
 the same audit page as SQL — cards, filters, sorting, pagination, integrity strip and per-row
-status — at `/audit/s3`, under a source strip naming the bucket, prefix and stream.
+status — at `/audit/s3`, under a source strip naming the bucket, prefix and log UUID.
 **Show archived** is checked by default. Clear it to hide events in acknowledged
 archive batches. Reset shows all active events again. The filter applies before pagination and combines with the
 other search fields. Pruned events are only available in the separate archive view.
@@ -494,7 +511,7 @@ events with their recorded signatures. An archive lists forward only, so the pag
 page number without a total; Prev steps back up to ten pages and First returns to the start.
 Both prefixes default to `firm-audit`, the same as `ObjectStore`; `--audit-s3-endpoint` also
 serves the archive bucket. Each flag has an environment variable (`FIRM_AUDIT_S3_BUCKET`,
-`FIRM_AUDIT_S3_STREAM`, `FIRM_AUDIT_S3_PREFIX`, `FIRM_AUDIT_S3_ENDPOINT`, `AWS_REGION`,
+`FIRM_AUDIT_S3_LOG_ID`, `FIRM_AUDIT_S3_PREFIX`, `FIRM_AUDIT_S3_ENDPOINT`, `AWS_REGION`,
 `FIRM_AUDIT_ARCHIVE_BUCKET`, `FIRM_AUDIT_ARCHIVE_PREFIX`). A SQL and an S3 log can be shown
 together: with more than one of Database, S3 and Archive configured, the audit tab gets a
 switcher. `build_dashboard(audit_s3=log, audit_archive=archive)` does the same

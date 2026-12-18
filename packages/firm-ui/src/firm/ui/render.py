@@ -1327,7 +1327,7 @@ def s3_source(log: Any) -> dict[str, Any]:
         "S3",
         "one immutable object per event",
         log.storage.store,
-        ("stream", f"…{log.storage.stream[-4:]}"),
+        ("log id", f"…{log.storage.log_id[-4:]}"),
         hint="Batches assign IDs. Sealing, retention and verification "
         "run under one maintenance lease",
     )

@@ -32,7 +32,7 @@ for event in audit.history(subject=("User", 42)):
 from firm.audit import AuditLog, S3Storage
 
 with AuditLog(
-    storage=S3Storage("audit-events", stream="00000000-0000-0000-0000-000000000001")
+    storage=S3Storage("audit-events", log_id="00000000-0000-0000-0000-000000000001")
 ) as audit:
     audit.record("user.login", actor=("User", 42))
 ```

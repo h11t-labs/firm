@@ -430,3 +430,13 @@ def test_archive_badge_requires_acknowledgement(tmp_path, s3):
             assert _get(app, base, "show_archived=maybe")[0] == 400
         finally:
             dash.close()
+
+
+def test_dashboard_accepts_both_log_id_spellings(monkeypatch):
+    from firm.ui.cli import _build_parser
+
+    monkeypatch.setenv("FIRM_AUDIT_S3_LOG_ID", STREAM)
+    assert _build_parser().parse_args([]).audit_s3_log_id == STREAM
+    for option in ("--audit-s3-log-id", "--audit-s3-stream"):
+        override = str(uuid4())
+        assert _build_parser().parse_args([option, override]).audit_s3_log_id == override
