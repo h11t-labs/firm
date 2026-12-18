@@ -113,7 +113,7 @@ class Index:
                 number = journal._number(key)
                 page, tag = journal._read(number)
                 if any(ref.unfinished for ref in page):
-                    journal.finish_retirement(number, guard=view._renew)
+                    journal.settle_empty(number, page, view._renew)
                     page, tag = journal._read(number)
                 if tag is None:  # fully retired meanwhile: nothing left to index
                     continue

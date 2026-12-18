@@ -21,9 +21,10 @@ Input contract: a negative ``limit``/``offset`` raises ``ValueError``; an unknow
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 from typing import Any
 
 from sqlalchemy import func, inspect, select
@@ -89,7 +90,7 @@ def _halves(
         raise ValueError(f"pass either {name}= or {name}_type=/{name}_id=, not both")
     if ref is not None:
         type_, id_, _ = events._ref(ref)
-    return type_, None if id_ is None else str(id_)
+    return events._norm(type_), events._norm(id_)
 
 
 def _apply_filters(
@@ -102,24 +103,10 @@ def _apply_filters(
     actor_id: str | None,
     related_to: Reference = None,
     correlation_id: str | None,
-    archived: bool | None,
-    conn: Connection,
 ) -> Any:
     """Shared by :func:`audit_search` and :func:`audit_count`, so the count always matches exactly
     the rows a search would return for the same filters. Each half filters independently, so
     ``subject_type="Invoice"`` alone matches every invoice regardless of id."""
-    if archived is not None:
-        member, batches = schema.archive_members, schema.archive_batches
-        if inspect(conn).has_table(schema.archive_policy.name):
-            acknowledged = (
-                select(member.c.event_id)
-                .join(batches, batches.c.id == member.c.batch_id)
-                .where(member.c.event_id == _audits.c.id, batches.c.receipt.is_not(None))
-                .exists()
-            )
-            stmt = stmt.where(acknowledged if archived else ~acknowledged)
-        elif archived:
-            stmt = stmt.where(False)
     if related_to is not None:
         stmt = stmt.where(events.related_predicate(related_to))
     if action is not None:
@@ -157,7 +144,7 @@ def audit_count(
     subject_type, subject_id = _halves("subject", subject, subject_type, subject_id)
     actor_type, actor_id = _halves("actor", actor, actor_type, actor_id)
     stmt = _apply_filters(
-        select(func.count()).select_from(_audits),
+        select(_audits) if archived is not None else select(func.count()).select_from(_audits),
         action=action,
         subject_type=subject_type,
         subject_id=subject_id,
@@ -165,10 +152,25 @@ def audit_count(
         actor_id=actor_id,
         related_to=related_to,
         correlation_id=correlation_id,
-        archived=archived,
-        conn=conn,
     )
+    if archived is not None:
+        return sum(1 for _ in _archive_matches(conn, stmt, archived))
     return conn.execute(stmt).scalar_one()
+
+
+def _archive_matches(conn: Connection, stmt: Any, archived: bool) -> Iterator[Any]:
+    """Apply the same content check as detail before counting or slicing."""
+    from .storage.sql.archive import verified_ids
+
+    stream = None
+    if inspect(conn).has_table(schema.archive_policy.name):
+        stream = conn.scalar(
+            select(schema.archive_policy.c.stream).where(schema.archive_policy.c.id == "1")
+        )
+    with conn.execute(stmt) as result:
+        for rows in result.partitions(256):
+            confirmed = verified_ids(conn, stream, rows) if stream else set()
+            yield from (row for row in rows if (row.id in confirmed) == archived)
 
 
 def audit_search(
@@ -216,15 +218,18 @@ def audit_search(
         actor_id=actor_id,
         related_to=related_to,
         correlation_id=correlation_id,
-        archived=archived,
-        conn=conn,
     )
 
     columns = SORT_COLUMNS.get(sort, SORT_COLUMNS[DEFAULT_SORT])
     order = [c.asc() for c in columns] if dir == "asc" else [c.desc() for c in columns]
     if sort != "id":
         order.append(_audits.c.id.desc())  # stable order across pages when the sort key ties
-    stmt = stmt.order_by(*order).limit(limit).offset(offset)
+    stmt = stmt.order_by(*order)
+    if archived is not None:
+        matches = _archive_matches(conn, stmt, archived)
+        rows = list(islice(matches, offset, offset + limit))
+        return _events(conn, rows, include_archive)
+    stmt = stmt.limit(limit).offset(offset)
 
     return _events(conn, conn.execute(stmt).all(), include_archive)
 

@@ -11,7 +11,15 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from ..event_format import canonical, read_event, token_decode, token_encode, uuid_text, wire_event
+from ..event_format import (
+    canonical,
+    read_event,
+    token_decode,
+    token_encode,
+    utc,
+    uuid_text,
+    wire_event,
+)
 from ..log import AuditLog
 from ..object_store import (
     MAX_OBJECT_BYTES,
@@ -414,9 +422,9 @@ class Archive:
             .limit(limit + 1)
         )
         if since is not None:
-            stmt = stmt.where(schema.audit_events.c.created_at >= since)
+            stmt = stmt.where(schema.audit_events.c.created_at >= utc(since).replace(tzinfo=None))
         if until is not None:
-            stmt = stmt.where(schema.audit_events.c.created_at < until)
+            stmt = stmt.where(schema.audit_events.c.created_at < utc(until).replace(tzinfo=None))
         with transaction(source.engine) as conn:
             selected = list(conn.execute(stmt))
             has_imports = inspect(conn).has_table(schema.archive_imports.name)

@@ -35,6 +35,12 @@ def lock_policy(conn: Connection) -> Any:
 
 def import_provenance(conn: Connection, event_id: int) -> dict[str, Any] | None:
     """Read original identity for an imported event without changing the SQL event surface."""
+    if not inspect(conn).has_table(schema.archive_imports.name):
+        return None
+    return _provenance(conn, event_id)
+
+
+def _provenance(conn: Connection, event_id: int) -> dict[str, Any] | None:
     value = conn.execute(
         select(schema.archive_imports.c.provenance).where(
             schema.archive_imports.c.event_id == event_id
@@ -63,7 +69,7 @@ def entry_for(stream: str, row: Any, provenance: dict[str, Any] | None) -> dict[
 def source_entry(
     conn: Connection, stream: str, row: Any, *, include_import_metadata: bool = True
 ) -> dict[str, Any]:
-    provenance = import_provenance(conn, row.id) if include_import_metadata else None
+    provenance = _provenance(conn, row.id) if include_import_metadata else None
     return entry_for(stream, row, provenance)
 
 

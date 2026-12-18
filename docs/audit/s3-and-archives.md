@@ -143,7 +143,14 @@ log.close()
 `flush_outbox(engine)` publishes staged events oldest first and deletes each outbox row after
 its write; pass `outbox_engine=engine` to the constructor to run that relay in the background
 (`outbox_interval`, default 5 s). Publication is at least once and idempotent, so concurrent
-relays are safe. Oversized events fail before staging. The relay keeps invalid legacy
+relays are safe. Each row is bound to the endpoint, bucket, prefix and stream. Configure
+writers and relays identically, including the endpoint URL. Use migration `0006` or
+`create_outbox(engine)` for a standalone table. Stop old relays before upgrading.
+Rows without a destination remain unpublished. After checking their intended target,
+set their `destination` to that adapter’s `storage.outbox_destination` before retrying.
+Use `pending(engine, stream, destination=storage.outbox_destination)` to count one target.
+S3 rejects prepared bodies above 16 MiB minus 68 KiB before staging or writing, leaving
+space for archive metadata and compression overhead. The relay keeps invalid legacy
 rows for repair, progresses past them and reports their ids. `firm-audit s3 ... flush-outbox --database-url ...` does the same from a cron.
 
 ## Tamper-evidence, retention and verification
@@ -230,8 +237,9 @@ and restore to an unused stream if needed. Archives still use `{prefix}/archives
   confirms expiry on each body. Signed pruning requires a verified range. Recovery
   authenticates the floor and a destination-bound intent before writing. Retention
   redacts projections and replaces bodies with empty objects to fence delayed retries.
-  The page records which bodies still have to go, so the next run or `refresh-index`
-  finishes an interrupted prune.
+  After an interrupted unsigned prune, retention rechecks expiry, sealing and archive
+  eligibility before removing any remaining bodies. Index repair can finalize empty
+  fences. It cannot authorize removal of live payloads.
   Fully retired pages leave empty keys to block delayed page creation. LIST still
   covers one key per 256 lifetime ids, skipping empty pages without GET. Tickets,
   empty objects and compact retry coordinates remain. Their storage grows with lifetime
@@ -359,8 +367,9 @@ for verified archival. Same-account copies are not independent backups.
 `Archiver` continuously archives an `AuditLog` with either storage and makes retention wait until
 each expired row sits in a verified archive batch. (`SQLArchiver` is the same class.) The
 archiver itself never deletes events and archives all unreserved events, including recent ones;
-`max_age` controls the separate retention step. One `run_once` batch must fit in 8 MiB of frozen
-input; lower `batch_size` if it reports "batch exceeds 8 MiB".
+`max_age` controls the separate retention step. Each `run_once` freezes the largest prefix of the requested batch
+that fits in 16 MiB minus 64 KiB. A single larger SQL entry stops discovery with its id
+before reservation. Keep SQL events within this budget when using the archive guard.
 
 ```python
 from firm.audit.archive import Archive
@@ -401,7 +410,8 @@ Schedule `run_once()` yourself, for example with a Kubernetes CronJob or a worke
 returns `None` when there is no work. There is no automatic background archiver on `AuditLog`:
 `background_retention` starts only pruning, and `background_sealing` starts only sealing.
 The CLI commands `archive run-sql` and `archive run-s3` each process one batch per invocation;
-size the schedule or drain loop to exceed the event arrival rate. `status()` reports current
+size the schedule or drain loop to exceed the event arrival rate. Pass `--status` to request
+a full source scan. Otherwise the command returns a null status. `status()` reports current
 source events, unarchived events and pending batches.
 
 Archival verification here means checksums, envelope structure and comparison with the source
@@ -466,8 +476,10 @@ status — at `/audit/s3`, under a source strip naming the bucket, prefix and st
 **Show archived** is checked by default. Clear it to hide events in acknowledged
 archive batches. Reset shows all active events again. The filter applies before pagination and combines with the
 other search fields. Pruned events are only available in the separate archive view.
-SQL checks membership by id. S3 uses the last acknowledged id because it archives
-in order. The icon additionally checks that the current event content matches.
+Both storage adapters check the current event fingerprint against acknowledged
+membership before counting and paginating filtered results. Filtering by archive
+state can read all matching event bodies. Ordinary searches check only displayed rows
+when showing archive icons.
 
 An archive icon beside an event and **Archived** on its detail page mean that the
 source recorded a verified archive batch matching the event content. This works

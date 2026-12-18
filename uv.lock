@@ -547,7 +547,7 @@ wheels = [
 
 [[package]]
 name = "firm"
-version = "1.2.0"
+version = "1.3.0"
 source = { editable = "packages/firm" }
 
 [package.optional-dependencies]
@@ -779,7 +779,7 @@ provides-extras = ["flask", "fastapi", "postgres", "mysql"]
 
 [[package]]
 name = "firm-stack"
-version = "1.2.0"
+version = "1.3.0"
 source = { editable = "packages/firm-stack" }
 
 [package.optional-dependencies]
@@ -855,7 +855,7 @@ provides-extras = ["s3", "audit-s3", "queue", "cache", "channel", "audit", "ui",
 
 [[package]]
 name = "firm-ui"
-version = "1.1.0"
+version = "1.2.0"
 source = { editable = "packages/firm-ui" }
 dependencies = [
     { name = "firm-audit" },
@@ -878,12 +878,16 @@ fastapi = [
 flask = [
     { name = "flask" },
 ]
+s3 = [
+    { name = "firm-audit", extra = ["s3"] },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "django", marker = "extra == 'django'", specifier = ">=4.2" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.141.1" },
     { name = "firm-audit", editable = "packages/firm-audit" },
+    { name = "firm-audit", extras = ["s3"], marker = "extra == 's3'", editable = "packages/firm-audit" },
     { name = "firm-cache", editable = "packages/firm-cache" },
     { name = "firm-channel", editable = "packages/firm-channel" },
     { name = "firm-core", editable = "packages/firm-core" },
@@ -892,7 +896,7 @@ requires-dist = [
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "jinjax", specifier = ">=0.65" },
 ]
-provides-extras = ["django", "flask", "fastapi"]
+provides-extras = ["s3", "django", "flask", "fastapi"]
 
 [[package]]
 name = "flask"

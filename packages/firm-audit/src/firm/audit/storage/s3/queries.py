@@ -100,7 +100,11 @@ def _filters(
     }
     if related_to is not None:
         values["related_type"], values["related_id"] = target(related_to)
-    return {name: str(value) for name, value in values.items() if value is not None}
+    return {
+        name: str.__str__(value) if isinstance(value, str) else str(value)
+        for name, value in values.items()
+        if value is not None
+    }
 
 
 def audit_count(

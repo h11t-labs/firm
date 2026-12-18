@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from ...._core.s3.lease import Lease
-from ...._core.s3.objects import ObjectStore, Receipt, error_code
+from ...._core.s3.objects import ObjectStore, Receipt, digest, error_code
 from ...event_format import canonical, uuid_text
 from ...prepared import (
     PreparedEvent,
@@ -85,6 +85,9 @@ class S3Storage:
             )
         )
         self.layout = Layout(f"{self.store.prefix}streams/v1/{self.stream}/")
+        self.outbox_destination = digest(
+            canonical([self.store.endpoint_url, self.store.bucket, self.layout.root])
+        )
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
         self.journal = Journal(self.store, self.layout, self._pool, self._report)
         self.index = Index(self)
@@ -197,21 +200,13 @@ class S3Storage:
             view.finish_acknowledgement(batch_id)
 
     def archive_status(self) -> dict[str, int]:
-        view = S3View(self, None)
-        present = {ref.id for ref in self.journal.entries()}
-        acked = {
-            key[len(self.layout.archive_acked) :]
-            for key in self.store.iter_keys(self.layout.archive_acked)
-        }
-        archived = sum(
-            1
-            for event_id, (_, batch_id) in view._members().items()
-            if event_id in present and batch_id in acked
-        )
+        catalog = self.index.catalog()
+        total = catalog.count({})
+        archived = catalog.count({}, archived=True)
         pending = sum(1 for _ in self.store.iter_keys(self.layout.archive_pending))
         return {
-            "events": len(present),
-            "unarchived": len(present) - archived,
+            "events": total,
+            "unarchived": total - archived,
             "pending_batches": pending,
         }
 
@@ -288,7 +283,7 @@ class S3Storage:
         return found[:limit]
 
     def count_events(self) -> int:
-        return sum(1 for ref in self.journal.entries() if ref.etag)
+        return self.index.catalog().count({})
 
     def is_empty(self) -> bool:
         view = S3View(self, None)
@@ -311,7 +306,7 @@ class S3Storage:
         if conn is not None:
             from .outbox import stage
 
-            stage(conn, self.stream, prepared.body)
+            stage(conn, self.stream, self.outbox_destination, prepared.body)
             return None
         return self.write(prepared)
 

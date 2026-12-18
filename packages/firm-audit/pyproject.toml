@@ -1,7 +1,7 @@
 [project]
 name = "firm-audit"
 version = "1.2.0"
-description = "Database-backed append-only audit log. No Redis required — runs on SQLite, PostgreSQL, or MySQL."
+description = "Append-only audit log with SQL or S3 storage, tamper evidence and verified archives."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-s3 = ["firm-core[s3]"]
+s3 = ["firm-core[s3]~=1.1"]
 postgres = ["firm-core[postgres]"]     # PostgreSQL driver (via firm-core)
 mysql = ["firm-core[mysql]"]           # MySQL / MariaDB driver (via firm-core)
 

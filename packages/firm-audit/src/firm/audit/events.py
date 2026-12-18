@@ -380,5 +380,7 @@ def history(
     if related_to is not None:
         stmt = stmt.where(related_predicate(related_to))
     if since is not None:
-        stmt = stmt.where(_audits.c.created_at >= since)
+        from .event_format import utc
+
+        stmt = stmt.where(_audits.c.created_at >= utc(since).replace(tzinfo=None))
     return [_row_to_dict(row) for row in conn.execute(stmt).all()]

@@ -77,8 +77,9 @@ class Retention:
         try:
             if self._sealing_active():
                 return self._run_aligned(cutoff)
-            if self.audit._seal_key is not None and self._has_expired_events(cutoff):
-                self._refuse_no_activation()
+            if self.audit._seal_key is not None:
+                if self._has_expired_events(cutoff):
+                    self._refuse_no_activation()
                 return 0
             return self._run_plain(cutoff)
         except StorageBusy:
@@ -99,6 +100,10 @@ class Retention:
         while True:
             with self.audit.storage.claim() as conn:
                 policy = conn.archive_policy()
+                # Activation can win between the initial probe and any batch.
+                # Recheck under the same lease or SQL policy lock as activation.
+                if conn.lock_activation() or conn.any_seal_record():
+                    return total
                 if policy is not None and policy.stream:
                     # One unlocked eligibility read per batch; the archive tables never join the
                     # SKIP LOCKED select (PostgreSQL rejects FOR UPDATE on an outer join's
@@ -114,6 +119,8 @@ class Retention:
                     found = len(ids)
                 self.last_blocked_unarchived += found - len(ids)
                 if ids:
+                    if policy is None and conn.lock_activation():
+                        return total
                     conn.delete_rows(ids)
             total += len(ids)
             if found < _BATCH_SIZE:

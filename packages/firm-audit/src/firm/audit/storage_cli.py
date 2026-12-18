@@ -238,6 +238,7 @@ def export_sql(
 @click.option("--database-url", required=True, envvar="FIRM_AUDIT_DATABASE_URL")
 @stream_option()
 @click.option("--batch-size", default=100, type=int)
+@click.option("--status", is_flag=True, help="Also scan the source for archive totals.")
 @click.option(
     "--enable-prune-guard",
     is_flag=True,
@@ -245,7 +246,12 @@ def export_sql(
 )
 @click.pass_obj
 def run_sql(
-    storage: Any, database_url: str, stream: str, batch_size: int, enable_prune_guard: bool
+    storage: Any,
+    database_url: str,
+    stream: str,
+    batch_size: int,
+    status: bool,
+    enable_prune_guard: bool,
 ) -> None:
     from .archive import SQLArchiver
     from .log import AuditLog
@@ -255,7 +261,12 @@ def run_sql(
         if enable_prune_guard:
             worker.enable()
         receipt = worker.run_once(batch_size=batch_size)
-        output({"receipt": asdict(receipt) if receipt else None, "status": worker.status()})
+        output(
+            {
+                "receipt": asdict(receipt) if receipt else None,
+                "status": worker.status() if status else None,
+            }
+        )
 
 
 @archive.command("run-s3", help="Publish one durable batch of an S3 audit log's events.")
@@ -263,6 +274,7 @@ def run_sql(
 @click.option("--source-prefix", default="firm-audit")
 @stream_option()
 @click.option("--batch-size", default=100, type=int)
+@click.option("--status", is_flag=True, help="Also scan the source for archive totals.")
 @click.option(
     "--enable-prune-guard",
     is_flag=True,
@@ -275,6 +287,7 @@ def run_s3(
     source_prefix: str,
     stream: str,
     batch_size: int,
+    status: bool,
     enable_prune_guard: bool,
 ) -> None:
     from .archive import Archiver
@@ -290,7 +303,12 @@ def run_s3(
         if enable_prune_guard:
             worker.enable()
         receipt = worker.run_once(batch_size=batch_size)
-        output({"receipt": asdict(receipt) if receipt else None, "status": worker.status()})
+        output(
+            {
+                "receipt": asdict(receipt) if receipt else None,
+                "status": worker.status() if status else None,
+            }
+        )
 
 
 @archive.command("export-s3", help="Copy a bounded S3 selection by id; original events remain.")

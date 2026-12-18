@@ -183,6 +183,7 @@ s3_outbox = Table(
     metadata,
     Column("id", pk_bigint(), primary_key=True),
     Column("stream", String(36), nullable=False),
+    Column("destination", String(64)),  # NULL for pre-binding rows, never relayed
     Column("entry_id", String(26), nullable=False, unique=True),
     Column("body", long_text(), nullable=False),
     Column("created_at", _DT, nullable=False, default=now_utc),

@@ -61,6 +61,7 @@ class SqlView:
         return False
 
     def activation_exists(self) -> bool:
+        self.archive_policy()  # serialize first activation with plain pruning
         return (
             self.conn.execute(
                 select(_seals.c.id).where(_seals.c.kind == "activation").limit(1)
@@ -108,12 +109,15 @@ class SqlView:
         )
 
     def settled_rows_after(self, hwm: int, cutoff: datetime, limit: int) -> list[Any]:
-        rows = self.conn.execute(
+        # A legacy schema has no policy row to serialize first activation.
+        # Wait for any plain prune already holding these candidate rows.
+        stmt = (
             select(_audits.c.id, _audits.c.row_mac, _audits.c.created_at)
             .where(_audits.c.id > hwm)
             .order_by(_audits.c.id)
             .limit(limit)
-        ).all()
+        )
+        rows = self.conn.execute(get_dialect(self.conn.engine).with_row_lock(stmt)).all()
         return list(takewhile(lambda row: row.created_at <= cutoff, rows))
 
     def insert_seal(self, **values: Any) -> None:
@@ -369,6 +373,11 @@ class SqlStorage:
         values["created_at"] = datetime.fromisoformat(values["created_at"])
         dialect = get_dialect(self.engine)
         with dialect.begin_claim_tx(self.engine) as conn:
+            if provenance is not None:
+                from sqlalchemy import inspect
+
+                if not inspect(conn).has_table(schema.archive_imports.name):
+                    raise ValueError("Upgrade the audit schema before importing provenance")
             result = conn.execute(
                 dialect.insert_ignore(_audits, values, index_elements=["entry_id"])
             )
@@ -466,16 +475,9 @@ class SqlStorage:
                 .select_from(schema.archive_batches)
                 .where(schema.archive_batches.c.receipt.is_(None))
             ).scalar_one()
-            member, batches = schema.archive_members, schema.archive_batches
-            archived = conn.execute(
-                select(func.count())
-                .select_from(
-                    _audits.join(member, _audits.c.id == member.c.event_id).join(
-                        batches, member.c.batch_id == batches.c.id
-                    )
-                )
-                .where(batches.c.receipt.is_not(None))
-            ).scalar_one()
+            from ...queries import audit_count
+
+            archived = audit_count(conn, archived=True)
         return {"events": total, "unarchived": total - archived, "pending_batches": pending}
 
     def prior_sealing_observed(self) -> bool:

@@ -18,6 +18,7 @@ from ...._core.s3.objects import ObjectConflict, ObjectStore, Receipt, digest
 from ...event_format import canonical
 from ...prepared import PreparedEvent, decode_prepared
 from ...serialization import link_pairs
+from ..models import MAX_EVENT_BYTES
 from .layout import Layout
 
 BATCH_SIZE = 256
@@ -136,6 +137,8 @@ class Journal:
         return start
 
     def append(self, prepared: PreparedEvent, *, restore_id: int | None = None) -> Receipt:
+        if len(prepared.body.encode()) > MAX_EVENT_BYTES:
+            raise ValueError("S3 audit event exceeds the archivable size limit")
         fields = decode_prepared(prepared)
         entry = fields["entry_id"]
         key = self.layout.event(entry)
@@ -278,17 +281,26 @@ class Journal:
             self._check_gap(previous, -1)
 
     def _check_gap(self, higher: int, lower: int) -> None:
-        if self.store.exists(f"{self.layout.root}restore-gaps/{higher}-{lower}"):
-            return
+        # A restored hole can be adjacent to any number of compacted pages.
+        # Walk the retired coordinates and require a restore marker for each
+        # remaining interval, including a possible gap at the start of the stream.
+        def check_interval(top: int, bottom: int) -> None:
+            if top > bottom + 1 and not self.store.exists(
+                f"{self.layout.root}restore-gaps/{top}-{bottom}"
+            ):
+                raise ObjectConflict("discontinuous S3 audit page sequence")
+
+        previous = lower
         prefix = self.layout.root + "retired/"
-        cursor = lower + 1
         for key in self.store.iter_keys(prefix, after=self._retired(lower) if lower >= 0 else ""):
-            if key != self._retired(cursor):
+            if key >= self._retired(higher):
                 break
-            cursor += 1
-            if cursor == higher:
-                return
-        raise ObjectConflict("discontinuous S3 audit page sequence")
+            number = int(key.removeprefix(prefix).removesuffix(".json"))
+            if key != self._retired(number) or number <= previous:
+                raise ObjectConflict("invalid retired S3 audit page")
+            check_interval(number, previous)
+            previous = number
+        check_interval(higher, previous)
 
     def _targets(self, route: str) -> Iterator[int]:
         for key in self.store.iter_keys(route):
@@ -358,8 +370,8 @@ class Journal:
     def retire(self, refs: Sequence[EventRef], *, guard: Callable[[], None] | None = None) -> None:
         """Remove search fields first. Interrupted deletes can still read original bodies.
 
-        The page itself records which bodies still have to go, so a later run finds them
-        whatever happens to the derived summaries in between.
+        Only explicitly authorized victims may be emptied. Unfinished markers
+        on neighbours are hints for later eligibility checks.
         """
         for number, group in groupby(sorted(refs), lambda ref: page_number(ref.id)):
             victims = {r.id: r.entry_id for r in group}
@@ -379,7 +391,7 @@ class Journal:
             # from resurrecting a retired payload, even after the pruning pod exits.
             emptied = set()
             for ref in page:
-                if ref.id in victims or ref.unfinished:
+                if ref.id in victims:
                     if guard:
                         guard()
                     self._empty(ref)
@@ -388,12 +400,18 @@ class Journal:
             if tag:
                 self._compact(number, page, tag, guard)
 
-    def finish_retirement(self, number: int, *, guard: Callable[[], None] | None = None) -> None:
-        """Complete an interrupted prune of one page, from the state the page itself records."""
-        page, _ = self._read(number)
-        unfinished = [ref for ref in page if ref.unfinished]
-        if unfinished:
-            self.retire(unfinished, guard=guard)
+    def settle_empty(
+        self, number: int, refs: Sequence[EventRef], guard: Callable[[], None]
+    ) -> None:
+        """Only finalize existing zero-byte fences. Index state never authorizes deletion."""
+        emptied = set()
+        for ref in refs:
+            if ref.unfinished:
+                current = self.store.read_tagged(self.layout.event(ref.entry_id))
+                if current is not None and current[0] == b"":
+                    emptied.add(ref.id)
+        if emptied:
+            self._settle(number, emptied, guard)
 
     def _settle(
         self, number: int, emptied: set[int], guard: Callable[[], None] | None = None
@@ -424,7 +442,7 @@ class Journal:
         if not current_tag:
             return
         closed = current[-1].id == (number + 1) * BATCH_SIZE
-        empty = closed and all(r.etag is None for r in current)
+        empty = closed and all(r.etag is None and not r.unfinished for r in current)
         if guard:
             guard()
         if empty and self._head()[0] > number:

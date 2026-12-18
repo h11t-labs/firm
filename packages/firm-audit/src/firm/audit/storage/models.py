@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..event_format import canonical
+from ..object_store import MAX_OBJECT_BYTES
+
+# Leave space for frozen input metadata and gzip framing even for incompressible data.
+MAX_BATCH_BYTES = MAX_OBJECT_BYTES - 64 * 1024
+MAX_EVENT_BYTES = MAX_BATCH_BYTES - 4096
 
 
 @dataclass(frozen=True)
@@ -29,10 +34,17 @@ class ArchiveBatch:
 
     @classmethod
     def freeze(cls, batch_id: str, entries: list[dict[str, Any]]) -> ArchiveBatch:
-        raw = canonical(entries)
-        if len(raw) > 8 * 1024 * 1024:
-            raise ValueError("batch exceeds 8 MiB; reduce batch_size")
-        return cls(batch_id, raw.decode())
+        parts = []
+        size = 2
+        for entry in entries:
+            part = canonical(entry)
+            size += len(part) + bool(parts)
+            if size > MAX_BATCH_BYTES:
+                if not parts:
+                    raise ValueError(f"archive event {entry['original_id']} exceeds the size limit")
+                break
+            parts.append(part)
+        return cls(batch_id, (b"[" + b",".join(parts) + b"]").decode())
 
     def members(self) -> list[ArchiveMember]:
         from ..archive.store import fingerprint

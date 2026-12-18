@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Install `firm-ui[s3]` for the optional S3 audit and archive views.
+
 ### Added
 
 - Use **Show archived** (on by default) to include archived events and keep Filter and Reset together on narrow screens.

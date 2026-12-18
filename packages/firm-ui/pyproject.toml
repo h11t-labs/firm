@@ -1,6 +1,6 @@
 [project]
 name = "firm-ui"
-version = "1.1.0"
+version = "1.2.0"
 description = "Optional web dashboard for firm — watch queues, cache, channels, and the audit log. Standard-library server; Jinja2 for templates."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,7 +16,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "firm-core~=1.0",
+    "firm-core~=1.1",
     "firm-queue~=1.1",
     "firm-cache~=1.2",
     "firm-channel~=1.1",
@@ -26,6 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+s3 = ["firm-audit[s3]~=1.2"]
 django = ["django>=4.2"]               # firm.ui.contrib.django mount
 flask = ["flask>=3.0"]                 # firm.ui.contrib.flask mount
 fastapi = ["fastapi>=0.141.1"]           # firm.ui.contrib.fastapi mount

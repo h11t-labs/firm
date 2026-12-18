@@ -40,7 +40,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   entry id; retries of changed bytes or provenance are rejected. `get()` and `import_provenance()`
   are available on the same log with either storage.
 - `record(conn=...)` with S3 storage stages the event in the caller's transaction (migration
-  `0005`, `firm_audit_s3_outbox`) and publishes it afterwards: `flush_outbox()`, a background
+  `0005` plus destination binding in `0006`, `firm_audit_s3_outbox`) and publishes it afterwards: `flush_outbox()`, a background
   relay via `outbox_engine=`, or `firm-audit s3 flush-outbox`.
 - Verified archives for SQL and S3 logs: resumable publication, deduplicated multi-batch reads,
   `export_sql`/`export_s3` by id, and isolated restores (`restore_sql`, `Archive.restore_s3`).
