@@ -4532,12 +4532,10 @@ its write; pass `outbox_engine=engine` to the constructor to run that relay in t
 (`outbox_interval`, default 5 s). Publication is at least once and idempotent, so concurrent
 relays are safe. Each row is bound to the endpoint, bucket, prefix and log UUID. Configure
 writers and relays identically, including the endpoint URL. Use migration `0006` or
-`create_outbox(engine)` for a standalone table. Stop old relays before upgrading.
-Rows without a destination remain unpublished. After checking their intended target,
-set their `destination` to that adapter’s `storage.outbox_destination` before retrying.
+`create_outbox(engine)` for a standalone table. Rows without a destination remain unpublished.
 Use `pending(engine, stream, destination=storage.outbox_destination)` to count one target.
 S3 rejects prepared bodies above 16 MiB minus 68 KiB before staging or writing, leaving
-space for archive metadata and compression overhead. The relay keeps invalid legacy
+space for archive metadata and compression overhead. The relay keeps invalid
 rows for repair, progresses past them and reports their ids. `firm-audit s3 ... flush-outbox --database-url ...` does the same from a cron.
 
 ## Tamper-evidence, retention and verification
@@ -4573,16 +4571,9 @@ detect loss of entire sealed ranges. Deletion before sealing can go undetected.
 
 Each log lives under `{prefix}/logs/v1/{log_id}/` and has its own ids, seals and retention.
 The default prefix is `firm-audit`. Share the same log UUID across replicas. Archives
-remain under `{prefix}/archives/v1/{batch}/`. The archive format and outbox still call
-this UUID `stream`. Existing `stream=`, `--stream`, `--audit-s3-stream` and
-`FIRM_AUDIT_S3_STREAM` inputs remain aliases for the new names.
-
-**Upgrading a development deployment** requires a coordinated cutover. The old
-`streams/v1/` keys are not read automatically. Pause writers, drain the outbox and
-export with the old code. Restore to an empty log under the new path using the same
-UUID to preserve ids and signatures. Keep original seals and anchors separately.
-Re-enable archive policy before resuming pruning. The outbox destination digest
-includes the path, so pending rows bound to the old layout will not be relayed.
+live under `{prefix}/archives/v1/{batch}/`. The archive format and outbox call the
+log UUID `stream`. The Python API and CLI also accept `stream=`, `--stream`,
+`--audit-s3-stream` and `FIRM_AUDIT_S3_STREAM` as aliases.
 
 | Folder | Contents |
 | --- | --- |
