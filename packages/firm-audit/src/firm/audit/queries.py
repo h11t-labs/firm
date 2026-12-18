@@ -21,11 +21,13 @@ Input contract: a negative ``limit``/``offset`` raises ``ValueError``; an unknow
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.engine import Connection
 
 from .._core.clock import now_utc
@@ -88,7 +90,7 @@ def _halves(
         raise ValueError(f"pass either {name}= or {name}_type=/{name}_id=, not both")
     if ref is not None:
         type_, id_, _ = events._ref(ref)
-    return type_, None if id_ is None else str(id_)
+    return events._norm(type_), events._norm(id_)
 
 
 def _apply_filters(
@@ -134,6 +136,7 @@ def audit_count(
     actor_id: Any | None = None,
     related_to: Reference = None,
     correlation_id: str | None = None,
+    archived: bool | None = None,
 ) -> int:
     """The number of events matching these filters — for pagination, not the (unfiltered) log-wide
     total in :func:`audit_stats`. Filters are exactly :func:`audit_search`'s; see it for the two
@@ -141,7 +144,7 @@ def audit_count(
     subject_type, subject_id = _halves("subject", subject, subject_type, subject_id)
     actor_type, actor_id = _halves("actor", actor, actor_type, actor_id)
     stmt = _apply_filters(
-        select(func.count()).select_from(_audits),
+        select(_audits) if archived is not None else select(func.count()).select_from(_audits),
         action=action,
         subject_type=subject_type,
         subject_id=subject_id,
@@ -150,7 +153,24 @@ def audit_count(
         related_to=related_to,
         correlation_id=correlation_id,
     )
+    if archived is not None:
+        return sum(1 for _ in _archive_matches(conn, stmt, archived))
     return conn.execute(stmt).scalar_one()
+
+
+def _archive_matches(conn: Connection, stmt: Any, archived: bool) -> Iterator[Any]:
+    """Apply the same content check as detail before counting or slicing."""
+    from .storage.sql.archive import verified_ids
+
+    stream = None
+    if inspect(conn).has_table(schema.archive_policy.name):
+        stream = conn.scalar(
+            select(schema.archive_policy.c.stream).where(schema.archive_policy.c.id == "1")
+        )
+    with conn.execute(stmt) as result:
+        for rows in result.partitions(256):
+            confirmed = verified_ids(conn, stream, rows) if stream else set()
+            yield from (row for row in rows if (row.id in confirmed) == archived)
 
 
 def audit_search(
@@ -169,6 +189,8 @@ def audit_search(
     dir: str = "desc",
     limit: int = 25,
     offset: int = 0,
+    include_archive: bool = False,
+    archived: bool | None = None,
 ) -> list[dict[str, Any]]:
     """One page of matching events, as dicts (the ``history()`` shape plus ``row_mac``).
 
@@ -202,16 +224,41 @@ def audit_search(
     order = [c.asc() for c in columns] if dir == "asc" else [c.desc() for c in columns]
     if sort != "id":
         order.append(_audits.c.id.desc())  # stable order across pages when the sort key ties
-    stmt = stmt.order_by(*order).limit(limit).offset(offset)
+    stmt = stmt.order_by(*order)
+    if archived is not None:
+        matches = _archive_matches(conn, stmt, archived)
+        rows = list(islice(matches, offset, offset + limit))
+        return _events(conn, rows, include_archive)
+    stmt = stmt.limit(limit).offset(offset)
 
-    return [_event_dict(row) for row in conn.execute(stmt).all()]
+    return _events(conn, conn.execute(stmt).all(), include_archive)
 
 
-def audit_detail(conn: Connection, event_id: int) -> dict[str, Any] | None:
+def _events(conn: Connection, rows: Sequence[Any], include_archive: bool) -> list[dict[str, Any]]:
+    result = [_event_dict(row) for row in rows]
+    if not include_archive or not rows:
+        return result
+    confirmed: set[int] = set()
+    if inspect(conn).has_table(schema.archive_policy.name):
+        from .storage.sql.archive import verified_ids
+
+        stream = conn.scalar(
+            select(schema.archive_policy.c.stream).where(schema.archive_policy.c.id == "1")
+        )
+        if stream:
+            confirmed = verified_ids(conn, stream, rows)
+    for event in result:
+        event["archived"] = event["id"] in confirmed
+    return result
+
+
+def audit_detail(
+    conn: Connection, event_id: int, *, include_archive: bool = False
+) -> dict[str, Any] | None:
     """One event by id — like :func:`firm.audit.events.get`, plus the ``row_mac`` that
     :func:`row_status` needs to classify it — or ``None`` when no such event exists."""
     row = conn.execute(select(_audits).where(_audits.c.id == event_id)).first()
-    return None if row is None else _event_dict(row)
+    return None if row is None else _events(conn, [row], include_archive)[0]
 
 
 # -- per-row tamper-evidence status ------------------------------------------------------------

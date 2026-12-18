@@ -22,6 +22,7 @@ Everything runs on SQLite, PostgreSQL, or MySQL via SQLAlchemy.
 pick at least one:
 
 ```bash
+pip install "firm-stack[audit-s3]"           # SQL or S3 audit storage and archives
 pip install "firm-stack[queue]"              # background jobs
 pip install "firm-stack[queue,cache]"        # jobs + caching
 pip install "firm-stack[ui]"                 # web dashboard (pulls all four modules)
