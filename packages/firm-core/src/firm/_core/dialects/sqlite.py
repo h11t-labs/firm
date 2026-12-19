@@ -17,6 +17,9 @@ from .base import Dialect
 class SqliteDialect(Dialect):
     name = "sqlite"
 
+    def row_token(self, *columns: Any) -> None:
+        return None
+
     def begin_claim_tx(self, engine: Engine) -> AbstractContextManager[Connection]:
         return immediate_transaction(engine)
 

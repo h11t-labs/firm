@@ -6,6 +6,7 @@ HTTP server with Jinja2 templates; nothing else in firm imports it.
 
 ```bash
 pip install firm-ui
+pip install "firm-ui[s3]"  # include S3 audit logs and archives
 ```
 
 ## Run it

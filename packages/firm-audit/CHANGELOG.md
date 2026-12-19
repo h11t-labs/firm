@@ -8,9 +8,63 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
-- Optional `references=` and `AuditLog.scope()` link events to multiple objects.
+- Migration `0007` indexes unchanged SQL archive members for counts and pagination.
+- Search and detail queries accept `include_archive=True` to check archive acknowledgements.
+- S3 index filenames fit the 255-byte component limit on filesystem-backed stores.
+- The v1 log layout adds ETag-bound postings and page summaries, signed recovery intents and
+  sealing checkpoints, retired page compaction and resumable S3 restore. Large restores
+  use temporary external sorting. Protect noncurrent versions and temporary files.
+- S3 writers publish ids and exact search fields in bounded pages. Cold readers need only
+  GET and LIST. Pruned entries retain retry protection. Use `firm-audit s3 refresh-index` for repair.
+
+- Optional `references=` and `AuditLog.scope()` link SQL and S3 events to multiple objects.
   Use `history(related_to=...)` or `history --related-to Type:id` for their timelines.
   SQL deployments need migration `0003` before using links.
+
+- `AuditLog(storage=...)` with typed `Storage` / `StorageView` contracts and `SqlStorage` /
+  `S3Storage` adapters. Event preparation and signing, sealing, verification, retention and
+  background loops belong to one audit log. Existing SQL construction remains supported;
+  `S3AuditLog` is a compatibility constructor with no separate audit logic.
+- Storage implementations live under `firm.audit.storage.sql` / `firm.audit.storage.s3`;
+  shared archive policy lives under `firm.audit.archive`. Existing documented imports remain
+  available through compatibility modules.
+- `S3Storage` (`firm-audit[s3]`) stores events in S3 for deployments without a database or PVC.
+  It supports the same `record()`,
+  `history()` (every filter, exact `since`), sequential ids, row MACs, sealing, anchors,
+  `verify()`, retention and background loops — the sealer, verifier and retention code is shared
+  through a storage seam. Maintenance runs
+  under one lease (`StorageBusy`). `prepare()`/`write()` give idempotent retries across processes
+  (`UnknownEventOutcome`), and `firm-audit s3` has the SQL commands' counterparts. Objects live
+  under `{prefix}/logs/v1/{log_id}/` (`tickets/`, `targets/`, `events/`, `seals/`, `state/`, `batches/`,
+  `catalog/`, `retired/`, `restore-gaps/`, `archive-ledger/`), archives under `{prefix}/archives/v1/`.
+- `AuditLog.prepare()` / `write()` also support SQL with idempotent insertion under the unique
+  entry id; retries of changed bytes or provenance are rejected. `get()` and `import_provenance()`
+  are available on the same log with either storage.
+- `record(conn=...)` with S3 storage stages the event in the caller's transaction (migration
+  `0005` plus destination binding in `0006`, `firm_audit_s3_outbox`) and publishes it afterwards: `flush_outbox()`, a background
+  relay via `outbox_engine=`, or `firm-audit s3 flush-outbox`.
+- Verified archives for SQL and S3 logs: resumable publication, deduplicated multi-batch reads,
+  `export_sql`/`export_s3` by id, and isolated restores (`restore_sql`, `Archive.restore_s3`).
+  Same-storage restores keep ids and row signatures; others keep the source identity as
+  provenance. Event archives do not recreate seals or external anchors.
+- `Archive.batches()` pages through an archive's batches with unverified manifest summaries
+  (count, time range, signed rows) and flags staged-but-unpublished (`pending`) batches.
+  Manifests record `signed`/`sources`, and `read()` rejects a summary that disagrees with the data.
+  `Archive.read_all()` reads a whole archive out, every event once with each batch verified;
+  `firm-audit archive list` and `firm-audit archive dump` do the same from the CLI (JSON lines;
+  `dump -o FILE` replaces the file only after the whole archive was read).
+- Migration `0004` adds an opt-in persisted archive-before-prune policy; `Archiver` (also
+  `SQLArchiver`) enforces it for SQL and S3 logs (`firm-audit archive run-sql`/`run-s3`). Both plain and
+  seal-aligned retention keep unarchived rows, including the pre-activation prefix. Eligibility
+  is one query per batch or seal range; `Retention.last_blocked_unarchived` counts the expired
+  rows a run kept for the guard, with an "archiver looks stalled" `on_error` alert past 1,000.
+
+### Fixed
+
+- The sealer seals only a contiguous run of settled rows. A row created after the grace cutoff
+  now holds back the rows above it instead of being skipped, so a late write with an old
+  `created_at` (a retried prepared event, a delayed outbox relay) or a clock-skewed writer no
+  longer seals over fresher lower ids and produces a permanent false `TAMPERED`.
 
 ## [1.1.0] - 2026-12-03
 
