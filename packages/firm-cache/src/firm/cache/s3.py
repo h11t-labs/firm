@@ -1,0 +1,152 @@
+"""S3 cache. One independently replaceable object per normalized key."""
+
+from __future__ import annotations
+
+from base64 import b64decode, b64encode
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime, timedelta
+from typing import Any
+
+from .._core.clock import now_utc
+from .._core.poller import default_on_error
+from .._core.s3.objects import digest
+from .._core.s3.state import Document, Documents
+from .keys import normalize_key
+from .serialization import Coder, JSONCoder, build_encrypted_coder
+from .store import TWO_WEEKS_SECONDS
+
+_MISS = object()
+
+
+class S3Cache(Documents):
+    """Cache with atomic per-key updates, read-time expiry and explicit cleanup."""
+
+    def __init__(
+        self,
+        bucket: str,
+        *,
+        prefix: str = "firm-cache",
+        client: Any = None,
+        region: str | None = None,
+        endpoint_url: str | None = None,
+        max_age: float | None = TWO_WEEKS_SECONDS,
+        max_key_bytesize: int = 1024,
+        coder: Coder | None = None,
+        encrypt_key: str | bytes | Sequence[str | bytes] | None = None,
+        on_error: Callable[[BaseException], None] = default_on_error,
+    ) -> None:
+        base = coder or JSONCoder()
+        self.coder = build_encrypted_coder(base, encrypt_key) if encrypt_key is not None else base
+        self.max_age = max_age
+        self.max_key_bytesize = max_key_bytesize
+        self.on_error = on_error
+        super().__init__(
+            bucket,
+            prefix=prefix,
+            kind="entries",
+            client=client,
+            region=region,
+            endpoint_url=endpoint_url,
+        )
+
+    def _key(self, key: str | bytes) -> str:
+        return self.root + digest(normalize_key(key, self.max_key_bytesize))
+
+    def _live(self, doc: Document) -> bool:
+        return bool(doc) and (
+            self.max_age is None
+            or datetime.fromisoformat(doc["created"]) >= now_utc() - timedelta(seconds=self.max_age)
+        )
+
+    def _value(self, doc: Document) -> Any:
+        if self._live(doc):
+            try:
+                return self.coder.loads(b64decode(doc["value"], validate=True))
+            except Exception:
+                return _MISS
+        return _MISS
+
+    def _get(self, key: str | bytes) -> Any:
+        path = self._key(key)
+        try:
+            return self._value(self._read(path)[0])
+        except Exception as exc:
+            self.on_error(exc)
+            return _MISS
+
+    def get(self, key: str | bytes) -> Any:
+        value = self._get(key)
+        return None if value is _MISS else value
+
+    def exist(self, key: str | bytes) -> bool:
+        return self._get(key) is not _MISS
+
+    def set(self, key: str | bytes, value: Any, *, unless_exist: bool = False) -> bool:
+        blob = b64encode(self.coder.dumps(value)).decode()
+
+        def write(doc: Document) -> tuple[bool, bool]:
+            if unless_exist and self._live(doc):
+                return False, False
+            doc.update(created=now_utc().isoformat(), value=blob)
+            return True, True
+
+        return self._change(self._key(key), write)
+
+    def fetch(
+        self, key: str | bytes, default: Any, *, force: bool = False, skip_nil: bool = False
+    ) -> Any:
+        if not force and (value := self._value(self._read(self._key(key))[0])) is not _MISS:
+            return value
+        value = default() if callable(default) else default
+        if not (skip_nil and value is None):
+            self.set(key, value)
+        return value
+
+    def increment(self, key: str | bytes, by: int = 1) -> int:
+        def add(doc: Document) -> tuple[bool, int]:
+            old = self._value(doc)
+            value = (0 if old is _MISS else int(old)) + by
+            doc.update(
+                created=now_utc().isoformat(), value=b64encode(self.coder.dumps(value)).decode()
+            )
+            return True, value
+
+        return self._change(self._key(key), add)
+
+    def decrement(self, key: str | bytes, by: int = 1) -> int:
+        return self.increment(key, -by)
+
+    def delete(self, key: str | bytes) -> bool:
+        path = self._key(key)
+        _, tag = self._read(path)
+        return tag is not None and self._remove(path, tag)
+
+    def get_multi(self, keys: Iterable[str | bytes]) -> dict[Any, Any]:
+        return {key: self.get(key) for key in keys}
+
+    def set_multi(self, mapping: Mapping[str | bytes, Any]) -> None:
+        for key, value in mapping.items():
+            self.set(key, value)
+
+    def fetch_multi(
+        self, keys: Iterable[str | bytes], default: Callable[[Any], Any]
+    ) -> dict[Any, Any]:
+        return {key: self.fetch(key, lambda k=key: default(k)) for key in keys}
+
+    def delete_multi(self, keys: Iterable[str | bytes]) -> int:
+        return sum(self.delete(key) for key in keys)
+
+    def _sweep(self, expired_only: bool) -> int:
+        removed = 0
+        for path in self.store.iter_keys(self.root):
+            doc, tag = self._read(path)
+            if tag and (not expired_only or not self._live(doc)):
+                removed += self._remove(path, tag)
+        return removed
+
+    def expire(self) -> int:
+        """Scan this cache and conditionally remove expired entries."""
+        return self._sweep(True)
+
+    def clear(self) -> int:
+        return self._sweep(False)

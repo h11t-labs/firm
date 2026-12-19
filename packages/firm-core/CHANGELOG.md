@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Conditional S3 document updates with bounded retries for mutable state.
+
 - Optional `firm-core[s3]` supplies the object client, conditional writes and maintenance lease.
 
 - A dialect-owned identity reset after isolated audit restores that preserve integer IDs;

@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Added
+
+- Experimental `S3Channel` with ordered per-topic delivery and retention.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

@@ -1,6 +1,6 @@
 [project]
 name = "firm-cache"
-version = "1.2.0"
+version = "1.3.0"
 description = "Database-backed cache store (a pure-Python port of Rails' Solid Cache). No Redis required — runs on SQLite, PostgreSQL, or MySQL."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,11 +16,12 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "firm-core~=1.0",
+    "firm-core~=1.2",
     "click>=8.1",
 ]
 
 [project.optional-dependencies]
+s3 = ["firm-core[s3]~=1.2"]
 encryption = ["cryptography>=50.0.0"]      # at-rest encryption (AES-256-GCM)
 msgpack = ["msgpack>=1.2.3"]           # msgpack value coder
 postgres = ["firm-core[postgres]"]     # PostgreSQL driver (via firm-core)

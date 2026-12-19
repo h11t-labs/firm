@@ -66,6 +66,7 @@ class ObjectStore:
         region: str | None = None,
         endpoint_url: str | None = None,
         client: Any = None,
+        total_attempts: int = 3,
     ) -> None:
         if not bucket or not prefix.strip("/") or ".." in prefix.split("/"):
             raise ValueError("bucket and a nonempty, safe prefix are required")
@@ -85,7 +86,7 @@ class ObjectStore:
                 config=Config(
                     connect_timeout=5,
                     read_timeout=15,
-                    retries={"mode": "standard", "total_max_attempts": 3},
+                    retries={"mode": "standard", "total_max_attempts": total_attempts},
                     # Maintenance reads fan out over a bounded thread pool.
                     max_pool_connections=32,
                 ),
