@@ -6,6 +6,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Changed
+
+- The queue tab is redesigned. The overview opens with **Needs attention** — failed jobs, paused
+  queues and processes that stopped reporting, each with its action — and shows the open jobs as
+  one proportional bar instead of a row of counters. Queues show how long their oldest job has
+  waited and whether they run; recurring schedules lead with the plain-language description.
+- Job lists show the job class first and, for failed jobs, the exception and message in the row.
+  The error line needs a `firm-queue` release whose `jobs_by_state` returns `error`; with an older
+  one the row simply shows no error.
+  Long class and queue names are cut with an ellipsis instead of pushing the actions off-screen.
+- One pager everywhere: range, page numbers and Previous / Next. On job lists it also holds the
+  rows-per-page choice.
+- Flatter styling: tables sit on the page without boxes, buttons are outlined, destructive
+  actions are marked by colour instead of a fill, and the primary button is neutral.
+- The header wraps on narrow screens so the refresh and theme controls stay reachable, and job
+  lists become stacked blocks with 44px actions below 640px.
+- The queue sub-navigation starts with **Overview**; the title carries a tag naming the storage
+  backend.
+- Pages declare `lang="en"`, wrap their content in `<main>`, and tables on the queue tab use
+  `<thead>` with scoped headers.
+
 ### Added
 
 - Filter audit events by related object and open timelines from event details.

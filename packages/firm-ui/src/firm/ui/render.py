@@ -11,6 +11,7 @@ already-encoded pieces) are wrapped in ``Markup`` so they pass through unescaped
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -65,6 +66,9 @@ _ICONS = {
     "retry": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>',
     "trash": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>',
     "scissors": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="8.5" y1="8.5" x2="20" y2="20"/><line x1="8.5" y1="15.5" x2="20" y2="4"/></svg>',
+    "rock": '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17l3-8 6-4 6 3 3 8-3 3H7z"/></svg>',
+    "left": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg>',
+    "right": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
     "back": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>',
     "x": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
     "empty": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14h4l2 3h6l2-3h4"/><path d="M5 14V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8"/></svg>',
@@ -356,11 +360,31 @@ def _pagination(page: int, per_page: int, total: int, href_for: Any) -> dict[str
         "total": total,
         "page": page,
         "total_pages": total_pages,
+        "pages": [
+            None if n is None else {"n": n, "url": Markup(href_for(n)), "active": n == page}
+            for n in _page_window(page, total_pages)
+        ],
         "first": Markup(href_for(1)) if page > 2 else None,
         "prev": Markup(href_for(page - 1)) if page > 1 else None,
         "next": Markup(href_for(page + 1)) if page < total_pages else None,
         "last": Markup(href_for(total_pages)) if page < total_pages - 1 else None,
     }
+
+
+def _page_window(page: int, total_pages: int) -> list[int | None]:
+    """The page numbers a pager shows: the first, the last and the current page with one
+    neighbour either side; ``None`` marks a gap. Seven or fewer pages are listed in full."""
+    if total_pages <= 7:
+        return list(range(1, total_pages + 1))
+    shown = sorted(
+        {1, total_pages, *(n for n in (page - 1, page, page + 1) if 1 <= n <= total_pages)}
+    )
+    window: list[int | None] = []
+    for prev, n in zip([0, *shown], shown, strict=False):
+        if n - prev > 1:
+            window.append(None)
+        window.append(n)
+    return window
 
 
 def _pagesize_options(current: int, href_for: Any) -> list[dict[str, Any]]:
@@ -369,17 +393,127 @@ def _pagesize_options(current: int, href_for: Any) -> list[dict[str, Any]]:
     ]
 
 
+# The queue sub-nav's first entry: the overview, ahead of the per-state job lists.
+OVERVIEW = "overview"
+
+# Display names for the storage backend a page reads, keyed by the dialect seam's ``name``.
+_BACKEND_LABELS = {"sqlite": "SQLite", "postgresql": "PostgreSQL", "mysql": "MySQL"}
+
+
+def backend_label(name: str | None) -> str | None:
+    """The storage tag shown beside a page title (``None`` hides it)."""
+    return _BACKEND_LABELS.get(name, name) if name else None
+
+
+# ``traceback.format_exception`` ends with "package.ExcName: message" (or the bare name), unindented.
+# The class name must look like one (leading capital), so a "hint: ..." line is never taken for it.
+_EXCEPTION_LINE = re.compile(
+    r"(?P<name>(?:[A-Za-z_]\w*\.)*[A-Z]\w*)(?:: (?P<message>.*))?",
+)
+
+
+def _error_view(error: str | None) -> dict[str, str] | None:
+    """A failed job's recorded traceback reduced to what a list row can show: the exception's
+    name and message, read from the last unindented ``module.Error: message`` line. When no line
+    looks like that (free text, an unconventional class name) the last line is shown whole as the
+    message, with no name — never a stray word dressed up as an exception."""
+    lines = [line.rstrip() for line in (error or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    for line in reversed(lines):
+        match = _EXCEPTION_LINE.fullmatch(line)
+        if match is not None:
+            return {
+                "name": match["name"].rsplit(".", 1)[-1],
+                "message": match["message"] or "",
+                "title": line,
+            }
+    last = lines[-1].strip()
+    return {"name": "", "message": last, "title": last}
+
+
+def _attention(
+    urls: Urls,
+    counts: dict[str, int],
+    queue_rows: list[dict[str, Any]],
+    processes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """What asks for action on the overview, most urgent first: failed jobs, paused queues,
+    processes that stopped reporting. Each item carries the action that deals with it."""
+    items: list[dict[str, Any]] = []
+    if failed := counts.get("failed", 0):
+        items.append(
+            {
+                "tone": "danger",
+                "title": f"{_num(failed)} failed {'job' if failed == 1 else 'jobs'}",
+                "detail": "",
+                "action": "Review failed",
+                "href": Markup(_jobs_href(urls, "failed")),
+            }
+        )
+    for q in queue_rows:
+        if q["paused"]:
+            waiting = (
+                f"{_num(q['size'])} {'job' if q['size'] == 1 else 'jobs'} waiting, "
+                f"oldest for {_humanize(q['latency'])}"
+                if q["size"]
+                else "no jobs waiting"
+            )
+            items.append(
+                {
+                    "tone": "warn",
+                    "title": f"{q['name']} is paused",
+                    "detail": waiting,
+                    "action": "Resume",
+                    "post": urls.path(f"/queue/{quote(q['name'], safe='')}/resume"),
+                }
+            )
+    stale = [p for p in processes if not p["alive"]]
+    if len(stale) == 1:
+        title = f"{stale[0]['name']} stopped responding"
+        detail = (
+            f"last heartbeat {_reltime(stale[0]['last_heartbeat_at'])} on {stale[0]['hostname']}"
+        )
+    elif stale:
+        # Several at once is one problem (a host or deploy), so it is one line, not a wall of them.
+        title = f"{_num(len(stale))} processes stopped responding"
+        latest = max(p["last_heartbeat_at"] for p in stale)
+        detail = f"most recent heartbeat {_reltime(latest)}"
+    if stale:
+        items.append(
+            {
+                "tone": "warn",
+                "title": title,
+                "detail": detail,
+                "action": "Show processes",
+                "href": "#processes",
+            }
+        )
+    return items
+
+
 def _statenav_items(
     urls: Urls, active_state: str, counts: dict[str, int] | None, queue: str | None
 ) -> list[dict[str, Any]]:
+    overview = {
+        "label": "Overview",
+        "state": None,
+        "url": Markup(urls.path("/")),
+        "count": None,
+        "active": active_state == OVERVIEW,
+    }
     return [
-        {
-            "state": state,
-            "url": Markup(_jobs_href(urls, state, queue)),
-            "count": _num(counts[state]) if counts is not None else None,
-            "active": state == active_state,
-        }
-        for state in STATES
+        overview,
+        *(
+            {
+                "label": state,
+                "state": state,
+                "url": Markup(_jobs_href(urls, state, queue)),
+                "count": _num(counts.get(state, 0)) if counts is not None else None,
+                "active": state == active_state,
+            }
+            for state in STATES
+        ),
     ]
 
 
@@ -482,22 +616,24 @@ def overview_page(
     recurring: list[dict[str, Any]],
     *,
     integrity: IntegrityState | None = None,
+    backend: str | None = None,
     refresh: int = 5,
     request_path: str = "/",
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
-    cards = [
-        _card(
-            state,
-            _num(counts.get(state, 0)),
-            state=state,
-            href=urls.path(f"/jobs?state={state}"),
-            failed=(state == "failed" and counts.get(state, 0) > 0),
-        )
+    # Finished jobs are history, not queue contents: the bar shows the open states only.
+    segments = [
+        {
+            "state": state,
+            "count": counts.get(state, 0),
+            "href": Markup(_jobs_href(urls, state)),
+            "alarm": state == "failed" and counts.get(state, 0) > 0,
+        }
         for state in STATES
+        if state != "finished"
     ]
-    cards.append(_card("total", _num(counts.get("total", 0))))
+    processes = sorted(processes, key=lambda p: p["alive"])  # stale first; stable otherwise
     max_size = max((q["size"] for q in queue_rows), default=0) or 1
     for q in queue_rows:
         q["bar_pct"] = _bar_pct(q["size"], max_size)
@@ -513,13 +649,31 @@ def overview_page(
         request_path=request_path,
         theme=theme,
         urls=urls,
+        substate=OVERVIEW,
+        substate_counts=counts,
+        backend=backend,
         integrity_view=_integrity_view(urls, integrity),
-        cards=cards,
+        attention=_attention(urls, counts, queue_rows, processes),
+        segments=segments,
+        open_total=sum(counts.get(state, 0) for state in STATES if state != "finished"),
+        alive_count=sum(1 for p in processes if p["alive"]),
+        stale_count=sum(1 for p in processes if not p["alive"]),
         counts=counts,
         queue_rows=queue_rows,
         processes=processes,
         recurring=recurring,
     )
+
+
+# What a job list's timestamp column means in each state.
+_WHEN_LABELS = {
+    "ready": "Enqueued",
+    "scheduled": "Runs",
+    "blocked": "Blocked",
+    "claimed": "Started",
+    "failed": "Failed",
+    "finished": "Finished",
+}
 
 
 def jobs_page(
@@ -531,12 +685,17 @@ def jobs_page(
     counts: dict[str, int],
     *,
     queue: str | None = None,
+    backend: str | None = None,
     refresh: int = 5,
     request_path: str = "/jobs",
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
     total = counts.get(state, 0)
+    for job in jobs:
+        job["error_view"] = _error_view(job.get("error"))
+    noun = f"{state} {'job' if total == 1 else 'jobs'}"
+    summary = f"{_num(total)} {noun}" + (" in this queue." if queue else ".")
     return _render(
         "jobs.html",
         title=f"{state} jobs",
@@ -552,6 +711,10 @@ def jobs_page(
         state=state,
         jobs=jobs,
         counts=counts,
+        backend=backend,
+        noun=noun,
+        summary=summary,
+        when_label=_WHEN_LABELS.get(state, "When"),
         per_page=per_page,
         pagination=_pagination(
             page,

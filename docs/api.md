@@ -116,7 +116,7 @@ queries.queue_rows(conn, now)                      # -> list[dict]  (name, size,
 queries.queue_names(conn)                          # -> list[str]  (queues with ready jobs)
 queries.queue_size(conn, queue)                    # -> int
 queries.queue_latency(conn, queue, now)            # -> float  (seconds, 0.0 if empty)
-queries.jobs_by_state(conn, state, limit=50, offset=0, queue=None)   # -> list[dict]
+queries.jobs_by_state(conn, state, limit=50, offset=0, queue=None)   # -> list[dict]; failed rows carry "error"
 queries.job_detail(conn, job_id)                   # -> dict | None
 queries.processes(conn, now, alive_threshold=300.0)  # -> list[dict]  (+ age, alive)
 queries.recurring(conn)                            # -> list[dict]

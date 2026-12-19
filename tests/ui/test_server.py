@@ -162,20 +162,20 @@ def test_overview_queue_name_links_to_filtered_jobs(base_url, seed) -> None:
     assert 'href="/jobs?state=ready&queue=mailers"' in body
 
 
-def test_overview_recurring_schedule_shows_readable_tooltip(base_url, seed) -> None:
+def test_overview_recurring_schedule_shows_readable_description(base_url, seed) -> None:
     seed.recurring_task(key="auto-sync", schedule="*/10 * * * *")
     status, body = _get(base_url + "/")
     assert status == 200
-    assert 'title="Every 10 minutes"' in body
-    assert ">*/10 * * * *<" in body  # the raw expression still shows as the visible text
+    assert ">Every 10 minutes<" in body  # the description leads
+    assert ">*/10 * * * *<" in body  # the raw expression still shows beneath it
 
 
-def test_overview_recurring_unrecognized_schedule_has_no_tooltip(base_url, seed) -> None:
+def test_overview_recurring_unrecognized_schedule_shows_only_the_expression(base_url, seed) -> None:
     # a weekday range isn't one of the summarized shapes -- must not guess a description
     seed.recurring_task(key="weekdays", schedule="0 9 * * 1-5")
     status, body = _get(base_url + "/")
     assert status == 200
-    assert '<span class="pill mono">0 9 * * 1-5</span>' in body
+    assert '<span class="mono">0 9 * * 1-5</span>' in body
 
 
 def test_jobs_page_scoped_to_queue_preserves_filter(base_url, seed) -> None:
@@ -207,7 +207,8 @@ def test_jobs_list_page_size_selector_present(base_url, seed) -> None:
     seed.ready()
     status, body = _get(base_url + "/jobs?state=ready")
     assert status == 200
-    assert "Show 50" in body  # jobs list defaults to 50, unlike audit's 25
+    assert "Rows per page" in body
+    assert "<summary>50<" in body  # jobs list defaults to 50, unlike audit's 25
     assert 'class="dropdown-opt active" href="/jobs?state=ready">50' in body
     assert 'href="/jobs?state=ready&per_page=10">10' in body
 
@@ -217,19 +218,19 @@ def test_jobs_list_pagination_with_many_jobs(base_url, seed) -> None:
         seed.ready()
     status, body = _get(base_url + "/jobs?state=ready")
     assert status == 200
-    assert body.count('<td><a href="/job/') == 50  # default page size
-    assert "Showing 1-50 of 60" in body
-    assert "Page 1 of 2" in body
-    assert "Next →" in body
-    assert "← Prev" not in body
+    assert body.count('<a class="mono cut" href="/job/') == 50  # default page size
+    assert "<b>1-50</b> of 60" in body
+    assert 'aria-current="page">1<' in body
+    assert 'rel="next"' in body
+    assert 'rel="prev"' not in body
 
     status, body = _get(base_url + "/jobs?state=ready&page=2")
     assert status == 200
-    assert body.count('<td><a href="/job/') == 10  # the remaining 10 jobs
-    assert "Showing 51-60 of 60" in body
-    assert "Page 2 of 2" in body
-    assert "Next →" not in body
-    assert "← Prev" in body
+    assert body.count('<a class="mono cut" href="/job/') == 10  # the remaining 10 jobs
+    assert "<b>51-60</b> of 60" in body
+    assert 'aria-current="page">2<' in body
+    assert 'rel="next"' not in body
+    assert 'rel="prev"' in body
 
 
 def test_jobs_list_per_page_selector_changes_row_count(base_url, seed) -> None:
@@ -237,8 +238,8 @@ def test_jobs_list_per_page_selector_changes_row_count(base_url, seed) -> None:
         seed.ready()
     status, body = _get(base_url + "/jobs?state=ready&per_page=10")
     assert status == 200
-    assert body.count('<td><a href="/job/') == 10
-    assert "Next →" in body
+    assert body.count('<a class="mono cut" href="/job/') == 10
+    assert 'rel="next"' in body
     assert 'class="dropdown-opt active" href="/jobs?state=ready&per_page=10">10' in body
 
 
@@ -246,7 +247,7 @@ def test_jobs_list_invalid_per_page_falls_back_to_default(base_url, seed) -> Non
     seed.ready()
     status, body = _get(base_url + "/jobs?state=ready&per_page=999")
     assert status == 200
-    assert "Show 50" in body  # invalid value -> default, not a crash
+    assert "<summary>50<" in body  # invalid value -> default, not a crash
 
 
 def test_job_detail_crumb_preserves_queue_filter(base_url, seed) -> None:
@@ -306,15 +307,15 @@ def test_cache_page_size_selector_and_pagination(base_url, seed) -> None:
     assert "Show 50" in body  # cache defaults to 50, like the jobs list
     assert 'href="/cache?per_page=10">10' in body
     assert body.count('<td class="mono">key-') == 50
-    assert "Showing 1-50 of 60" in body
-    assert "Page 1 of 2" in body
-    assert "Next →" in body
+    assert "<b>1-50</b> of 60" in body
+    assert 'aria-current="page">1<' in body
+    assert 'rel="next"' in body
 
     status, body = _get(base_url + "/cache?page=2")
     assert status == 200
     assert body.count('<td class="mono">key-') == 10
-    assert "Showing 51-60 of 60" in body
-    assert "← Prev" in body
+    assert "<b>51-60</b> of 60" in body
+    assert 'rel="prev"' in body
 
 
 def test_channel_top_and_messages_paginate_independently(base_url, seed) -> None:
@@ -325,13 +326,13 @@ def test_channel_top_and_messages_paginate_independently(base_url, seed) -> None
     # busiest channels defaults to 25, recent messages to 50 -- distinct defaults, same as before
     assert "Show 25" in body
     assert "Show 50" in body
-    assert "Showing 1-25 of 30" in body  # busiest channels: 30 distinct channels
-    assert "Showing 1-30 of 30" in body  # recent messages: only 30 messages total, all fit
+    assert "<b>1-25</b> of 30" in body  # busiest channels: 30 distinct channels
+    assert "<b>1-30</b> of 30" in body  # recent messages: only 30 messages total, all fit
 
     # paginating "busiest channels" alone must not disturb the (default) messages pagination
     status, body = _get(base_url + "/channels?top_page=2")
     assert status == 200
-    assert "Showing 26-30 of 30" in body  # page 2 of busiest channels: the remaining 5
+    assert "<b>26-30</b> of 30" in body  # page 2 of busiest channels: the remaining 5
     # messages' own size options still work, correctly carrying the active top_page along
     assert 'href="/channels?top_page=2&per_page=10">10' in body
 
@@ -552,18 +553,18 @@ def test_audit_pagination_with_many_events(base_url, seed) -> None:
     status, body = _get(base_url + "/audit")
     assert status == 200
     assert body.count('<td class="mono"><a href="/audit/') == 25  # default page size
-    assert "Showing 1-25 of 30" in body
-    assert "Page 1 of 2" in body
-    assert "Next →" in body
-    assert "← Prev" not in body
+    assert "<b>1-25</b> of 30" in body
+    assert 'aria-current="page">1<' in body
+    assert 'rel="next"' in body
+    assert 'rel="prev"' not in body
 
     status, body = _get(base_url + "/audit?page=2")
     assert status == 200
     assert body.count('<td class="mono"><a href="/audit/') == 5  # the remaining 5 events
-    assert "Showing 26-30 of 30" in body
-    assert "Page 2 of 2" in body
-    assert "Next →" not in body
-    assert "← Prev" in body
+    assert "<b>26-30</b> of 30" in body
+    assert 'aria-current="page">2<' in body
+    assert 'rel="next"' not in body
+    assert 'rel="prev"' in body
 
 
 def test_audit_per_page_selector_changes_row_count(base_url, seed) -> None:
@@ -572,7 +573,7 @@ def test_audit_per_page_selector_changes_row_count(base_url, seed) -> None:
     status, body = _get(base_url + "/audit?per_page=10")
     assert status == 200
     assert body.count('<td class="mono"><a href="/audit/') == 10
-    assert "Next →" in body
+    assert 'rel="next"' in body
     assert 'class="dropdown-opt active" href="/audit?per_page=10">10' in body
 
 
@@ -656,7 +657,7 @@ def test_set_refresh_rejects_unsafe_return(base_url) -> None:
 def test_overview_shows_theme_control_defaulting_to_system(base_url) -> None:
     status, body = _get(base_url + "/")
     assert status == 200
-    assert '<html data-theme="system">' in body  # unset cookie -> follow the OS
+    assert '<html lang="en" data-theme="system">' in body  # unset cookie -> follow the OS
     assert 'action="/settings/theme"' in body
     assert 'name="theme" value="light"' in body
 
@@ -668,7 +669,7 @@ def test_set_theme_updates_cookie_and_html_attribute(base_url) -> None:
     cookie = headers["Set-Cookie"].split(";")[0]
     assert cookie == "firm_theme=dark"
     _, body = _get_with_cookie(base_url + "/", cookie)
-    assert '<html data-theme="dark">' in body
+    assert '<html lang="en" data-theme="dark">' in body
 
 
 def test_set_theme_rejects_invalid_value(base_url) -> None:

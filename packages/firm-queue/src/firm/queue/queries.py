@@ -150,8 +150,8 @@ def jobs_by_state(
     conn: Connection, state: str, limit: int = 50, offset: int = 0, queue: str | None = None
 ) -> list[dict[str, Any]]:
     """A page of jobs in one of :data:`STATES`, newest first (``scheduled`` runs due-first). Each
-    dict carries the job columns plus ``ts``, that state's own timestamp. An unknown ``state`` is a
-    ``ValueError``."""
+    dict carries the job columns plus ``ts``, that state's own timestamp; ``failed`` jobs also carry
+    ``error``, the recorded traceback text. An unknown ``state`` is a ``ValueError``."""
     _check_window(limit, offset)
     if state not in STATES:
         raise ValueError(f"unknown state {state!r}; expected one of {', '.join(STATES)}")
@@ -166,6 +166,8 @@ def jobs_by_state(
         table = _EXEC_TABLES[state]
         ts = _STATE_TS[state]
         order = ts.asc() if state == "scheduled" else _jobs.c.id.desc()
+        if state == "failed":
+            cols = [*cols, _failed.c.error.label("error")]
         stmt = (
             select(*cols, ts.label("ts"))
             .select_from(table.join(_jobs, table.c.job_id == _jobs.c.id))
@@ -174,7 +176,7 @@ def jobs_by_state(
     if queue is not None:
         stmt = stmt.where(_jobs.c.queue_name == queue)
     rows = conn.execute(stmt.limit(limit).offset(offset)).all()
-    return [
+    jobs = [
         {
             "id": r.id,
             "queue_name": r.queue_name,
@@ -185,6 +187,10 @@ def jobs_by_state(
         }
         for r in rows
     ]
+    if state == "failed":
+        for job, r in zip(jobs, rows, strict=True):
+            job["error"] = r.error
+    return jobs
 
 
 def job_detail(conn: Connection, job_id: int) -> dict[str, Any] | None:

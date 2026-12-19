@@ -6,6 +6,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Added
+
+- `queries.jobs_by_state(conn, "failed")` rows carry `error`, the recorded traceback text, so a
+  list can show why each job failed without one `job_detail` call per row.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

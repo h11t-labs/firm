@@ -1,32 +1,28 @@
 {% extends "layout.html" %}
 {% block content %}
-<div class="listhead">
-<div class="actions">
-<h1>{{ state }} jobs</h1>
-<span class="pill lg"><Dot state={{ state }} />{{ counts.get(state, 0) | num }}</span>
-{%- if queue %}<a class="pill accent" href="{{ jobs_href(state) }}">queue: {{ queue }}{{ icons.x }}</a>{% endif %}
+<div class="titlebar">
+<div>
+<h1>{{ state | capitalize }} jobs{% if backend %}<Tag text={{ backend }} />{% endif %}</h1>
+<p class="lede">{{ summary }}{% if queue %} <a class="filter-chip" href="{{ jobs_href(state) }}" title="Remove the queue filter">queue: {{ queue }}{{ icons.x }}</a>{% endif %}</p>
 </div>
-<div class="actions">
-<PageSize current={{ per_page }} options={{ pagesize }} />
 {%- if state == "failed" and jobs %}
-<form class="inline" method="post" action="{{ urls.prefix }}/failed/retry-all"{{ confirm("Retry all failed jobs?") }}><button>{{ icons.retry }}Retry all</button></form>
+<form class="inline" method="post" action="{{ urls.prefix }}/failed/retry-all"{{ confirm("Retry all failed jobs?") }}><button class="primary">{{ icons.retry }}Retry all {{ counts.get("failed", 0) | num }}</button></form>
 {%- endif %}
 </div>
-</div>
 {% if jobs %}
-<div class="tw"><table><tr><th>Job</th><th>Class</th><th>Queue</th><th>Priority</th><th>Attempts</th><th>When</th><th></th></tr>
+<div class="tw"><table class="fixed jobs"><thead><tr><th scope="col" style="width:{{ "46%" if state == "failed" else "44%" }}">{{ "Job and error" if state == "failed" else "Job" }}</th><th scope="col" style="width:18%">Queue</th>{% if state != "failed" %}<th scope="col" style="width:10%">Priority</th>{% endif %}<th scope="col" style="width:{{ "9%" if state == "failed" else "10%" }}">Attempts</th><th scope="col" style="width:{{ "11%" if state == "failed" else "18%" }}">{{ when_label }}</th>{% if state == "failed" %}<th scope="col" style="width:16%"><span class="sr">Actions</span></th>{% endif %}</tr></thead>
+<tbody>
 {% for j in jobs %}
 {% set attempts = j.attempts or 0 %}
-<tr><td><a href="{{ urls.prefix }}/job/{{ j.id }}{% if queue %}?queue={{ queue | urlquote }}{% endif %}">#{{ j.id }}</a></td>
-<td class="mono">{{ j.class_name }}</td>
-<td><a class="pill" href="{{ jobs_href(state, j.queue_name) }}">{{ j.queue_name }}</a></td>
-<td class="secondary">{{ j.priority }}</td>
-<td>{% if attempts > 1 %}<span class="text-warn">{{ attempts }}</span>{% else %}{{ attempts }}{% endif %}</td>
-<td class="secondary"><When value={{ j.ts }} /></td>
-<td class="right">{% if state == "failed" %}<form class="inline" method="post" action="{{ urls.prefix }}/job/{{ j.id }}/retry"><button>{{ icons.retry }}Retry</button></form> <form class="inline" method="post" action="{{ urls.prefix }}/job/{{ j.id }}/discard"{{ confirm("Discard this failed job? This cannot be undone.") }}><button class="danger">{{ icons.trash }}Discard</button></form>{% endif %}</td></tr>
+<tr><th scope="row" class="c-main"><a class="mono cut" href="{{ urls.prefix }}/job/{{ j.id }}{% if queue %}?queue={{ queue | urlquote }}{% endif %}" title="{{ j.class_name }}">{{ j.class_name }}</a>{% if j.error_view %}<div class="err cut" title="{{ j.error_view.title }}">{% if j.error_view.name %}<b>{{ j.error_view.name }}</b> {% endif %}{{ j.error_view.message }}</div>{% endif %}</th>
+<td class="c-meta"><a class="secondary cut" href="{{ jobs_href(state, j.queue_name) }}" title="{{ j.queue_name }}">{{ j.queue_name }}</a></td>
+{% if state != "failed" %}<td class="c-meta secondary tnum"><span class="lbl">priority </span>{{ j.priority }}</td>{% endif %}
+<td class="c-meta tnum">{% if attempts > 1 %}<span class="text-warn">{{ attempts }}</span>{% else %}{{ attempts }}{% endif %}<span class="lbl"> {{ "attempt" if attempts == 1 else "attempts" }}</span></td>
+<td class="c-meta"><div class="stack"><When value={{ j.ts }} /><span class="sub tnum">#{{ j.id }}</span></div></td>
+{% if state == "failed" %}<td class="c-act"><form class="inline" method="post" action="{{ urls.prefix }}/job/{{ j.id }}/retry"><button>Retry</button></form><form class="inline" method="post" action="{{ urls.prefix }}/job/{{ j.id }}/discard"{{ confirm("Discard this failed job? This cannot be undone.") }}><button class="icon" aria-label="Discard job {{ j.id }}" title="Discard">{{ icons.trash }}</button></form></td>{% endif %}</tr>
 {% endfor %}
-</table></div>
-<Pagination nav={{ pagination }} />
+</tbody></table></div>
+<Pagination nav={{ pagination }} noun={{ noun }} sizes={{ pagesize }} per_page={{ per_page }} />
 {% else %}
 <Empty text="No jobs in this state." />
 {% endif %}
