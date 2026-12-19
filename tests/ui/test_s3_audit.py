@@ -425,6 +425,7 @@ def test_archive_badge_requires_acknowledgement(tmp_path, s3):
             status, recent = _get(app, base, "show_archived=0")
             assert status == 200 and ">#2</a>" in recent and ">#1</a>" not in recent
             assert checkbox + ">" in recent
+            assert "Hiding archived events checks archive membership" in recent
             assert "show_archived=0&sort=id" in html.unescape(recent)
             assert "No audit events match" in _get(app, base, "show_archived=0&action=first")[1]
             assert _get(app, base, "show_archived=maybe")[0] == 400

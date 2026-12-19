@@ -21,10 +21,9 @@ Input contract: a negative ``limit``/``offset`` raises ``ValueError``; an unknow
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import islice
 from typing import Any
 
 from sqlalchemy import func, inspect, select
@@ -144,7 +143,7 @@ def audit_count(
     subject_type, subject_id = _halves("subject", subject, subject_type, subject_id)
     actor_type, actor_id = _halves("actor", actor, actor_type, actor_id)
     stmt = _apply_filters(
-        select(_audits) if archived is not None else select(func.count()).select_from(_audits),
+        select(func.count()).select_from(_audits),
         action=action,
         subject_type=subject_type,
         subject_id=subject_id,
@@ -153,24 +152,49 @@ def audit_count(
         related_to=related_to,
         correlation_id=correlation_id,
     )
-    if archived is not None:
-        return sum(1 for _ in _archive_matches(conn, stmt, archived))
-    return conn.execute(stmt).scalar_one()
+    return conn.execute(_archive_filter(conn, stmt, archived)).scalar_one()
 
 
-def _archive_matches(conn: Connection, stmt: Any, archived: bool) -> Iterator[Any]:
-    """Apply the same content check as detail before counting or slicing."""
-    from .storage.sql.archive import verified_ids
+def _archive_filter(conn: Connection, stmt: Any, archived: bool | None) -> Any:
+    """Leave counting and pagination in SQL. Only acknowledged candidates
+    need Python's canonical fingerprint check (including imported provenance).
+    """
+    if archived is None:
+        return stmt
+    from .archive.store import fingerprint
+    from .storage.sql.archive import entry_for
 
+    policy = schema.archive_policy
     stream = None
-    if inspect(conn).has_table(schema.archive_policy.name):
-        stream = conn.scalar(
-            select(schema.archive_policy.c.stream).where(schema.archive_policy.c.id == "1")
-        )
-    with conn.execute(stmt) as result:
-        for rows in result.partitions(256):
-            confirmed = verified_ids(conn, stream, rows) if stream else set()
-            yield from (row for row in rows if (row.id in confirmed) == archived)
+    if inspect(conn).has_table(policy.name):
+        stream = conn.scalar(select(policy.c.stream).where(policy.c.id == "1"))
+    if not stream:
+        return stmt.where(False) if archived else stmt
+
+    member, batch, imports = schema.archive_members, schema.archive_batches, schema.archive_imports
+    acknowledged = (
+        select(member.c.event_id, member.c.fingerprint)
+        .join_from(member, batch, member.c.batch_id == batch.c.id)
+        .where(batch.c.receipt.is_not(None))
+        .subquery()
+    )
+    candidates = (
+        stmt.with_only_columns(_audits, acknowledged.c.fingerprint, imports.c.provenance)
+        .order_by(None)
+        .join_from(_audits, acknowledged, acknowledged.c.event_id == _audits.c.id)
+        .outerjoin(imports, imports.c.event_id == _audits.c.id)
+        .execution_options(yield_per=256)
+    )
+    changed = []
+    with conn.execute(candidates) as rows:
+        for row in rows:
+            provenance = json.loads(row.provenance) if row.provenance is not None else None
+            if fingerprint(entry_for(stream, row, provenance)) != row.fingerprint:
+                changed.append(row.id)
+    matches = _audits.c.id.in_(select(acknowledged.c.event_id))
+    if changed:
+        matches = matches & _audits.c.id.not_in(changed)
+    return stmt.where(matches if archived else ~matches)
 
 
 def audit_search(
@@ -225,11 +249,7 @@ def audit_search(
     if sort != "id":
         order.append(_audits.c.id.desc())  # stable order across pages when the sort key ties
     stmt = stmt.order_by(*order)
-    if archived is not None:
-        matches = _archive_matches(conn, stmt, archived)
-        rows = list(islice(matches, offset, offset + limit))
-        return _events(conn, rows, include_archive)
-    stmt = stmt.limit(limit).offset(offset)
+    stmt = _archive_filter(conn, stmt, archived).limit(limit).offset(offset)
 
     return _events(conn, conn.execute(stmt).all(), include_archive)
 

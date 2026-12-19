@@ -47,14 +47,15 @@ class EventRef:
     etag: str | None = field(default=None, compare=False)
     version: str | None = field(default=None, compare=False)
     projection: list[Any] | None = field(default=None, compare=False, repr=False)
+    fingerprint: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def unfinished(self) -> bool:
-        """Retired, but its body may still be stored: an empty projection marks that state."""
+        """Pending removal. Readers follow the current body until it is fenced."""
         return self.etag is None and self.projection is not None
 
     def encode(self) -> list[Any]:
-        return [self.id, self.entry_id, self.etag, self.version, self.projection]
+        return [self.id, self.entry_id, self.etag, self.version, self.projection, self.fingerprint]
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class Journal:
     store: ObjectStore
     layout: Layout
     pool: Executor
+    log_id: str
     #: Receives failures of derived work that follows a committed event.
     report: Callable[[BaseException], None] = lambda exc: None
 
@@ -193,7 +195,11 @@ class Journal:
             if routed != number:
                 self.publish_routes(number, routes)
                 routed = number
-            page.append(EventRef(ident, entry, etag, receipt.version_id, projection))
+            from ...archive.store import fingerprint, row_entry
+
+            # Query hint only. Retention always fingerprints the actual body.
+            token = fingerprint(row_entry("s3", self.log_id, {**fields, "id": ident}))
+            page.append(EventRef(ident, entry, etag, receipt.version_id, projection, token))
             if self.replace(number, page, tag):
                 if number > latest:
                     self._advance(number)
@@ -249,11 +255,21 @@ class Journal:
             suffix = self._page(number).removeprefix(self.layout.batches)
             self.store.ensure_marker(prefix + suffix)
 
+    def visible(self, ref: EventRef) -> EventRef:
+        """Only a zero-byte fence commits deletion. Never persist this read view."""
+        if ref.unfinished:
+            current = self.store.read_tagged(self.layout.event(ref.entry_id))
+            if current is None:
+                raise ObjectConflict("missing event during interrupted prune")
+            if current[0]:
+                return EventRef(ref.id, ref.entry_id, current[1], ref.version)
+        return ref
+
     def lookup(self, ident: int) -> EventRef | None:
         if ident <= 0:
             return None
         page, _ = self._read(page_number(ident))
-        return next((ref for ref in page if ref.id == ident), None)
+        return next((self.visible(ref) for ref in page if ref.id == ident), None)
 
     def locate(self, entry: str) -> EventRef | None:
         try:
@@ -264,7 +280,7 @@ class Journal:
             page, _ = self._read(number)
             for ref in page:
                 if ref.entry_id == entry:
-                    return ref
+                    return self.visible(ref)
             if not page or page[-1].id < (number + 1) * BATCH_SIZE:
                 return None
             number += 1
@@ -312,7 +328,7 @@ class Journal:
             page, _ = self._read(number)
             if not page and not route:
                 raise ObjectConflict("missing S3 audit page")
-            yield [ref for ref in reversed(page) if ref.etag is not None]
+            yield [ref for ref in map(self.visible, reversed(page)) if ref.etag is not None]
 
     def _older_pages(self, numbers: list[int]) -> Iterator[list[EventRef]]:
         # Bound both pending futures and decoded pages, even on Python without
@@ -343,7 +359,7 @@ class Journal:
             for ref in page:
                 event = self.layout.event(ref.entry_id)
                 if event in live:
-                    if ref.etag and ref.etag != live[event]:
+                    if ref.unfinished or (ref.etag and ref.etag != live[event]):
                         ref = EventRef(ref.id, ref.entry_id, live[event], ref.version)
                     batch.append(ref)
             yield batch
@@ -361,7 +377,7 @@ class Journal:
         for page in self._older_pages(numbers):
             if not page:
                 raise ObjectConflict("missing S3 audit page")
-            yield [ref for ref in page if ref.id > after]
+            yield [self.visible(ref) for ref in page if ref.id > after]
 
     def entries(self, after: int = 0) -> Iterator[EventRef]:
         for batch in self.batches():

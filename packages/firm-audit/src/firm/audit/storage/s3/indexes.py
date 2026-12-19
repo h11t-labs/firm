@@ -147,6 +147,7 @@ class Index:
                             etag,
                             ref.version,
                             values if len(canonical(values)) <= _MAX_PROJECTION else [],
+                            ref.fingerprint,
                         )
                     )
                 if [r.encode() for r in updated] != [r.encode() for r in page] and journal.replace(
@@ -213,7 +214,9 @@ class Index:
                     refs, _ = journal._read(n)
                     yield [
                         e.ref
-                        for e in self._decode([r for r in reversed(refs) if r.etag])
+                        for e in self._decode(
+                            [r for r in map(journal.visible, reversed(refs)) if r.etag]
+                        )
                         if e.matches(wanted, since)
                     ]
             return

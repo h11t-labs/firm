@@ -29,35 +29,50 @@ def test_unfinished_marker_cannot_delete_a_neighbour(s3_log):
     page[1] = EventRef(2, page[1].entry_id, None, page[1].version, [])
     assert storage.journal.replace(0, page, tag)
     storage.refresh_index()
-    assert storage.store.verify(receipt)
+    assert storage.store.read(receipt.key)[0]
     s3_log.max_age = 3600
     assert s3_log.retention.run_once() == 1
-    assert storage.store.verify(receipt)
+    assert storage.store.read(receipt.key)[0]
 
 
 def test_interrupted_prune_rechecks_archive_policy(s3_log, archive):
-    (key,) = _record_old(s3_log, 1)
+    keys = _record_old(s3_log, 3)
+    s3_log.record("keep")
     s3_log.max_age = 3600
     with patch.object(Journal, "_empty", side_effect=TimeoutError), pytest.raises(TimeoutError):
         s3_log.retention.run_once()
-    Archiver(s3_log, archive).enable()
+    s3_log.max_age = None
+    assert s3_log.get(1)
+    assert queries.audit_count(s3_log) == len(s3_log.history()) == 4
+    s3_log.max_age = 3600
+    worker = Archiver(s3_log, archive)
+    worker.enable()
     assert s3_log.retention.run_once() == 0
-    assert s3_log.retention.last_blocked_unarchived == 1
-    assert s3_log.storage.store.read(key)[0]
+    assert s3_log.retention.last_blocked_unarchived == 3
+    assert all(s3_log.storage.store.read(key)[0] for key in keys)
+    assert s3_log.storage.archive_status()["unarchived"] == 4
+    assert len(archive.read(worker.run_once())) == 4
+    assert s3_log.retention.run_once() == 3
+    assert [r["id"] for r in s3_log.history()] == [4]
 
 
-def test_activation_wins_after_plain_probe(object_client, s3_log):
+@pytest.mark.parametrize("missing_activation", [False, True])
+def test_activation_wins_after_plain_probe(object_client, s3_log, missing_activation):
     with _log(object_client, mac_key=KEY, grace=0) as signer:
         _record_old(signer, 1)
         s3_log.max_age = 3600
 
         def stale_probe():
             assert signer.sealer.run_once() == 1
+            if missing_activation:
+                storage = signer.storage
+                storage.store.delete_keys([storage.layout.seal("activation", None, 0)])
             return False
 
         with patch.object(s3_log.retention, "_sealing_active", stale_probe):
             assert s3_log.retention.run_once() == 0
-        assert signer.verify(full=True).outcome == "ok"
+        if not missing_activation:
+            assert signer.verify(full=True).outcome == "ok"
         assert signer.get(1)
 
 
@@ -231,3 +246,60 @@ def test_retry_before_archive_migrations(tmp_path):
                 )
             )
         assert len(log.history()) == 1
+
+
+def test_endpoint_identity_preserves_routing(object_client):
+    def identity(endpoint):
+        storage = S3Storage("events", STREAM, client=object_client, endpoint_url=endpoint)
+        with AuditLog(storage=storage):
+            return storage.store.identity, storage.outbox_destination
+
+    base = identity("https://store.example/A")
+    assert base == identity("HTTPS://STORE.EXAMPLE:443/A/")
+    for endpoint in (
+        "https://store.example/a",
+        "https://store.example:444/A",
+        "http://store.example/A",
+    ):
+        assert all(a != b for a, b in zip(base, identity(endpoint), strict=True))
+
+
+def test_archive_filter_reads_only_displayed_bodies(s3_log, archive, object_client, monkeypatch):
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 8)
+    for _ in range(32):
+        s3_log.record("one")
+    worker = Archiver(s3_log, archive)
+    worker.enable()
+    for archived in (0, 20, 32):
+        if archived:
+            worker.run_once(batch_size=20)
+        with (
+            _log(object_client) as cold,
+            patch.object(object_client, "get_object", wraps=object_client.get_object) as reads,
+        ):
+            assert queries.audit_count(cold, archived=False) == 32 - archived
+            assert cold.storage.archive_status()["unarchived"] == 32 - archived
+            rows = queries.audit_search(cold, archived=False, limit=5)
+            assert len(rows) == min(5, 32 - archived)
+            assert sum("/events/" in c.kwargs["Key"] for c in reads.call_args_list) == len(rows)
+
+
+def test_sql_archive_filter_checks_only_acknowledged_candidates(audit, archive):
+    from firm.audit.storage.sql import archive as ledger
+
+    for _ in range(16):
+        audit.record("one")
+    worker = Archiver(audit, archive, stream=STREAM)
+    worker.enable()
+    worker.run_once(batch_size=3)
+    with (
+        audit.engine.connect() as conn,
+        patch.object(ledger, "entry_for", wraps=ledger.entry_for) as check,
+    ):
+        assert sql.audit_count(conn, archived=False) == 13
+        assert check.call_count == 3
+        assert [r["id"] for r in sql.audit_search(conn, archived=False, sort="id", offset=11)] == [
+            5,
+            4,
+        ]
+        assert check.call_count == 6

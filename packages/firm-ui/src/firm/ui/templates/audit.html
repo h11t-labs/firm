@@ -13,7 +13,7 @@
 {{ field("actor", "Actor (Type:id)") }}
 {{ field("related_to", "Related to (Type:id)") }}
 {{ field("correlation_id", "Correlation ID") }}
-<label class="show-archived">
+<label class="show-archived" aria-describedby="archive-cost">
 <input type="checkbox" name="show_archived" value="1"{% if filters.get("show_archived") != "0" %} checked{% endif %}>Show archived
 </label>
 {# The first value wins. Browsers omit unchecked checkboxes. #}
@@ -26,6 +26,7 @@
 <a class="btn" href="{{ audit_base }}">{{ icons.x }}Reset</a>
 </div>
 </form>
+<p id="archive-cost" class="secondary">Hiding archived events checks archive membership and can take longer on large logs.</p>
 <Section title="Events"><PageSize current={{ per_page }} options={{ pagesize }} /></Section>
 {% if rows %}
 <div class="tw"><table><tr>

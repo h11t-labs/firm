@@ -33,7 +33,7 @@ For a database-free deployment, supply S3 storage instead:
 from firm.audit import AuditLog, S3Storage
 
 audit = AuditLog(
-    storage=S3Storage("audit-events", stream="00000000-0000-0000-0000-000000000001")
+    storage=S3Storage("audit-events", log_id="00000000-0000-0000-0000-000000000001")
 )
 ```
 

@@ -176,7 +176,7 @@ def test_interrupted_unsigned_prune_always_finishes(object_client, monkeypatch, 
     with _log(object_client, max_age=3600.0) as log:
         _record_old(log, 4 if between == "refresh" else 3)
         _interrupt_prune(log, emptied)
-        assert log.history() == []
+        assert len(log.history()) == queries.audit_count(log) == len(_live_bodies(object_client))
         if between == "refresh":
             assert log.storage.refresh_index() == 0
         elif between == "rollover":  # ordinary writes fill the page with events that stay

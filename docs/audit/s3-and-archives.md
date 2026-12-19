@@ -144,7 +144,9 @@ log.close()
 its write; pass `outbox_engine=engine` to the constructor to run that relay in the background
 (`outbox_interval`, default 5 s). Publication is at least once and idempotent, so concurrent
 relays are safe. Each row is bound to the endpoint, bucket, prefix and log UUID. Configure
-writers and relays identically, including the endpoint URL. Use migration `0006` or
+writers and relays with the same destination. Endpoint identity ignores host case,
+default HTTP(S) ports and a trailing slash. Host aliases and path case remain distinct.
+Pending signed prune recovery uses the same endpoint identity. Use migration `0006` or
 `create_outbox(engine)` for a standalone table. Rows without a destination remain unpublished.
 Use `pending(engine, stream, destination=storage.outbox_destination)` to count one target.
 S3 rejects prepared bodies above 16 MiB minus 68 KiB before staging or writing, leaving
@@ -236,7 +238,8 @@ log UUID `stream`. The Python API and CLI also accept `stream=`, `--stream`,
   confirms expiry on each body. Signed pruning requires a verified range. Recovery
   authenticates the floor and a destination-bound intent before writing. Retention
   redacts projections and replaces bodies with empty objects to fence delayed retries.
-  After an interrupted unsigned prune, retention rechecks expiry, sealing and archive
+  An interrupted unsigned prune leaves each nonempty event readable and eligible
+  for archival until its body is fenced. Retention rechecks expiry, sealing and archive
   eligibility before removing any remaining bodies. Index repair can finalize empty
   fences. It cannot authorize removal of live payloads.
   Fully retired pages leave empty keys to block delayed page creation. LIST still
@@ -485,9 +488,13 @@ status — at `/audit/s3`, under a source strip naming the bucket, prefix and lo
 archive batches. Reset shows all active events again. The filter applies before pagination and combines with the
 other search fields. Pruned events are only available in the separate archive view.
 Both storage adapters check the current event fingerprint against acknowledged
-membership before counting and paginating filtered results. Filtering by archive
-state can read all matching event bodies. Ordinary searches check only displayed rows
-when showing archive icons.
+membership before counting and paginating filtered results. With no acknowledgements,
+the filter uses ordinary counts and pagination. With acknowledgements, S3 lists
+object tags and checks page fingerprints against the ledger. Changed tags or missing
+projections can require body reads. SQL streams matching acknowledged rows to check
+their fingerprints, then counts and paginates in the database. Large archived histories
+can still make filtering expensive. Ordinary searches check only displayed rows for
+archive icons. Retention always checks the original content independently.
 
 An archive icon beside an event and **Archived** on its detail page mean that the
 source recorded a verified archive batch matching the event content. This works

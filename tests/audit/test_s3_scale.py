@@ -20,6 +20,7 @@ import pytest
 
 from firm._core.clock import now_utc
 from firm.audit import AuditLog, S3Storage
+from firm.audit.archive.store import fingerprint, row_entry
 from firm.audit.event_format import canonical
 from firm.audit.storage.s3.catalog import _WIDTH, _key, segment
 from firm.audit.storage.s3.journal import BATCH_SIZE, EventRef, project
@@ -104,7 +105,8 @@ def _seed(client: Bucket) -> None:
                 file.write(raw)
                 client.offsets.append(file.tell())
                 values = project(row)
-                page.append(EventRef(i, uid, client._etag(raw), "1", values))
+                token = fingerprint(row_entry("s3", STREAM, {**row, "id": i}))
+                page.append(EventRef(i, uid, client._etag(raw), "1", values, token))
                 routes.update(journal.routes(values) & selected)
             journal.publish_routes(n, routes)
             assert journal.replace(n, page, None)
@@ -134,6 +136,7 @@ def test_million(tmp_path: Path) -> None:
         ("action", 35),
         ("related", 35),
         ("dashboard", 40),
+        ("unarchived", 40),
         ("filtered", 50),
         ("retention", 15),
     ):
@@ -151,13 +154,16 @@ def test_million(tmp_path: Path) -> None:
                 elif name == "retention":
                     reader.max_age = 2 * N
                     assert reader.retention.run_once() == 0
-                elif name in {"dashboard", "filtered"}:
+                elif name in {"dashboard", "filtered", "unarchived"}:
                     dash = build_dashboard(audit_s3=reader)
                     try:
                         status, html = _get(
                             DashboardApp(dash),
                             "/audit/s3",
-                            "related_to=Dossier%3A0" if name == "filtered" else "",
+                            {
+                                "filtered": "related_to=Dossier%3A0",
+                                "unarchived": "show_archived=0",
+                            }.get(name, ""),
                         )
                         assert status == 200 and 'href="/audit/s3/1000000"' in html
                         assert ('href="/audit/s3/960000"' in html) == (name == "filtered")

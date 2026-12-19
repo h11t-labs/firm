@@ -79,7 +79,7 @@ def test_repair_and_prune(s3_log, object_client):
     versions = object_client.objects["events", key]
     assert b"never-index-this" not in versions[-1]
     page = json.loads(versions[-1])
-    page[0][-1] = []
+    page[0][4] = []  # remove the search projection
     versions.append(json.dumps(page).encode())
     assert len(s3_log.history(action="match")) == 1
     assert storage.refresh_index() == 1
@@ -97,7 +97,7 @@ def test_interrupted_refresh_keeps_tail_searchable(s3_log, object_client, monkey
     for key in storage.store.iter_keys(storage.layout.batches):
         versions = object_client.objects["events", key]
         page = json.loads(versions[-1])
-        page[0][-1] = []
+        page[0][4] = []  # remove the search projection
         versions.append(json.dumps(page).encode())
     original = storage.store.swap
 

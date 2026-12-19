@@ -96,9 +96,9 @@ def test_interrupted_prune_has_one_visibility_rule(s3_log: AuditLog) -> None:
         pytest.raises(TimeoutError),
     ):
         s3_log.retention.run_once()
-    assert s3_log.get(1) is None
-    assert not s3_log.history() and not s3_log.history(action="old.0")
-    assert queries.audit_count(s3_log) == 0
+    assert s3_log.get(1)
+    assert s3_log.history() == s3_log.history(action="old.0")
+    assert queries.audit_count(s3_log) == 1
     assert s3_log.retention.run_once() == 1
 
 

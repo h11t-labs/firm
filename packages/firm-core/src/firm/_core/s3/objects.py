@@ -6,8 +6,24 @@ import hashlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 MAX_OBJECT_BYTES = 16 * 1024 * 1024
+
+
+def _endpoint_identity(url: str) -> str:
+    """Normalize equivalent HTTP origins while preserving endpoint path routing."""
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
+        return url
+    host = parts.hostname
+    if ":" in host:
+        host = f"[{host}]"
+    if parts.port is not None and parts.port != (443 if parts.scheme == "https" else 80):
+        host += f":{parts.port}"
+    return urlunsplit(
+        (parts.scheme, host, parts.path.removesuffix("/"), parts.query, parts.fragment)
+    )
 
 
 class ObjectConflict(ValueError):
@@ -75,8 +91,8 @@ class ObjectStore:
                 ),
             )
         self.client = client
-        self.endpoint_url = endpoint_url or str(
-            getattr(getattr(client, "meta", None), "endpoint_url", "injected")
+        self.endpoint_url = _endpoint_identity(
+            endpoint_url or str(getattr(getattr(client, "meta", None), "endpoint_url", "injected"))
         )
 
     @property

@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from ...._core.s3.objects import ObjectConflict, digest
@@ -193,7 +194,7 @@ class Catalog:
         refs, tag = self.journal._read(n)
         if tag != self.tags[n] and n in self.summary:
             raise ObjectConflict("S3 page changed during query")
-        items = list(self.index._decode([r for r in refs if r.etag]))
+        items = list(self.index._decode([r for r in map(self.journal.visible, refs) if r.etag]))
         if len(self.pages) < 4:
             self.pages[n] = items
         return items
@@ -206,27 +207,59 @@ class Catalog:
             "last_event_at": datetime.fromisoformat(latest) if latest else None,
         }
 
+    @cached_property
+    def _acked(self) -> set[str]:
+        prefix = self.journal.layout.archive_acked
+        return {key.removeprefix(prefix) for key in self.journal.store.iter_keys(prefix)}
+
+    @cached_property
+    def _event_tags(self) -> set[bytes]:
+        # Keep a compact token per object instead of retaining a million key strings.
+        return {
+            bytes.fromhex(digest(canonical([key, tag])))[:16]
+            for key, tag in self.journal.store.iter_objects(
+                self.journal.layout.events, skip_empty=True
+            )
+            if tag
+        }
+
     def _matches(
         self, n: int, wanted: dict[str, str], archived: bool | None
     ) -> Iterator[SearchEntry]:
         from .indexes import SearchEntry
 
         entries = [entry for entry in self.page(n) if entry.matches(wanted, None)]
-        if archived is None:
+        if archived is None or not entries:
             yield from entries
             return
-        # A checkpoint only records progress. Verify the current bytes against
-        # acknowledged membership before counting or paginating a filtered page.
         storage = self.index.storage
-        rows = storage.rows([entry.ref for entry in entries])
         with storage.connect() as view:
-            confirmed = view.archived_page(rows)
-        present = {row["id"] for row in rows if SearchEntry.matches_row(row, wanted)}
-        yield from (
-            entry
-            for entry in entries
-            if entry.ref.id in present and (entry.ref.id in confirmed) == archived
-        )
+            members = view._members(entries[0].ref.id - 1, entries[-1].ref.id)
+            # LIST supplies current object tags. Only changed or unindexed
+            # members need a body read to check their exact fingerprint.
+            fallback = []
+            for entry in entries:
+                ref = entry.ref
+                member = members.get(ref.id)
+                if member and member[1] in self._acked:
+                    key = self.journal.layout.event(ref.entry_id)
+                    token = bytes.fromhex(digest(canonical([key, ref.etag])))[:16]
+                    if not ref.fingerprint or token not in self._event_tags:
+                        fallback.append(ref)
+                        continue
+                    if (ref.fingerprint == member[0]) == archived:
+                        yield entry
+                elif not archived:
+                    yield entry
+            if fallback:
+                rows = storage.rows(fallback)
+                confirmed = view.archived_page(rows)
+                present = {row["id"] for row in rows if SearchEntry.matches_row(row, wanted)}
+                yield from (
+                    entry
+                    for entry in entries
+                    if entry.ref.id in present and (entry.ref.id in confirmed) == archived
+                )
 
     def candidates(
         self, wanted: dict[str, str], archived: bool | None = None
@@ -248,6 +281,8 @@ class Catalog:
             yield n, selected.get(n) if selected and archived is None else None
 
     def count(self, wanted: dict[str, str], *, archived: bool | None = None) -> int:
+        if archived is not None and not self._acked:
+            return 0 if archived else self.count(wanted)
         if archived is None and not wanted:
             return sum(s.count for s in self.summary.values())
         if archived is None and set(wanted) == {"action"}:
@@ -272,6 +307,10 @@ class Catalog:
     ) -> list[EventRef]:
         # Visit pages by their best possible value, including late outbox events.
         # Keep the SQL tie-break (descending id) even for ascending time.
+        if archived is not None and not self._acked:
+            if archived:
+                return []
+            archived = None
         selected = dict(self.candidates(wanted, archived))
         pages = list(selected)
         if sort == "created_at":

@@ -95,7 +95,7 @@ class S3Storage:
             canonical([self.store.endpoint_url, self.store.bucket, self.layout.root])
         )
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="firm-audit-s3")
-        self.journal = Journal(self.store, self.layout, self._pool, self._report)
+        self.journal = Journal(self.store, self.layout, self._pool, self.log_id, self._report)
         self.index = Index(self)
         #: Parsed seal objects by key with their ETag, for the sealer (see known_seal_records).
         self.seen_seals: dict[str, tuple[str, SealRecord, list[str]]] = {}
