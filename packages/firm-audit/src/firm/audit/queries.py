@@ -156,13 +156,14 @@ def audit_count(
 
 
 def _archive_filter(conn: Connection, stmt: Any, archived: bool | None) -> Any:
-    """Leave counting and pagination in SQL. Only acknowledged candidates
+    """Leave counting and pagination in SQL. Only changed or unindexed candidates
     need Python's canonical fingerprint check (including imported provenance).
     """
     if archived is None:
         return stmt
     from .archive.store import fingerprint
     from .storage.sql.archive import entry_for
+    from .storage.sql.archive_index import unchecked
 
     policy = schema.archive_policy
     stream = None
@@ -186,7 +187,7 @@ def _archive_filter(conn: Connection, stmt: Any, archived: bool | None) -> Any:
         .execution_options(yield_per=256)
     )
     changed = []
-    with conn.execute(candidates) as rows:
+    with conn.execute(unchecked(conn, stream, candidates, acknowledged)) as rows:
         for row in rows:
             provenance = json.loads(row.provenance) if row.provenance is not None else None
             if fingerprint(entry_for(stream, row, provenance)) != row.fingerprint:

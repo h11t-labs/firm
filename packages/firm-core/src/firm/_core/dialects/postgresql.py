@@ -17,6 +17,12 @@ from .base import Dialect
 class PostgresDialect(Dialect):
     name = "postgresql"
 
+    def row_token(self, *columns: Any) -> Any:
+        from sqlalchemy import Text, cast, func
+
+        document = cast(func.json_build_array(*columns), Text)
+        return func.encode(func.sha256(func.convert_to(document, "UTF8")), "hex")
+
     def reset_identity(self, conn: Connection, table: Table) -> None:
         from sqlalchemy import func, select, text
 

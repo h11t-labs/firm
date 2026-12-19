@@ -284,7 +284,7 @@ def test_archive_filter_reads_only_displayed_bodies(s3_log, archive, object_clie
             assert sum("/events/" in c.kwargs["Key"] for c in reads.call_args_list) == len(rows)
 
 
-def test_sql_archive_filter_checks_only_acknowledged_candidates(audit, archive):
+def test_sql_archive_filter_only_rechecks_changed_members(audit, archive):
     from firm.audit.storage.sql import archive as ledger
 
     for _ in range(16):
@@ -297,9 +297,61 @@ def test_sql_archive_filter_checks_only_acknowledged_candidates(audit, archive):
         patch.object(ledger, "entry_for", wraps=ledger.entry_for) as check,
     ):
         assert sql.audit_count(conn, archived=False) == 13
-        assert check.call_count == 3
+        assert check.call_count == 0
         assert [r["id"] for r in sql.audit_search(conn, archived=False, sort="id", offset=11)] == [
             5,
             4,
         ]
-        assert check.call_count == 6
+        assert check.call_count == 0
+        events = schema.audit_events
+        conn.execute(events.update().where(events.c.id == 1).values(actor_label="changed"))
+        assert sql.audit_count(conn, archived=False) == 14
+        assert check.call_count == 1
+        conn.execute(events.update().where(events.c.id == 1).values(actor_label=None))
+        assert sql.audit_count(conn, archived=False) == 13
+
+
+def test_archive_index_upgrade_checks_existing_members_and_downgrade(tmp_path, archive):
+    from alembic import command
+
+    from tests.audit.test_migration import _config
+
+    url = f"sqlite:///{tmp_path / 'ledger.db'}"
+    command.upgrade(_config(url), "0006")
+    with AuditLog(url, create_schema=False) as log:
+        log.record("first")
+        log.record("second")
+        worker = Archiver(log, archive, stream=STREAM)
+        worker.enable()
+        worker.run_once()
+        events = schema.audit_events
+        with log.engine.begin() as conn:
+            conn.execute(events.update().where(events.c.id == 1).values(action="changed"))
+            assert sql.audit_count(conn, archived=False) == 1
+        command.upgrade(_config(url), "head")
+        with log.engine.begin() as conn:
+            assert list(conn.scalars(select(schema.archive_index.c.event_id))) == [2]
+            assert sql.audit_count(conn, archived=False) == 1
+            conn.execute(events.update().where(events.c.id == 2).values(action="changed"))
+            assert sql.audit_count(conn, archived=False) == 2
+        command.downgrade(_config(url), "0006")
+        log.record("after downgrade")
+        assert worker.status()["unarchived"] == 3
+
+
+def test_archive_index_tracks_provenance_and_rollback(audit, archive):
+    audit.record("first")
+    worker = Archiver(audit, archive, stream=STREAM)
+    worker.enable()
+    worker.run_once()
+    imports = schema.archive_imports
+    with audit.engine.connect() as conn:
+        with conn.begin():
+            conn.execute(imports.insert().values(event_id=1, provenance='{"source":"s3"}'))
+            assert sql.audit_count(conn, archived=True) == 0
+            conn.execute(imports.delete())
+            assert sql.audit_count(conn, archived=True) == 1
+        conn.execute(schema.audit_events.update().values(action="changed"))
+        assert sql.audit_count(conn, archived=True) == 0
+        conn.rollback()
+        assert sql.audit_count(conn, archived=True) == 1

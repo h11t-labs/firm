@@ -17,6 +17,11 @@ from .base import Dialect
 class MysqlDialect(Dialect):
     name = "mysql"
 
+    def row_token(self, *columns: Any) -> Any:
+        from sqlalchemy import func
+
+        return func.sha2(func.json_array(*columns), 256)
+
     def begin_claim_tx(self, engine: Engine) -> AbstractContextManager[Connection]:
         return transaction(engine)
 

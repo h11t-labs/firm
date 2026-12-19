@@ -31,6 +31,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import (
+    DDL,
     BigInteger,
     Boolean,
     Column,
@@ -173,6 +174,49 @@ archive_imports = Table(
     Column("event_id", pk_bigint(), primary_key=True, autoincrement=False),
     Column("provenance", Text, nullable=False),
 )
+
+
+# Derived search data only. Retention always recomputes the original fingerprint.
+archive_index = Table(
+    "firm_audit_archive_index",
+    metadata,
+    Column(
+        "event_id",
+        pk_bigint(),
+        ForeignKey("firm_audit_archive_members.event_id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
+    Column("stream", String(36), nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("token", String(64), nullable=False),
+)
+# SQLite invalidation triggers need both source tables to exist first.
+archive_index.add_is_dependent_on(archive_imports)
+archive_index.add_is_dependent_on(audit_events)
+
+
+def _sqlite_invalidation() -> None:
+    """SQLite has no built-in row digest. Invalidate even for external SQL and REPLACE."""
+    for table, field in ((audit_events, "id"), (archive_imports, "event_id")):
+        for operation, versions in (
+            ("INSERT", ("NEW",)),
+            ("UPDATE", ("OLD", "NEW")),
+            ("DELETE", ("OLD",)),
+        ):
+            name = f"{table.name}_archive_{operation.lower()}"
+            ids = ", ".join(f"{version}.{field}" for version in versions)
+            create = DDL(
+                "CREATE TRIGGER %(trigger)s AFTER %(operation)s ON %(source)s BEGIN "
+                "DELETE FROM %(fullname)s WHERE event_id IN (%(ids)s); END",
+                context={"trigger": name, "operation": operation, "source": table.name, "ids": ids},
+            )
+            event.listen(archive_index, "after_create", create.execute_if(dialect="sqlite"))
+            drop = DDL(f"DROP TRIGGER IF EXISTS {name}")
+            event.listen(archive_index, "before_drop", drop.execute_if(dialect="sqlite"))
+
+
+_sqlite_invalidation()
 
 
 # Events an AuditLog with S3 storage staged in the caller's transaction (record(conn=...)),

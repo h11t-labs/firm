@@ -240,9 +240,13 @@ class SqlView:
 
     def reserve_archive_batch(self, batch: ArchiveBatch) -> None:
         self.conn.execute(schema.archive_batches.insert().values(id=batch.id, body=batch.body))
-        self.conn.execute(
-            schema.archive_members.insert(), [asdict(member) for member in batch.members()]
-        )
+        from .archive_index import index_members
+
+        members = batch.members()
+        self.conn.execute(schema.archive_members.insert(), [asdict(member) for member in members])
+        stream = self.conn.scalar(select(schema.archive_policy.c.stream))
+        if stream:
+            index_members(self.conn, stream, [member.event_id for member in members])
 
     # -- pruning ----------------------------------------------------------------------------------
 

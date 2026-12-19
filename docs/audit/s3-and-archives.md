@@ -491,10 +491,15 @@ Both storage adapters check the current event fingerprint against acknowledged
 membership before counting and paginating filtered results. With no acknowledgements,
 the filter uses ordinary counts and pagination. With acknowledgements, S3 lists
 object tags and checks page fingerprints against the ledger. Changed tags or missing
-projections can require body reads. SQL streams matching acknowledged rows to check
-their fingerprints, then counts and paginates in the database. Large archived histories
-can still make filtering expensive. Ordinary searches check only displayed rows for
-archive icons. Retention always checks the original content independently.
+projections can require body reads. Large archived histories can still make filtering
+expensive. Ordinary searches check only displayed rows for archive icons.
+
+SQL migration `0007` adds a search index without copying event payloads. Run the
+online upgrade to backfill existing members in groups of 400. SQLite triggers
+invalidate index entries when events or import provenance change. PostgreSQL and
+MySQL compare source digests in the database. Only changed or unindexed candidates
+need Python fingerprint checks. Earlier schemas retain the full comparison for
+acknowledged candidates. Retention always checks the original content independently.
 
 An archive icon beside an event and **Archived** on its detail page mean that the
 source recorded a verified archive batch matching the event content. This works

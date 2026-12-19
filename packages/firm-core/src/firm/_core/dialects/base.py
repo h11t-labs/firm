@@ -30,6 +30,10 @@ class Dialect(ABC):
 
     name: str
 
+    @abstractmethod
+    def row_token(self, *columns: Any) -> Any:
+        """SQL change token for a row, or None when writers must invalidate cached rows."""
+
     def reset_identity(self, conn: Connection, table: Table) -> None:
         """Reconcile generated IDs after an explicit-ID import (automatic on SQLite/MySQL)."""
         return None
