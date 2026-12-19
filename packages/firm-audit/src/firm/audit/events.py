@@ -1,15 +1,13 @@
-"""Row-level audit I/O: the append-only write primitive and the read query.
+"""Shared event normalization and signing, plus the standalone SQL read/write functions.
 
-``append`` is the *only* function in this package that inserts a row — both the module-level
-``firm.audit.record`` and ``AuditLog.record`` funnel through it, which is what makes the
-append-only contract enforceable: there is one writer, and it only inserts. (The only other
-mutator anywhere in the package is :mod:`.retention`'s opt-in, age-based pruning.)
+Every writer uses build_values so the signed bytes and timestamps are independent of storage.
+Storage adapters only persist those values; retention is the explicit opt-in deletion path.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, NamedTuple, Union
 
 from sqlalchemy import Connection, select
@@ -179,9 +177,31 @@ def index_links(conn: Connection, event_id: int, links: list[dict[str, Any]]) ->
     )
 
 
+def target(obj: Reference) -> tuple[str, str]:
+    kind, ident, _ = _snapshot(obj)
+    return kind, ident
+
+
+def index_context(conn: Connection, event_id: int, context: str | None) -> None:
+    """Index the snapshot from a prepared event or restored archive."""
+    if context and "references/v1" in context:
+        links = context_fields(context)["references"]
+        if links:
+            index_links(conn, event_id, links)
+
+
+def insert_event(conn: Connection, values: dict[str, Any]) -> None:
+    result = conn.execute(_audits.insert().values(**values))
+    if values.get("context"):
+        primary_key = result.inserted_primary_key
+        if primary_key is None:
+            raise ValueError("provider did not return audit event identity")
+        index_context(conn, primary_key[0], values["context"])
+
+
 def related_predicate(obj: Reference) -> Any:
     """Use both target indexes before ordering and limiting the combined timeline."""
-    kind, ident, _ = _snapshot(obj)
+    kind, ident = target(obj)
     refs = schema.audit_references.c
     direct = select(_audits.c.id).where(
         _audits.c.subject_type == kind, _audits.c.subject_id == ident
@@ -190,8 +210,7 @@ def related_predicate(obj: Reference) -> Any:
     return _audits.c.id.in_(direct.union_all(linked))
 
 
-def append(
-    conn: Connection,
+def build_values(
     *,
     action: str,
     subject: Reference = None,
@@ -202,19 +221,15 @@ def append(
     references: Iterable[Reference] = (),
     context: dict[str, Any] | None = None,
     key: Key | None = None,
-) -> None:
-    """Insert one audit row on ``conn``. The sole mutating call on the write path.
-
-    Without links or ``key`` this is exactly the pre-tamper-evidence insert: the same columns, one
-    statement, no extra reads or round-trips, ``entry_id``/``row_mac``/``key_id`` left NULL.
-
-    With ``key`` (Layer 1) the writer additionally, still in this one INSERT and without any
-    coordination: mints a ULID ``entry_id``, captures ``created_at`` **once** and feeds that
-    same value to both the MAC input and the row (two ``now_utc()`` calls would differ by
-    microseconds and make the row verify as TAMPERED), and computes ``row_mac`` over the
-    canonical row. The JSON payloads are serialized once and fed verbatim to both the MAC and
-    the insert, so the signed bytes are exactly the bytes stored.
-    """
+    created_at: datetime | None = None,
+    identity: str | None = None,
+) -> dict[str, Any]:
+    """Normalize, timestamp and sign once, independently of storage."""
+    if not isinstance(action, str):
+        raise TypeError("action must be a string")
+    stamp = created_at if created_at is not None else now_utc()
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone(UTC).replace(tzinfo=None)
     subject_type, subject_id, subject_label = _ref(subject)
     actor_type, actor_id, actor_label = _ref(actor)
     data_json = dump_json(data)
@@ -235,12 +250,13 @@ def append(
         "data": data_json,
         "changes": changes_json,
         "context": context_json,
-        "created_at": now_utc(),
+        "created_at": stamp,
     }
+    if key is not None or identity:
+        values["entry_id"] = identity or new_ulid(stamp)
     if key is not None:
         _validate_signed_lengths(values)
-        entry_id = new_ulid(values["created_at"])
-        values["entry_id"] = entry_id
+        entry_id = values["entry_id"]
         values["key_id"] = key.id
         values["row_mac"] = row_mac(
             key,
@@ -258,12 +274,35 @@ def append(
             context=context_json,
             created_at=values["created_at"],
         )
-    result = conn.execute(_audits.insert().values(**values))
-    if links:
-        primary_key = result.inserted_primary_key
-        if primary_key is None:
-            raise ValueError("provider did not return audit event identity")
-        index_links(conn, primary_key[0], links)
+    return values
+
+
+def append(
+    conn: Connection,
+    *,
+    action: str,
+    subject: Reference = None,
+    actor: Reference = None,
+    data: dict[str, Any] | None = None,
+    changes: dict[str, Any] | None = None,
+    correlation_id: str | None = None,
+    references: Iterable[Reference] = (),
+    context: dict[str, Any] | None = None,
+    key: Key | None = None,
+) -> None:
+    """Insert one event in the caller's transaction, using the shared event builder."""
+    values = build_values(
+        action=action,
+        subject=subject,
+        actor=actor,
+        data=data,
+        changes=changes,
+        correlation_id=correlation_id,
+        references=references,
+        context=context,
+        key=key,
+    )
+    insert_event(conn, values)
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -341,5 +380,7 @@ def history(
     if related_to is not None:
         stmt = stmt.where(related_predicate(related_to))
     if since is not None:
-        stmt = stmt.where(_audits.c.created_at >= since)
+        from .event_format import utc
+
+        stmt = stmt.where(_audits.c.created_at >= utc(since).replace(tzinfo=None))
     return [_row_to_dict(row) for row in conn.execute(stmt).all()]

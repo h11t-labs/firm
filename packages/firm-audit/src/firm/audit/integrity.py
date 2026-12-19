@@ -389,6 +389,22 @@ def seal_mac_input(
     )
 
 
+def s3_event_mac_input(envelope: bytes) -> bytes:
+    """Canonical message for one S3 event: its canonical envelope bytes without ``sig``.
+
+    The envelope (stream, id, every event field, provenance) is already canonical JSON, so it is
+    framed as one length-prefixed field behind a domain tag that keeps it apart from the row and
+    seal recipes. The object key is not included: the reader ties content to its key path, and a
+    restore legitimately copies an event under another prefix.
+    """
+    return CANON_VERSION + _field("s3-event") + _field(envelope.decode("utf-8"))
+
+
+def s3_event_mac(key: Key, envelope: bytes) -> str:
+    """Hex ``HMAC-SHA256`` over :func:`s3_event_mac_input` — an S3 event's signature."""
+    return HmacSigner(key).sign(s3_event_mac_input(envelope))
+
+
 def floor_mac(key: Key, *, through_id: int, retired_at: datetime, key_id: str) -> str:
     """Sign one append-only retirement-floor advance, including its signer id."""
     return HmacSigner(key).sign(
@@ -484,3 +500,28 @@ def new_ulid(now: datetime | None = None) -> str:
     epoch_ms = int(moment.timestamp() * 1000) & ((1 << _TIMESTAMP_BITS) - 1)
     value = (epoch_ms << _RANDOM_BITS) | secrets.randbits(_RANDOM_BITS)
     return _encode_crockford(value, _ULID_LENGTH)
+
+
+class EntryIds:
+    """Monotonic ULIDs for events prepared by one log, including backdated imports."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self._lock = threading.Lock()
+        self._last = -1
+        self._pid = 0
+
+    def next(self) -> str:
+        import os
+        import time
+
+        with self._lock:
+            pid = os.getpid()
+            stamp = time.time_ns() // 1_000_000
+            if pid != self._pid or stamp > self._last >> _RANDOM_BITS:
+                self._last = (stamp << _RANDOM_BITS) | secrets.randbits(_RANDOM_BITS)
+                self._pid = pid
+            else:
+                self._last += 1
+            return _encode_crockford(self._last, _ULID_LENGTH)

@@ -14,6 +14,7 @@ from firm._core.clock import now_utc
 from firm._core.database import transaction
 from firm.audit import AuditLog, schema
 from firm.audit.retention import RetentionLoop
+from firm.audit.storage.base import RetryableConflict
 
 _SECRET = "retention-secret-key-padding-0123456789"  # noqa: S105
 _SEAL_SECRET = "retention-seal-key-padding-012345678"  # noqa: S105
@@ -65,6 +66,33 @@ def test_plain_prune_deletes_only_old_rows(db_url: str) -> None:
         assert [row["action"] for row in audit.history()] == ["new"]
     finally:
         audit.close()
+
+
+def test_plain_prune_selects_ids_through_the_created_at_index(db_url: str, at_time) -> None:
+    """Without an archive policy the write transaction reads ids only: never full rows, and never
+    an id-ordered walk over history that has not expired."""
+    with AuditLog(database_url=db_url, max_age=3600.0) as audit:
+        with at_time(now_utc() - timedelta(hours=2)):
+            audit.record("old", data={"payload": "x" * 100})
+        audit.record("new")
+        selects: list[tuple] = []
+
+        def capture(_conn, _cursor, statement, parameters, _context, _many):
+            if statement.startswith("SELECT") and "created_at <" in statement:
+                selects.append((statement, parameters))
+
+        event.listen(audit.engine, "before_cursor_execute", capture)
+        assert audit.retention.run_once() == 1
+        event.remove(audit.engine, "before_cursor_execute", capture)
+
+        (statement, parameters), *rest = selects
+        assert not rest
+        assert statement.split("FROM")[0].split() == ["SELECT", "firm_audit_events.id"]
+        assert "ORDER BY" not in statement
+        if audit.engine.dialect.name == "sqlite":
+            with audit.engine.connect() as conn:
+                plan = conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters).all()
+            assert "USING COVERING INDEX index_firm_audit_events_on_created_at" in plan[0][3]
 
 
 def test_recording_never_triggers_retention(db_url: str) -> None:
@@ -548,7 +576,7 @@ def test_aligned_prune_retries_serialization_failure(db_url: str, at_time, monke
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise OperationalError("prune", {}, RuntimeError("serialization failure"))
+                raise RetryableConflict("serialization failure")
             return original(cutoff)
 
         monkeypatch.setattr(audit.retention, "_run_aligned_once", flaky)
@@ -602,7 +630,7 @@ def test_persistent_serialization_failure_is_reported_not_raised(
         _seal_old(audit, at_time, "old")
 
         def fail(_cutoff):
-            raise OperationalError("prune", {}, RuntimeError("deadlock detected"))
+            raise RetryableConflict("deadlock detected")
 
         monkeypatch.setattr(audit.retention, "_run_aligned_once", fail)
         assert audit.retention.run_once() == 0
@@ -610,3 +638,13 @@ def test_persistent_serialization_failure_is_reported_not_raised(
         assert len(errors) == 1
     finally:
         audit.close()
+
+
+def test_signed_retention_across_seal_pages(db_url, at_time, monkeypatch):
+    monkeypatch.setattr("firm.audit.verify._PAGE", 3)
+    with AuditLog(db_url, mac_key=_SECRET, max_age=3600, grace=0) as log:
+        for i in range(7):
+            _seal_old(log, at_time, f"old.{i}")
+        assert log.verify(full=True).outcome == "ok"
+        assert log.retention.run_once() == 7
+        assert log.verify(full=True).outcome == "ok"

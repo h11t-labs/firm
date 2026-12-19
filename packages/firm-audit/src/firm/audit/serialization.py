@@ -49,6 +49,13 @@ def dump_context(context: dict[str, Any] | None, links: list[dict[str, Any]]) ->
     )
 
 
+def link_pairs(blob: str | None) -> list[tuple[str, str]]:
+    """Extract search keys from linked snapshots on index builds."""
+    if not blob or "references/v1" not in blob:
+        return []
+    return [(ref["type"], ref["id"]) for ref in context_fields(blob)["references"]]
+
+
 def context_fields(blob: str | None) -> dict[str, Any]:
     """Expose the signed snapshot separately from the caller's context."""
     value = load_json(blob)
