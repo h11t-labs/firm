@@ -491,6 +491,19 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 .state-word { display: inline-flex; align-items: center; gap: .4rem; font-size: var(--fs-sm); color: var(--text-2); }
 .state-word.text-warn { color: var(--warn); }
 .barcell .val { margin-right: 1.5rem; }
+.barcell .val.size { min-width: 4.75rem; }
+.nowrap { white-space: nowrap; }
+
+/* Cache: space by key prefix. Same bar and legend as the queue states, but in steps of the accent
+   so no segment borrows a state's meaning (red here would read as "failed"). */
+.statebar i.p1, .dot.p1 { background: var(--accent); }
+.statebar i.p2, .dot.p2 { background: color-mix(in oklab, var(--accent) 62%, var(--bg)); }
+.statebar i.p3, .dot.p3 { background: color-mix(in oklab, var(--accent) 34%, var(--bg)); }
+.statebar i.rest, .dot.rest { background: var(--text-3); }
+.legend.space { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.legend.space > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.legend.space .l { min-width: 0; } .legend.space .l .dot { flex: none; }
+.legend .c { font-size: var(--fs-xs); color: var(--text-2); }
 
 /* -- jobs list --------------------------------------------------------------- */
 .jobs .c-main a { color: var(--text); }

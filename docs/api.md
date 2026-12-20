@@ -158,6 +158,8 @@ from firm.cache import queries
 
 queries.cache_stats(conn)                        # -> {"entries": int, "estimated_size": int}
 queries.cache_recent(conn, limit=50, offset=0)   # -> list[dict]  (id, key, byte_size, created_at)
+queries.cache_entries(conn, limit=50, offset=0, sort="size", descending=True)  # same rows; sort: "created" | "size"
+queries.cache_oldest_created_at(conn)            # -> datetime | None
 # `key` is raw bytes (a cache key is arbitrary bytes — decode it yourself for display);
 # a negative limit/offset raises ValueError.
 ```

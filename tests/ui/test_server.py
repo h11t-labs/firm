@@ -304,18 +304,45 @@ def test_cache_page_size_selector_and_pagination(base_url, seed) -> None:
         seed.cache_entry(key=f"key-{i:02d}".encode())
     status, body = _get(base_url + "/cache")
     assert status == 200
-    assert "Show 50" in body  # cache defaults to 50, like the jobs list
+    assert "Rows per page" in body
+    assert "<summary>25<" in body  # one screenful by default
     assert 'href="/cache?per_page=10">10' in body
-    assert body.count('<td class="mono">key-') == 50
-    assert "<b>1-50</b> of 60" in body
+    assert body.count('<span class="mono cut" title="key-') == 25
+    assert "<b>1-25</b> of 60 entries" in body
     assert 'aria-current="page">1<' in body
     assert 'rel="next"' in body
 
-    status, body = _get(base_url + "/cache?page=2")
+    status, body = _get(base_url + "/cache?page=3")
     assert status == 200
-    assert body.count('<td class="mono">key-') == 10
-    assert "<b>51-60</b> of 60" in body
+    assert body.count('<span class="mono cut" title="key-') == 10
+    assert "<b>51-60</b> of 60 entries" in body
     assert 'rel="prev"' in body
+
+
+def test_cache_sorts_by_size_and_keeps_the_sort_while_paging(base_url, seed) -> None:
+    seed.cache_entry(key=b"small", value=b"v")
+    seed.cache_entry(key=b"large", value=b"v" * 5000)
+    seed.cache_entry(key=b"medium", value=b"v" * 500)
+    _, newest = _get(base_url + "/cache")
+    assert newest.index('title="medium"') < newest.index('title="large"')
+    assert 'aria-sort="descending"><a class="active" href="/cache?dir=asc">Created ↓' in newest
+    assert 'href="/cache?sort=size">Size<' in newest  # a new column starts descending
+
+    _, largest = _get(base_url + "/cache?sort=size")
+    assert (
+        largest.index('title="large"')
+        < largest.index('title="medium"')
+        < largest.index('title="small"')
+    )
+    assert 'href="/cache?sort=size&dir=asc">Size ↓' in largest  # a second click flips it
+    assert 'href="/cache?sort=size&per_page=10">10' in largest  # page size keeps the sort
+
+    _, smallest = _get(base_url + "/cache?sort=size&dir=asc")
+    assert smallest.index('title="small"') < smallest.index('title="large"')
+
+    status, fallback = _get(base_url + "/cache?sort=nonsense&dir=sideways")
+    assert status == 200  # unknown values fall back to newest first, not an error
+    assert fallback.index('title="medium"') < fallback.index('title="large"')
 
 
 def test_channel_top_and_messages_paginate_independently(base_url, seed) -> None:

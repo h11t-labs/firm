@@ -1,20 +1,28 @@
 {% extends "layout.html" %}
 {% block content %}
-<h1>Cache</h1>
-<div class="cards">
-{% for card in cards %}<Card label={{ card.label }} number={{ card.number }} state={{ card.state }} href={{ card.href }} failed={{ card.failed }} />{% endfor %}
-</div>
-<Section title="Recent entries"><div class="actions"><PageSize current={{ per_page }} options={{ pagesize }} /><form class="inline" method="post" action="{{ urls.prefix }}/cache/clear"{{ confirm("Clear all cache entries? This cannot be undone.") }}><button class="danger">{{ icons.trash }}Clear all</button></form></div></Section>
-{% if entries %}
-<div class="tw"><table><tr><th>Key</th><th>Size</th><th></th><th>Created</th></tr>
-{% for e in entries %}
-<tr><td class="mono">{{ e.key }}</td>
-<td class="mono secondary tnum">{{ e.byte_size | filesize }}</td>
-<td class="cell-bar"><Bar pct={{ e.bar_pct }} /></td>
-<td class="secondary"><When value={{ e.created_at }} /></td></tr>
+<div class="titlebar"><div><h1>Cache{% if backend %}<Tag text={{ backend }} />{% endif %}</h1><p class="lede">{{ summary }}</p></div>
+{% if total %}<form class="inline" method="post" action="{{ urls.prefix }}/cache/clear"{{ confirm("Clear all cache entries? This cannot be undone.") }}><button class="danger">{{ icons.trash }}Clear all entries</button></form>{% endif %}</div>
+{% if total %}
+{% if space %}
+<section>
+<div class="sec"><h2>Where the space goes</h2><span class="note">by key prefix{% if space_partial %} · largest {{ space_partial | num }} entries only{% endif %}</span></div>
+<div class="statebar" aria-hidden="true">{% for s in space %}<i class="{{ s.cls }}" style="--n:{{ s.bytes }}"></i>{% endfor %}</div>
+<div class="legend space">
+{% for s in space %}<div><span class="l"><span class="dot {{ s.cls }}"></span><span class="cut{{ " mono" if s.mono else "" }}" title="{{ s.label }}">{{ s.label }}</span></span><span class="n">{{ s.bytes | filesize }}</span><span class="c">{{ s.count | num }} {{ "entry" if s.count == 1 else "entries" }}</span></div>
 {% endfor %}
-</table></div>
-<Pagination nav={{ pagination }} />
+</div>
+</section>
+{% endif %}
+<Section title="Entries" />
+<div class="tw"><table class="fixed" style="min-width:560px"><thead><tr><th scope="col" style="width:58%">Key</th><th scope="col" style="width:28%" aria-sort="{{ sort_size.aria }}"><a class="{{ "active" if sort_size.active else "" }}" href="{{ sort_size.href }}">Size{% if sort_size.arrow %} {{ sort_size.arrow }}{% endif %}</a></th><th scope="col" style="width:14%" aria-sort="{{ sort_created.aria }}"><a class="{{ "active" if sort_created.active else "" }}" href="{{ sort_created.href }}">Created{% if sort_created.arrow %} {{ sort_created.arrow }}{% endif %}</a></th></tr></thead>
+<tbody>
+{% for e in entries %}
+<tr><th scope="row"><span class="mono cut" title="{{ e.key }}">{{ e.key }}</span></th>
+<td><div class="barcell"><Bar pct={{ e.bar_pct }} /><span class="secondary tnum val size">{{ e.byte_size | filesize }}</span></div></td>
+<td class="secondary nowrap"><When value={{ e.created_at }} /></td></tr>
+{% endfor %}
+</tbody></table></div>
+<Pagination nav={{ pagination }} noun="entries" sizes={{ pagesize }} per_page={{ per_page }} />
 {% else %}
 <Empty text="No cache entries." />
 {% endif %}

@@ -18,6 +18,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   The error line needs a `firm-queue` release whose `jobs_by_state` returns `error`; with an older
   one the row simply shows no error.
   Long class and queue names are cut with an ellipsis instead of pushing the actions off-screen.
+- The cache tab is redesigned. It opens with one sentence (entries, estimated size, average,
+  oldest entry) and **Where the space goes**: the cache split by key prefix, read from the 1,000
+  largest entries and labelled as such when the cache holds more. Entries are one line each with
+  long keys cut, sortable by size or age from the column headers, 25 per page by default.
+  These views need a `firm-cache` release with `cache_entries` and `cache_oldest_created_at`.
 - One pager everywhere: range, page numbers and Previous / Next. On job lists it also holds the
   rows-per-page choice.
 - Flatter styling: tables sit on the page without boxes, buttons are outlined, destructive

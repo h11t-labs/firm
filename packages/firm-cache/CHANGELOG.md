@@ -6,6 +6,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Added
+
+- `queries.cache_entries(conn, limit, offset, sort=..., descending=...)`: a page of entries newest
+  or oldest first (`sort="created"`) or largest or smallest first (`sort="size"`), both
+  index-backed. `queries.CACHE_SORTS` names the accepted orders.
+- `queries.cache_oldest_created_at(conn)`: when the oldest entry still in the cache was written.
+
 ## [1.2.0] - 2026-12-03
 
 ### Security

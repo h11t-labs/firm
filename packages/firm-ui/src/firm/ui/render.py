@@ -815,11 +815,30 @@ def job_page(
 # -- cache page --------------------------------------------------------------------------------
 
 
-CACHE_DEFAULT_PER_PAGE = 50
+CACHE_DEFAULT_PER_PAGE = 25
 
 
-def _cache_href(urls: Urls, *, page: int = 1, per_page: int = CACHE_DEFAULT_PER_PAGE) -> str:
+CACHE_DEFAULT_SORT = "created"
+# How many of the largest entries "Where the space goes" reads. A cache key is arbitrary bytes
+# with no index on its text, so prefixes are grouped here, over a bounded read.
+CACHE_SPACE_SAMPLE = 1000
+_CACHE_SPACE_GROUPS = 3
+_KEY_SEGMENT = re.compile(r"[^/:]+[/:]")
+
+
+def _cache_href(
+    urls: Urls,
+    *,
+    page: int = 1,
+    per_page: int = CACHE_DEFAULT_PER_PAGE,
+    sort: str = CACHE_DEFAULT_SORT,
+    descending: bool = True,
+) -> str:
     params = {}
+    if sort != CACHE_DEFAULT_SORT:
+        params["sort"] = sort
+    if not descending:
+        params["dir"] = "asc"
     if page > 1:
         params["page"] = str(page)
     if per_page != CACHE_DEFAULT_PER_PAGE:
@@ -828,11 +847,78 @@ def _cache_href(urls: Urls, *, page: int = 1, per_page: int = CACHE_DEFAULT_PER_
     return urls.path(f"/cache{query}")
 
 
+def key_prefix(key: bytes) -> str | None:
+    """The namespace a cache key belongs to, for grouping: its leading ``/``- or ``:``-separated
+    segment, plus the second when that names a collection rather than an id (no digits) and more
+    follows — ``views/products/17/variants`` is ``views/products/``, ``user:42:profile`` is
+    ``user:``. ``None`` for a key that is not UTF-8 text or has no separator."""
+    try:
+        text = key.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    segments = _KEY_SEGMENT.findall(text)
+    if not segments:
+        return None
+    if len(segments) >= 2 and not any(ch.isdigit() for ch in segments[1]):
+        return segments[0] + segments[1]
+    return segments[0]
+
+
+def _cache_space(largest: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Entries grouped by key prefix for the space bar: the biggest prefixes by bytes, then
+    everything else (smaller prefixes and keys without one) as the last segment."""
+    groups: dict[str, list[int]] = {}
+    rest = [0, 0]
+    for entry in largest:
+        prefix = key_prefix(entry["key"])
+        bucket = rest if prefix is None else groups.setdefault(prefix, [0, 0])
+        bucket[0] += entry["byte_size"]
+        bucket[1] += 1
+    ranked = sorted(groups.items(), key=lambda item: (-item[1][0], item[0]))
+    for _, (size, count) in ranked[_CACHE_SPACE_GROUPS:]:
+        rest[0] += size
+        rest[1] += count
+    segments = [
+        {"label": prefix, "cls": f"p{i}", "bytes": size, "count": count, "mono": True}
+        for i, (prefix, (size, count)) in enumerate(ranked[:_CACHE_SPACE_GROUPS], start=1)
+    ]
+    if rest[1]:
+        segments.append(
+            {
+                "label": "everything else",
+                "cls": "rest",
+                "bytes": rest[0],
+                "count": rest[1],
+                "mono": False,
+            }
+        )
+    return segments
+
+
+def _cache_summary(stats: dict[str, int], oldest: datetime | None) -> str:
+    count = stats["entries"]
+    if not count:
+        return "No entries."
+    noun = "entry" if count == 1 else "entries"
+    text = f"{_num(count)} {noun} using about {_bytes(stats['estimated_size'])}"
+    if count > 1:
+        text += f", {_bytes(stats['estimated_size'] / count)} on average"
+    text += "."
+    if oldest is not None:
+        text += f" Oldest entry {_reltime(oldest)}."
+    return text
+
+
 def cache_page(
     parts: list[str],
     stats: dict[str, int],
     entries: list[dict[str, Any]],
     *,
+    largest: list[dict[str, Any]] | None = None,
+    oldest: datetime | None = None,
+    sort: str = CACHE_DEFAULT_SORT,
+    descending: bool = True,
+    backend: str | None = None,
     page: int = 1,
     per_page: int = CACHE_DEFAULT_PER_PAGE,
     refresh: int = 10,
@@ -840,17 +926,35 @@ def cache_page(
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
-    cards = [
-        _card("entries", _num(stats["entries"])),
-        _card("est. size", _bytes(stats["estimated_size"])),
-        _card(
-            "avg / entry",
-            _bytes(stats["estimated_size"] / stats["entries"]) if stats["entries"] else "—",
-        ),
-    ]
+    """The cache tab. ``entries`` is the page being listed (keys already decoded for display);
+    ``largest`` is up to ``CACHE_SPACE_SAMPLE`` of the biggest entries with their raw ``bytes``
+    keys, which the space-by-prefix bar is built from."""
     max_b = max((e["byte_size"] for e in entries), default=0) or 1
     for e in entries:
         e["bar_pct"] = _bar_pct(e["byte_size"], max_b)
+    largest = largest or []
+
+    def sort_link(column: str) -> dict[str, Any]:
+        active = sort == column
+        # A second click on the active column flips it; a new column starts descending.
+        return {
+            # Already URL-encoded, like the pager's links: Markup keeps "&" from being re-escaped.
+            "href": Markup(
+                _cache_href(
+                    urls,
+                    per_page=per_page,
+                    sort=column,
+                    descending=not descending if active else True,
+                )
+            ),
+            "active": active,
+            "arrow": ("↓" if descending else "↑") if active else "",
+            "aria": ("descending" if descending else "ascending") if active else "none",
+        }
+
+    def page_href(p: int) -> str:
+        return _cache_href(urls, page=p, per_page=per_page, sort=sort, descending=descending)
+
     return _render(
         "cache.html",
         title="Cache",
@@ -860,13 +964,21 @@ def cache_page(
         request_path=request_path,
         theme=theme,
         urls=urls,
-        cards=cards,
+        backend=backend,
+        summary=_cache_summary(stats, oldest),
+        space=_cache_space(largest),
+        # Above the sample the bar covers only the largest entries, and says so.
+        space_partial=len(largest) if stats["entries"] > len(largest) else None,
         entries=entries,
+        total=stats["entries"],
+        sort_size=sort_link("size"),
+        sort_created=sort_link("created"),
         per_page=per_page,
-        pagination=_pagination(
-            page, per_page, stats["entries"], lambda p: _cache_href(urls, page=p, per_page=per_page)
+        pagination=_pagination(page, per_page, stats["entries"], page_href),
+        pagesize=_pagesize_options(
+            per_page,
+            lambda p: _cache_href(urls, per_page=p, sort=sort, descending=descending),
         ),
-        pagesize=_pagesize_options(per_page, lambda p: _cache_href(urls, per_page=p)),
     )
 
 

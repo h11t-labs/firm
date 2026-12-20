@@ -373,6 +373,8 @@ class _Handler:
                 return self._cache(
                     max(1, _to_int(params.get("page", ["1"])[0], 1)),
                     params.get("per_page", [None])[0],
+                    params.get("sort", [None])[0],
+                    params.get("dir", [None])[0],
                 )
             if path == "/channels" and dash.channel is not None:
                 return self._channels(
@@ -603,10 +605,15 @@ class _Handler:
             )
         )
 
-    def _cache(self, page: int, per_page: str | None) -> UIResponse:
+    def _cache(
+        self, page: int, per_page: str | None, sort: str | None, direction: str | None
+    ) -> UIResponse:
         dash = self.dash
         assert dash.cache is not None
         per_page_n = self._per_page(per_page, render.CACHE_DEFAULT_PER_PAGE)
+        # An unknown sort or direction falls back to the default rather than erroring.
+        sort_key = sort if sort in cache_queries.CACHE_SORTS else render.CACHE_DEFAULT_SORT
+        descending = direction != "asc"
         with dash.cache.connect() as conn:
             stats = cache_queries.cache_stats(conn)
             page = _clamp_page(page, stats["entries"], per_page_n)
@@ -615,8 +622,18 @@ class _Handler:
                 dash.parts,
                 stats,
                 _decode_rows(
-                    cache_queries.cache_recent(conn, limit=per_page_n, offset=offset), "key"
+                    cache_queries.cache_entries(
+                        conn, limit=per_page_n, offset=offset, sort=sort_key, descending=descending
+                    ),
+                    "key",
                 ),
+                largest=cache_queries.cache_entries(
+                    conn, limit=render.CACHE_SPACE_SAMPLE, sort="size"
+                ),
+                oldest=cache_queries.cache_oldest_created_at(conn),
+                sort=sort_key,
+                descending=descending,
+                backend=render.backend_label(dash.cache.dialect.name),
                 page=page,
                 per_page=per_page_n,
                 refresh=self._refresh_seconds("cache"),
