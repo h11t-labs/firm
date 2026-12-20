@@ -55,10 +55,17 @@ class S3Queue(Publications, Groups):
         endpoint_url: str | None = None,
         lease_seconds: float = 300,
         keep_results: bool = False,
+        max_publishers: int | None = None,
         on_error: Callable[[BaseException], None] = default_on_error,
     ) -> None:
         if not name or not math.isfinite(lease_seconds) or lease_seconds <= 0:
             raise ValueError("queue name and positive lease duration required")
+        if max_publishers is not None and (type(max_publishers) is not int or max_publishers < 1):
+            raise ValueError("max_publishers must be a positive integer")
+        self.max_publishers = max_publishers
+        self._publishing = 0
+        self._rejected = 0
+        self._admission = threading.Lock()
         self.lease = timedelta(seconds=lease_seconds)
         if not self.lease:
             raise ValueError("lease duration too short")

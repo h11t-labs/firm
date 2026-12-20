@@ -98,3 +98,34 @@ def test_dashboard_results_and_pause():
     assert post("1/forget") == 303
     with pytest.raises(KeyError):
         q.result(1)
+
+
+def test_local_backpressure_rejects_before_upload_then_recovers():
+    from threading import Event
+
+    client = MemoryS3()
+    q = S3Queue("b", client=client, max_publishers=1)
+    work = job()(lambda: None)
+    entered, resume = Event(), Event()
+
+    def stall(*args):
+        entered.set()
+        assert resume.wait(10)
+        raise TimeoutError
+
+    with patch.object(q, "_prepare", side_effect=stall), ThreadPoolExecutor(1) as pool:
+        first = pool.submit(q.enqueue, work)
+        try:
+            assert entered.wait(5)
+            before = client.request_count
+            with pytest.raises(BlockingIOError):
+                q.enqueue_many([(work, (), {})])
+            assert client.request_count == before
+            assert q.publisher_status() == {"active": 1, "limit": 1, "rejected": 1}
+        finally:
+            resume.set()
+        with pytest.raises(TimeoutError):
+            first.result()
+    assert q.enqueue(work) == 1
+    app = DashboardApp(build_dashboard(queue_s3=q))
+    assert b"Local publishers 0 / 1" in app.handle(UIRequest("GET", "/s3/queue")).body

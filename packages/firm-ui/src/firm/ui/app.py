@@ -576,6 +576,9 @@ class _Handler:
                 name=getattr(source, "name", ""),
                 retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
                 page=source.inspect_page(cursor),
+                publishers=self.dash.queue_s3.publisher_status()
+                if kind == "queue" and self.dash.queue_s3
+                else {},
                 paused=self.dash.queue_s3.paused()
                 if kind == "queue" and self.dash.queue_s3
                 else False,

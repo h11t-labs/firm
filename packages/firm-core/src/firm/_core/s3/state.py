@@ -46,7 +46,9 @@ class Documents:
         self.root = f"{self.store.prefix}{kind}/{self.version}/"
 
     def _read(self, key: str) -> tuple[Document, str | None]:
-        current = self.store.read_tagged(key)
+        return self._decode(key, self.store.read_tagged(key))
+
+    def _decode(self, key: str, current: tuple[bytes, str] | None) -> tuple[Document, str | None]:
         if current is None:
             return {}, None
         if current[0] == b"" and isinstance(self, Paged):
@@ -58,8 +60,8 @@ class Documents:
 
     def _change(self, key: str, edit: Callable[[Document], tuple[bool, T]]) -> T:
         """Replay a side-effect-free edit only after a definite conditional conflict."""
+        doc, tag = self._read(key)
         for attempt in range(32):
-            doc, tag = self._read(key)
             dirty, result = edit(doc)
             if not dirty:
                 return result
@@ -70,10 +72,12 @@ class Documents:
                 return result
             # A client may retry a committed PUT and surface its second attempt's
             # precondition failure. Reconcile this revision before replaying.
+            time.sleep(random.uniform(0, min(0.001 * 2**attempt, 0.1)))
             saved = self.store.read_tagged(key)
             if data and saved is not None and saved[0] == data:
                 return result
-            time.sleep(random.uniform(0, min(0.001 * 2**attempt, 0.1)))
+            # Reuse the winner for the next conditional edit across cache, queue and channel.
+            doc, tag = self._decode(key, saved)
         raise ObjectConflict("S3 state remained busy after 32 conditional writes")
 
     def _directory(self, cursor: str, limit: int) -> tuple[list[str], str]:

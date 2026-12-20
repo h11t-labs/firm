@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -20,6 +21,19 @@ Invocation = tuple[Job, tuple[Any, ...], dict[str, Any]]
 class Publications(Paged):
     key: str
     _payloads: str
+    max_publishers: int | None
+    _admission: threading.Lock
+    _publishing: int
+    _rejected: int
+
+    def publisher_status(self) -> Document:
+        """Local admission counters, independent of stored queue depth."""
+        with self._admission:
+            return {
+                "active": self._publishing,
+                "limit": self.max_publishers,
+                "rejected": self._rejected,
+            }
 
     def _prepare(
         self, when: datetime, job: Job, args: tuple[Any, ...], kwargs: dict[str, Any]
@@ -52,6 +66,20 @@ class Publications(Paged):
     ) -> list[int]:
         if not 1 <= len(calls) <= PAGE_SIZE:
             raise ValueError(f"batch must contain 1 to {PAGE_SIZE} jobs")
+        with self._admission:
+            if self.max_publishers is not None and self._publishing >= self.max_publishers:
+                self._rejected += 1
+                raise BlockingIOError("S3 queue publisher limit reached before submission")
+            self._publishing += 1
+        try:
+            return self._publish_admitted(calls, when, cron)
+        finally:
+            with self._admission:
+                self._publishing -= 1
+
+    def _publish_admitted(
+        self, calls: Sequence[Invocation], when: datetime, cron: tuple[str, str, str] | None
+    ) -> list[int]:
         prepared = [self._prepare(when, *call) for call in calls]
         page = self._latest(self.key)
         for _ in range(64):
