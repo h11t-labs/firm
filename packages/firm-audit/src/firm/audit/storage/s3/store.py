@@ -7,6 +7,7 @@ from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from threading import Lock
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -73,6 +74,8 @@ class S3Storage:
     ) -> None:
         self.verifier: Verifier | None = None
         self._closed = False
+        self._batch_lock = Lock()
+        self._batch_counts = {"active": 0, "grouped": 0, "fallback": 0, "errors": 0}
         if log_id is not None and stream is not None:
             raise ValueError("pass either log_id or stream, not both")
         identifier = log_id if log_id is not None else stream
@@ -320,6 +323,44 @@ class S3Storage:
             stage(conn, self.stream, self.outbox_destination, prepared.body)
             return None
         return self.write(prepared)
+
+    def batch_status(self) -> dict[str, int]:
+        """Local explicit batch calls since this adapter was opened."""
+        with self._batch_lock:
+            return self._batch_counts.copy()
+
+    def write_many(self, events: Sequence[PreparedEvent]) -> list[Receipt]:
+        """Retry the entire original input on uncertainty. A fallback can partially commit."""
+        from ..models import MAX_BATCH_BYTES
+        from .journal import BATCH_SIZE
+
+        batch = tuple(events)
+        if (
+            not 1 <= len(batch) <= BATCH_SIZE
+            or sum(len(e.body.encode()) for e in batch) > MAX_BATCH_BYTES
+        ):
+            raise ValueError("batch exceeds S3 page bounds or is empty")
+        with self._batch_lock:
+            self._batch_counts["active"] += 1
+        outcome = "errors"
+        try:
+            receipts = self.journal.append_group(batch)
+            if receipts is None:
+                receipts = [self.write(event) for event in batch]
+                outcome = "fallback"
+            else:
+                outcome = "grouped"
+            return receipts
+        except ValueError:
+            raise
+        except Exception as exc:
+            from ...prepared import UnknownBatchOutcome
+
+            raise UnknownBatchOutcome(batch) from exc
+        finally:
+            with self._batch_lock:
+                self._batch_counts["active"] -= 1
+                self._batch_counts[outcome] += 1
 
     def write(self, prepared: PreparedEvent) -> Receipt:
         """Publish exact prepared bytes; preserve the retry token on ambiguous failures."""

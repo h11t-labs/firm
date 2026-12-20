@@ -20,6 +20,9 @@ run_case() {
   esac
   uv run python -m benchmarks --backend "$backend" "$@" | tee "results/$backend-$scenario.jsonl"
 }
+if [[ $backend == minio || $backend == rustfs ]]; then
+  uv run python -m benchmarks.segments --backend "$backend" | tee "results/$backend-segments.jsonl"
+fi
 case "$profile" in
   smoke) run_case smoke --items 20 --workers 1 4 --maintenance --max-p99-ms 30000 ;;
   nightly|weekly|release)

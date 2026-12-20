@@ -4,6 +4,10 @@
 <h1>Audit</h1>
 {% if source %}<Source view={{ source }} />{% endif %}
 {% if integrity_view %}<Integrity view={{ integrity_view }} />{% endif %}
+{% if source and source.batches %}
+{% set batches = source.batches %}
+<p class="secondary">Local S3 batch calls · {{ batches.active }} active · {{ batches.grouped }} grouped · {{ batches.fallback }} individual fallback · {{ batches.errors }} errors</p>
+{% endif %}
 <div class="cards">
 {% for card in cards %}<Card label={{ card.label }} number={{ card.number }} state={{ card.state }} href={{ card.href }} failed={{ card.failed }} />{% endfor %}
 </div>

@@ -178,3 +178,11 @@ def test_public_lookup(log: AuditLog) -> None:
     event = log.get(ident)
     assert event["action"] == "posted" and event["data"] == {"amount": 100}
     assert log.get(ident + 1) is None
+
+
+def test_grouped_retry_preserves_receipts_and_history(log: AuditLog) -> None:
+    group = [log.prepare(name, actor=("User", 3)) for name in ("created", "updated")]
+    locators = log.write_many(group)
+    assert log.write_many(group) == locators
+    assert [log.get(item)["action"] for item in locators] == ["created", "updated"]
+    assert [row["action"] for row in log.history(actor=("User", 3))] == ["updated", "created"]

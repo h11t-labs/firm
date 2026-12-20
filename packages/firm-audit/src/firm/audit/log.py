@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import os
 import warnings
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -275,6 +275,14 @@ class AuditLog:
     def write(self, prepared: PreparedEvent) -> int | Receipt:
         """Persist frozen bytes idempotently; return the SQL id or S3 object receipt."""
         return self.storage.write(prepared)
+
+    def write_many(self, events: Sequence[PreparedEvent]) -> list[int | Receipt]:
+        """Write prepared events with individual receipts. No all-or-nothing guarantee."""
+        from .storage.s3 import S3Storage
+
+        if isinstance(self.storage, S3Storage):
+            return list(self.storage.write_many(events))
+        return [self.write(event) for event in events]
 
     def get(self, locator: int | Receipt | str) -> dict[str, Any] | None:
         """Fetch an event by id, or an S3 receipt/key when using object storage."""

@@ -550,6 +550,21 @@ Nightly and longer profiles include this workload. Weekly runs also exercise a s
 30-minute audit soak. For overload tests repeat at twice and five times the measured
 sustainable rate. Keep a fixed payload and comparable hosts when comparing providers.
 
+## S3 publication experiments
+
+Run `python -m benchmarks.segments --backend memory --items 512 --batch 64` or
+use the disposable RustFS or MinIO fixture. Compare the same prepared signed events
+under individual and grouped v1 writes. The two independent experimental protocols
+use a separate prefix. Slots commit by create-only PUT. Manifest writers upload a
+content-addressed segment before conditionally moving the head. A new client checks
+the committed sequence after each run. Each latency sample covers one input group.
+
+The segment experiments omit v1 search projections, seals, archive and lifecycle
+processing. Their cold identity index rebuild traverses every committed segment.
+Use the separate reconciliation phase to measure this cost. Publication alone cannot
+establish feature parity or production throughput. Neither prototype is selectable
+as a storage backend.
+
 
 
 ================================================================================
@@ -5021,6 +5036,23 @@ entry keeps its coordinate and digest after pruning. Replaying it returns the or
 receipt without restoring the event. An interrupted write can leave an unpublished body
 until you retry it. Keep the token durably until the write succeeds.
 
+### Explicit grouped writes
+
+Prepare the input once and persist the exact prepared bytes upstream for replay.
+Pass a sequence of 1–256 distinct prepared events to `log.write_many(events)`.
+The combined encoded input must fit the archive batch byte limit (16 MiB less 64 KiB).
+Receipts follow input order. The existing per-event bodies, markers and tickets remain
+authoritative for their respective purposes. A group that fits a fresh range can share
+one conditional page update. Retries, contention and groups crossing a partially filled
+page can fall back to individual writes. **A group is not an atomic transaction.**
+
+On `UnknownBatchOutcome`, retry the full `exception.events` with the original identities.
+Even a later validation conflict during individual fallback can leave earlier entries
+committed. Do not prepare replacement events after an uncertain response. Unlike an
+outbox this API cannot join a business transaction. Normal `record()` calls are unchanged.
+The S3 dashboard counts grouped, fallback, active and failed batch calls on its own
+adapter. Each other process has independent counters.
+
 ### Recording inside your transaction
 
 ```python
@@ -6789,8 +6821,8 @@ Database URLs come from `--database-url` or the `FIRM_*_DATABASE_URL` env vars. 
 
 ## Optional S3 audit and archival APIs
 
-`firm.audit` exports `AuditLog`, `SqlStorage`, `S3Storage`, `Storage`, `PreparedEvent` and
-`UnknownEventOutcome`; archives live in `firm.audit.archive`. Importing `firm.audit` loads no boto3;
+`firm.audit` exports `AuditLog`, `SqlStorage`, `S3Storage`, `Storage`, `PreparedEvent`,
+`UnknownBatchOutcome` and `UnknownEventOutcome`; archives live in `firm.audit.archive`. Importing `firm.audit` loads no boto3;
 `S3Storage` and archives need `firm-audit[s3]`.
 
 - `firm.audit.AuditLog(database_url=None, *, engine=None, storage=None, ...)` selects persistence with a `Storage` adapter. Without `storage`, the existing SQL shorthand remains supported. Keys, sealing, verification and retention options always belong to this one log; `storage` cannot be combined with `database_url` or `engine`.
@@ -6798,6 +6830,7 @@ Database URLs come from `--database-url` or the `FIRM_*_DATABASE_URL` env vars. 
 - `firm.audit.S3Storage(bucket, log_id=None, *, stream=None, prefix="firm-audit", region=None, endpoint_url=None, client=None, workers=16, lease_ttl=300.0, lease_wait=5.0)` stores the same events and integrity records in S3. Pass exactly one UUID using `log_id` or its compatibility alias `stream`. The bucket must already exist.
 - `AuditLog.record(action, *, subject=None, actor=None, data=None, changes=None, correlation_id=None, references=(), context=None, conn=None) -> Receipt | None`. SQL keeps its `None` return; S3 returns a receipt for direct writes. A supplied connection joins the SQL transaction, or stages an S3 event in its outbox (`firm_audit_s3_outbox`).
 - `AuditLog.prepare(action, *, subject=None, actor=None, data=None, changes=None, correlation_id=None, references=(), context=None, created_at=None, provenance=None) -> PreparedEvent`; `write(prepared) -> int | Receipt` is idempotent per body and returns the SQL id or S3 receipt. Ambiguous S3 failures raise `UnknownEventOutcome` carrying `.prepared`.
+- `AuditLog.write_many(events) -> list[int | Receipt]` accepts prepared events in input order. SQL writes individually. S3 can combine publication on one page. Groups can partially commit. Retry the original `UnknownBatchOutcome.events` after ambiguous S3 failures.
 - `AuditLog.history(*, related_to=None, subject=None, subject_type=None, subject_id=None, actor=None, actor_type=None, actor_id=None, action=None, correlation_id=None, since=None, limit=100) -> list[dict]`; `get(id) -> dict | None`; `import_provenance(id) -> dict | None`. S3 also accepts an object key or `Receipt` in `get()`.
 - `AuditLog(..., outbox_engine=None, outbox_interval=5.0, create_outbox=True)` optionally relays committed S3 events in the background; `flush_outbox(engine, *, limit=1000) -> int` runs it explicitly. SQL writes already join their caller's transaction and need no relay.
 - `firm.audit.PreparedEvent(body)` with property `entry_id`; `firm.audit.storage.StorageBusy` reports a busy maintenance lease. Retry envelopes freeze timestamps, typed JSON strings and signatures before persistence.

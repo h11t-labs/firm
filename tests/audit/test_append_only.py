@@ -17,6 +17,7 @@ def test_public_api_has_no_update_or_delete() -> None:
         "S3Storage",
         "SqlStorage",
         "Storage",
+        "UnknownBatchOutcome",
         "UnknownEventOutcome",
         "__version__",
         "record",

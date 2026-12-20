@@ -312,8 +312,8 @@ Database URLs come from `--database-url` or the `FIRM_*_DATABASE_URL` env vars. 
 
 ## Optional S3 audit and archival APIs
 
-`firm.audit` exports `AuditLog`, `SqlStorage`, `S3Storage`, `Storage`, `PreparedEvent` and
-`UnknownEventOutcome`; archives live in `firm.audit.archive`. Importing `firm.audit` loads no boto3;
+`firm.audit` exports `AuditLog`, `SqlStorage`, `S3Storage`, `Storage`, `PreparedEvent`,
+`UnknownBatchOutcome` and `UnknownEventOutcome`; archives live in `firm.audit.archive`. Importing `firm.audit` loads no boto3;
 `S3Storage` and archives need `firm-audit[s3]`.
 
 - `firm.audit.AuditLog(database_url=None, *, engine=None, storage=None, ...)` selects persistence with a `Storage` adapter. Without `storage`, the existing SQL shorthand remains supported. Keys, sealing, verification and retention options always belong to this one log; `storage` cannot be combined with `database_url` or `engine`.
@@ -321,6 +321,7 @@ Database URLs come from `--database-url` or the `FIRM_*_DATABASE_URL` env vars. 
 - `firm.audit.S3Storage(bucket, log_id=None, *, stream=None, prefix="firm-audit", region=None, endpoint_url=None, client=None, workers=16, lease_ttl=300.0, lease_wait=5.0)` stores the same events and integrity records in S3. Pass exactly one UUID using `log_id` or its compatibility alias `stream`. The bucket must already exist.
 - `AuditLog.record(action, *, subject=None, actor=None, data=None, changes=None, correlation_id=None, references=(), context=None, conn=None) -> Receipt | None`. SQL keeps its `None` return; S3 returns a receipt for direct writes. A supplied connection joins the SQL transaction, or stages an S3 event in its outbox (`firm_audit_s3_outbox`).
 - `AuditLog.prepare(action, *, subject=None, actor=None, data=None, changes=None, correlation_id=None, references=(), context=None, created_at=None, provenance=None) -> PreparedEvent`; `write(prepared) -> int | Receipt` is idempotent per body and returns the SQL id or S3 receipt. Ambiguous S3 failures raise `UnknownEventOutcome` carrying `.prepared`.
+- `AuditLog.write_many(events) -> list[int | Receipt]` accepts prepared events in input order. SQL writes individually. S3 can combine publication on one page. Groups can partially commit. Retry the original `UnknownBatchOutcome.events` after ambiguous S3 failures.
 - `AuditLog.history(*, related_to=None, subject=None, subject_type=None, subject_id=None, actor=None, actor_type=None, actor_id=None, action=None, correlation_id=None, since=None, limit=100) -> list[dict]`; `get(id) -> dict | None`; `import_provenance(id) -> dict | None`. S3 also accepts an object key or `Receipt` in `get()`.
 - `AuditLog(..., outbox_engine=None, outbox_interval=5.0, create_outbox=True)` optionally relays committed S3 events in the background; `flush_outbox(engine, *, limit=1000) -> int` runs it explicitly. SQL writes already join their caller's transaction and need no relay.
 - `firm.audit.PreparedEvent(body)` with property `entry_id`; `firm.audit.storage.StorageBusy` reports a busy maintenance lease. Retry envelopes freeze timestamps, typed JSON strings and signatures before persistence.

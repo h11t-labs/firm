@@ -124,6 +124,23 @@ entry keeps its coordinate and digest after pruning. Replaying it returns the or
 receipt without restoring the event. An interrupted write can leave an unpublished body
 until you retry it. Keep the token durably until the write succeeds.
 
+### Explicit grouped writes
+
+Prepare the input once and persist the exact prepared bytes upstream for replay.
+Pass a sequence of 1–256 distinct prepared events to `log.write_many(events)`.
+The combined encoded input must fit the archive batch byte limit (16 MiB less 64 KiB).
+Receipts follow input order. The existing per-event bodies, markers and tickets remain
+authoritative for their respective purposes. A group that fits a fresh range can share
+one conditional page update. Retries, contention and groups crossing a partially filled
+page can fall back to individual writes. **A group is not an atomic transaction.**
+
+On `UnknownBatchOutcome`, retry the full `exception.events` with the original identities.
+Even a later validation conflict during individual fallback can leave earlier entries
+committed. Do not prepare replacement events after an uncertain response. Unlike an
+outbox this API cannot join a business transaction. Normal `record()` calls are unchanged.
+The S3 dashboard counts grouped, fallback, active and failed batch calls on its own
+adapter. Each other process has independent counters.
+
 ### Recording inside your transaction
 
 ```python
