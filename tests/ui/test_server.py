@@ -419,13 +419,18 @@ def test_audit_page_lists_recorded_events(base_url, seed) -> None:
     assert "req-1" in body
 
 
+def _audit_rows(body: str) -> str:
+    """The events table's body: the Action menu above it names every action of the log."""
+    return body.split("<tbody>", 1)[1].split("</tbody>", 1)[0] if "<tbody>" in body else ""
+
+
 def test_audit_page_filters_by_action(base_url, seed) -> None:
     seed.audit_record(action="invoice.paid")
     seed.audit_record(action="invoice.voided")
     status, body = _get(base_url + "/audit?action=invoice.paid")
     assert status == 200
-    assert "invoice.paid" in body
-    assert "invoice.voided" not in body
+    assert "invoice.paid" in _audit_rows(body)
+    assert "invoice.voided" not in _audit_rows(body)
 
 
 def test_audit_page_filters_by_subject(base_url, seed) -> None:
@@ -433,8 +438,8 @@ def test_audit_page_filters_by_subject(base_url, seed) -> None:
     seed.audit_record(action="dropped", subject_type="Invoice", subject_id="2")
     status, body = _get(base_url + "/audit?subject=Invoice:1")
     assert status == 200
-    assert "kept" in body
-    assert "dropped" not in body
+    assert "kept" in _audit_rows(body)
+    assert "dropped" not in _audit_rows(body)
 
 
 def test_audit_page_renders_label_actor_without_none(base_url, seed) -> None:
@@ -452,8 +457,8 @@ def test_audit_page_filters_by_label_actor_type_only(base_url, seed) -> None:
     seed.audit_record(action="dropped", actor_type="User", actor_id="7")
     status, body = _get(base_url + "/audit?actor=cron")
     assert status == 200
-    assert "kept" in body
-    assert "dropped" not in body
+    assert "kept" in _audit_rows(body)
+    assert "dropped" not in _audit_rows(body)
 
 
 def test_audit_page_shows_display_name(base_url, seed) -> None:
@@ -478,10 +483,10 @@ def test_audit_page_action_link_navigates_to_filtered_view(base_url, seed) -> No
     seed.audit_record(action="invoice.voided")
     status, body = _get(base_url + "/audit?action=invoice.paid")
     assert status == 200
-    assert "invoice.paid" in body
-    assert "invoice.voided" not in body
-    # the (now-active) filter is reflected back into the form field
-    assert 'name="action" value="invoice.paid"' in body
+    assert "invoice.paid" in _audit_rows(body)
+    assert "invoice.voided" not in _audit_rows(body)
+    # the (now-active) filter is reflected back into the Action menu
+    assert '<option value="invoice.paid" selected>invoice.paid</option>' in body
 
 
 def test_audit_page_links_to_detail(base_url, seed) -> None:
@@ -604,10 +609,12 @@ def test_audit_sort_by_action_changes_order(base_url, seed) -> None:
     seed.audit_record(action="a.first")
     status, body = _get(base_url + "/audit?sort=action&dir=asc")
     assert status == 200
-    assert body.index("a.first") < body.index("z.last")
+    rows = _audit_rows(body)
+    assert rows.index("a.first") < rows.index("z.last")
     status, body = _get(base_url + "/audit?sort=action&dir=desc")
     assert status == 200
-    assert body.index("z.last") < body.index("a.first")
+    rows = _audit_rows(body)
+    assert rows.index("z.last") < rows.index("a.first")
 
 
 def test_audit_sort_link_toggles_direction_when_active(base_url, seed) -> None:
@@ -884,7 +891,8 @@ def test_audit_reference_link(base_url: str, seed: Seeder) -> None:
     link = "/audit?related_to=Dossier%3Aa%3Ab"
     assert f'href="{link}"' in detail
     status, page = _get(base_url + link)
-    assert status == 200 and "document.created" in page and "unrelated.action" not in page
+    rows = _audit_rows(page)
+    assert status == 200 and "document.created" in rows and "unrelated.action" not in rows
     with pytest.raises(HTTPError) as error:
         _get(base_url + "/audit?related_to=Dossier")
     assert error.value.code == 400

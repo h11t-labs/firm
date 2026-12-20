@@ -3,8 +3,8 @@
 Every function here has the same name, arguments and result shape as its SQL counterpart, with
 the log in place of the connection, so a dashboard renders an S3 log exactly like a SQL one.
 The integrity half (``row_integrity_context``, ``verify_status_row``, ``integrity_config``) reads
-the same records the shared verifier writes; ``audit_seal_counts`` has no cheap answer here
-and returns ``None``; ``row_status``/``integrity_state`` are re-exported
+the same records the shared verifier writes; ``audit_seal_counts`` and ``audit_archive_counts``
+have no cheap answer here and return ``None``; ``row_status``/``integrity_state`` are re-exported
 unchanged because they are pure.
 
 Membership comes from published coordinates and the current event listing.
@@ -27,6 +27,7 @@ from ...queries import (
     _check_window,
     _day_edges,
     _halves,
+    _naive_utc,
     _parse_affected,
     integrity_state,
     row_status,
@@ -45,6 +46,7 @@ __all__ = [
     "IntegrityConfig",
     "IntegrityState",
     "audit_actions",
+    "audit_archive_counts",
     "audit_count",
     "audit_daily",
     "audit_detail",
@@ -134,6 +136,13 @@ def audit_seal_counts(log: AuditLog, ctx: dict[str, Any]) -> dict[str, int] | No
     return None
 
 
+def audit_archive_counts(log: AuditLog, **_: Any) -> dict[str, Any] | None:
+    """Always ``None``: telling archived events apart needs a listing of every event object,
+    too slow for a page that refreshes. Present so a caller can ask either storage the same
+    question; ``firm-audit archive run-s3 --status`` scans for the full answer."""
+    return None
+
+
 def _filters(
     *,
     action: str | None,
@@ -178,8 +187,11 @@ def audit_count(
     related_to: Reference = None,
     correlation_id: str | None = None,
     archived: bool | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> int:
-    """The number of events matching these filters (see :func:`audit_search`)."""
+    """The number of events matching these filters (see :func:`audit_search`). A time range
+    reads only the index pages that straddle one of its edges."""
     wanted = _filters(
         action=action,
         subject=subject,
@@ -191,7 +203,11 @@ def audit_count(
         related_to=related_to,
         correlation_id=correlation_id,
     )
-    return _storage(log).index.catalog().count(wanted, archived=archived)
+    return (
+        _storage(log)
+        .index.catalog()
+        .count(wanted, archived=archived, since=_naive_utc(since), until=_naive_utc(until))
+    )
 
 
 def audit_search(
@@ -212,10 +228,14 @@ def audit_search(
     offset: int = 0,
     include_archive: bool = False,
     archived: bool | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """One page of matching events, as dicts (the ``history()`` shape plus ``row_mac``), with
-    :func:`firm.audit.queries.audit_search`'s sort and tiebreak (id descending) rules."""
+    :func:`firm.audit.queries.audit_search`'s sort, tiebreak (id descending) and
+    ``since <= created_at < until`` rules."""
     _check_window(limit, offset)
+    since, until = _naive_utc(since), _naive_utc(until)
     wanted = _filters(
         action=action,
         subject=subject,
@@ -235,9 +255,13 @@ def audit_search(
         return []
     storage = _storage(log)
     refs = storage.index.catalog().select(
-        wanted, sort, dir == "desc", offset, limit, archived=archived
+        wanted, sort, dir == "desc", offset, limit, archived=archived, since=since, until=until
     )
-    rows = [row for row in storage.iter_events(refs) if SearchEntry.matches_row(row, wanted)]
+    rows = [
+        row
+        for row in storage.iter_events(refs)
+        if SearchEntry.matches_row(row, wanted, since, until)
+    ]
     return _events(storage, rows, include_archive)
 
 

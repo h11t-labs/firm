@@ -8,7 +8,12 @@
 <div class="fbar">
 <details class="facet"><summary class="btn">{{ icons.filter }}Filter{{ icons.chevron }}</summary>
 <form method="get" action="{{ audit_base }}" class="filters audit-filters">
+<label>Time<select name="period">{% for o in period_options %}<option value="{{ o.value }}"{% if o.value == filters.get("period", "") %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
+{% if action_menu %}
+<label>Action<select name="action"><option value="">Any action</option>{% for a in action_options %}<option value="{{ a }}"{% if a == filters.get("action", "") %} selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
+{% else %}
 {{ field("action", "Action") }}
+{% endif %}
 {{ field("subject", "Subject (Type:id)") }}
 {{ field("actor", "Actor (Type:id)") }}
 {{ field("related_to", "Related to (Type:id)") }}
@@ -39,14 +44,14 @@
 <tbody>
 {% for r in rows %}
 {% set payload = r.data | json_preview %}
-{% if r.day %}<tr class="day"><th colspan="{{ span }}" scope="colgroup">{{ r.day }}</th></tr>
+{% if r.day %}<tr class="day"><th colspan="{{ span }}" scope="colgroup">{% if r.day.name %}{{ r.day.name }}<span class="day-date">{{ r.day.date }}</span>{% else %}{{ r.day.date }}{% endif %}</th></tr>
 {% endif %}
 <tr>{% if integrity_active %}<td class="row-status-cell">{{ r.status_icon }}</td>{% endif %}
 {% if show_archive %}<td class="row-status-cell">{% if r.archived %}<span class="row-status ok" role="img" aria-label="Archived" title="Archived">{{ icons.archive }}</span>{% endif %}</td>{% endif %}
 <th scope="row"><a class="tnum when" href="{{ audit_base }}/{{ r.id }}" title="{{ r.created_at | dt }} UTC">{{ r.time }}</a><span class="sub">#{{ r.id }}</span></th>
 <td>{% if r.actor_display %}<a class="cut" href="{{ narrow('actor', r.actor_filter) }}" title="{{ r.actor_display }}">{{ r.actor_display }}</a>{% else %}<Dash />{% endif %}</td>
 <td><a class="mono cut" href="{{ narrow('action', r.action) }}" title="{{ r.action }}">{{ r.action }}</a></td>
-<td>{% if r.subject_display %}<a class="cut" href="{{ narrow('subject', r.subject_filter) }}" title="{{ r.subject_display }}">{{ r.subject_display }}</a>{% else %}<Dash />{% endif %}{% if payload %}<span class="mono cut data" title="{{ payload }}">{{ payload }}</span>{% endif %}</td>
+<td>{% if r.subject_display %}<a class="cut" href="{{ narrow('subject', r.subject_filter) }}" title="{{ r.subject_display }}">{{ r.subject_display }}</a>{% else %}<Dash />{% endif %}{% if r.change %}<Change summary={{ r.change }} />{% elif payload %}<span class="mono cut data" title="{{ payload }}">{{ payload }}</span>{% endif %}</td>
 <td>{% if r.correlation_id %}<a class="mono cut trace" href="{{ narrow('correlation_id', r.correlation_id) }}" title="{{ r.correlation_id }}">{{ r.trace_short }}</a>{% else %}<Dash />{% endif %}</td></tr>
 {% endfor %}
 </tbody></table></div>

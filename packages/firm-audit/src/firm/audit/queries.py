@@ -156,6 +156,13 @@ def _halves(
     return events._norm(type_), events._norm(id_)
 
 
+def _naive_utc(value: datetime | None) -> datetime | None:
+    """A time bound as the naive UTC the log stores; an aware value is converted first."""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
 def _apply_filters(
     stmt: Any,
     *,
@@ -166,10 +173,18 @@ def _apply_filters(
     actor_id: str | None,
     related_to: Reference = None,
     correlation_id: str | None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> Any:
     """Shared by :func:`audit_search` and :func:`audit_count`, so the count always matches exactly
     the rows a search would return for the same filters. Each half filters independently, so
-    ``subject_type="Invoice"`` alone matches every invoice regardless of id."""
+    ``subject_type="Invoice"`` alone matches every invoice regardless of id. ``since``/``until``
+    are a half-open range on the indexed ``created_at``."""
+    since, until = _naive_utc(since), _naive_utc(until)
+    if since is not None:
+        stmt = stmt.where(_audits.c.created_at >= since)
+    if until is not None:
+        stmt = stmt.where(_audits.c.created_at < until)
     if related_to is not None:
         stmt = stmt.where(events.related_predicate(related_to))
     if action is not None:
@@ -200,10 +215,12 @@ def audit_count(
     related_to: Reference = None,
     correlation_id: str | None = None,
     archived: bool | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> int:
     """The number of events matching these filters — for pagination, not the (unfiltered) log-wide
     total in :func:`audit_stats`. Filters are exactly :func:`audit_search`'s; see it for the two
-    accepted reference forms."""
+    accepted reference forms and the time range."""
     subject_type, subject_id = _halves("subject", subject, subject_type, subject_id)
     actor_type, actor_id = _halves("actor", actor, actor_type, actor_id)
     stmt = _apply_filters(
@@ -215,8 +232,39 @@ def audit_count(
         actor_id=actor_id,
         related_to=related_to,
         correlation_id=correlation_id,
+        since=since,
+        until=until,
     )
     return conn.execute(_archive_filter(conn, stmt, archived)).scalar_one()
+
+
+def _archive_stream(conn: Connection) -> str | None:
+    """The stream this log archives under, or ``None`` when it has no archive policy."""
+    policy = schema.archive_policy
+    if not inspect(conn).has_table(policy.name):
+        return None
+    return conn.scalar(select(policy.c.stream).where(policy.c.id == "1")) or None
+
+
+def _acknowledged() -> Any:
+    """Archive members whose batch has a receipt: the candidates for "archived"."""
+    member, batch = schema.archive_members, schema.archive_batches
+    return (
+        select(member.c.event_id, member.c.fingerprint)
+        .join_from(member, batch, member.c.batch_id == batch.c.id)
+        .where(batch.c.receipt.is_not(None))
+        .subquery()
+    )
+
+
+def _archive_candidates(stmt: Any, acknowledged: Any) -> Any:
+    imports = schema.archive_imports
+    return (
+        stmt.with_only_columns(_audits, acknowledged.c.fingerprint, imports.c.provenance)
+        .order_by(None)
+        .join_from(_audits, acknowledged, acknowledged.c.event_id == _audits.c.id)
+        .outerjoin(imports, imports.c.event_id == _audits.c.id)
+    )
 
 
 def _archive_filter(conn: Connection, stmt: Any, archived: bool | None) -> Any:
@@ -229,27 +277,12 @@ def _archive_filter(conn: Connection, stmt: Any, archived: bool | None) -> Any:
     from .storage.sql.archive import entry_for
     from .storage.sql.archive_index import unchecked
 
-    policy = schema.archive_policy
-    stream = None
-    if inspect(conn).has_table(policy.name):
-        stream = conn.scalar(select(policy.c.stream).where(policy.c.id == "1"))
+    stream = _archive_stream(conn)
     if not stream:
         return stmt.where(False) if archived else stmt
 
-    member, batch, imports = schema.archive_members, schema.archive_batches, schema.archive_imports
-    acknowledged = (
-        select(member.c.event_id, member.c.fingerprint)
-        .join_from(member, batch, member.c.batch_id == batch.c.id)
-        .where(batch.c.receipt.is_not(None))
-        .subquery()
-    )
-    candidates = (
-        stmt.with_only_columns(_audits, acknowledged.c.fingerprint, imports.c.provenance)
-        .order_by(None)
-        .join_from(_audits, acknowledged, acknowledged.c.event_id == _audits.c.id)
-        .outerjoin(imports, imports.c.event_id == _audits.c.id)
-        .execution_options(yield_per=256)
-    )
+    acknowledged = _acknowledged()
+    candidates = _archive_candidates(stmt, acknowledged).execution_options(yield_per=256)
     changed = []
     with conn.execute(unchecked(conn, stream, candidates, acknowledged)) as rows:
         for row in rows:
@@ -260,6 +293,63 @@ def _archive_filter(conn: Connection, stmt: Any, archived: bool | None) -> Any:
     if changed:
         matches = matches & _audits.c.id.not_in(changed)
     return stmt.where(matches if archived else ~matches)
+
+
+#: The most events :func:`audit_archive_counts` will re-check in Python before giving up.
+ARCHIVE_COUNT_CHECKS = 500
+
+
+def audit_archive_counts(
+    conn: Connection, *, max_checks: int = ARCHIVE_COUNT_CHECKS
+) -> dict[str, Any] | None:
+    """How much of the log has a copy in the archive, or ``None`` when it is not archived.
+
+    Returns ``events`` (all events), ``archived`` (events in an acknowledged batch whose content
+    still matches the archived copy, exactly as ``audit_count(archived=True)`` counts them),
+    ``unarchived`` (the rest) and ``pending_batches`` (reserved batches without a receipt yet).
+
+    Cost: counts of events and batches, then one pass over the acknowledged members joined to
+    their events to find those without a current index entry (on PostgreSQL/MySQL that pass
+    hashes each member row in SQL; SQLite's triggers keep the index current instead), stopping
+    once more than ``max_checks`` are found; those few get the canonical fingerprint check in
+    Python. Past ``max_checks`` ``archived``/``unarchived`` are ``None`` rather than a slow page.
+    The S3 counterpart always returns ``None``."""
+    from .archive.store import fingerprint
+    from .storage.sql.archive import entry_for
+    from .storage.sql.archive_index import unchecked
+
+    stream = _archive_stream(conn)
+    if not stream:
+        return None
+    batches = schema.archive_batches
+    events = conn.execute(select(func.count()).select_from(_audits)).scalar_one()
+    pending = conn.execute(
+        select(func.count()).select_from(batches).where(batches.c.receipt.is_(None))
+    ).scalar_one()
+    acknowledged = _acknowledged()
+    candidates = _archive_candidates(select(_audits), acknowledged)
+    to_check = conn.execute(
+        unchecked(conn, stream, candidates, acknowledged).limit(max(max_checks, -1) + 1)
+    ).all()
+    archived = None
+    if len(to_check) <= max_checks:
+        changed = 0
+        for row in to_check:
+            provenance = json.loads(row.provenance) if row.provenance is not None else None
+            if fingerprint(entry_for(stream, row, provenance)) != row.fingerprint:
+                changed += 1
+        members = conn.execute(
+            select(func.count())
+            .select_from(_audits)
+            .where(_audits.c.id.in_(select(acknowledged.c.event_id)))
+        ).scalar_one()
+        archived = members - changed
+    return {
+        "events": events,
+        "archived": archived,
+        "unarchived": None if archived is None else events - archived,
+        "pending_batches": pending,
+    }
 
 
 def audit_search(
@@ -280,6 +370,8 @@ def audit_search(
     offset: int = 0,
     include_archive: bool = False,
     archived: bool | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """One page of matching events, as dicts (the ``history()`` shape plus ``row_mac``).
 
@@ -289,6 +381,9 @@ def audit_search(
     yourself, or pass ``("Invoice", 42)``, to filter the pair); ``subject_type``/``subject_id``/
     ``actor_type``/``actor_id`` filter on either half independently. Passing both forms for the
     same field is a ``ValueError``.
+
+    ``since``/``until`` keep events with ``since <= created_at < until`` (either may be omitted);
+    a timezone-aware bound is converted to the naive UTC the log stores.
 
     ``sort`` is one of :data:`SORT_COLUMNS` and ``dir`` is ``"asc"``/``"desc"``; anything else
     falls back to :data:`DEFAULT_SORT` / descending rather than raising, so a stray query
@@ -307,6 +402,8 @@ def audit_search(
         actor_id=actor_id,
         related_to=related_to,
         correlation_id=correlation_id,
+        since=since,
+        until=until,
     )
 
     columns = SORT_COLUMNS.get(sort, SORT_COLUMNS[DEFAULT_SORT])

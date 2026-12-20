@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -1648,7 +1648,7 @@ _AUDIT_COLUMNS = [
     ("Time", "created_at", "desc"),
     ("Actor", "actor", "asc"),
     ("Action", "action", "asc"),
-    ("Subject and data", "subject", "asc"),
+    ("Subject and change", "subject", "asc"),
     ("Trace", "correlation_id", "asc"),
 ]
 # Each sortable column's share of the fixed-layout table, in the order above.
@@ -1657,12 +1657,152 @@ _AUDIT_WIDTHS = ("11%", "18%", "22%", "35%", "14%")
 _AUDIT_DAY_SORTS = ("created_at", "id")
 # Removable chips for the active filters, in the order the form lists its fields.
 _AUDIT_FILTER_LABELS = (
+    ("period", "time"),
     ("action", "action"),
     ("subject", "subject"),
     ("actor", "actor"),
     ("related_to", "related to"),
     ("correlation_id", "trace"),
 )
+
+
+# -- audit: time filter, day names, change summaries -------------------------------------------
+# The events page's time filter: a relative window that moves with the clock (so an auto-refreshed
+# "last hour" stays the last hour), or one UTC calendar day, as the overview's day columns link.
+AUDIT_PERIODS = {
+    "1h": ("Last hour", timedelta(hours=1)),
+    "24h": ("Last 24 hours", timedelta(hours=24)),
+    "7d": ("Last 7 days", timedelta(days=7)),
+}
+_DAY_PERIOD = re.compile(r"\d{4}-\d{2}-\d{2}")
+#: Actions offered in the events page's Action menu; past this the field is free text.
+AUDIT_ACTION_MENU = 200
+
+
+def audit_period_range(value: str, now: datetime) -> tuple[datetime, datetime | None]:
+    """The ``[since, until)`` range a ``period`` filter value selects, in naive UTC: a key of
+    :data:`AUDIT_PERIODS` (up to ``now``, open-ended) or a ``YYYY-MM-DD`` UTC day. Anything else
+    raises ``ValueError``."""
+    now = _utc_naive(now)
+    if value in AUDIT_PERIODS:
+        return now - AUDIT_PERIODS[value][1], None
+    if not _DAY_PERIOD.fullmatch(value):
+        raise ValueError(f"unknown period {value!r}")
+    start = datetime.combine(date.fromisoformat(value), datetime.min.time())
+    try:
+        return start, start + timedelta(days=1)
+    except OverflowError:  # 9999-12-31 has no next day
+        raise ValueError(f"unknown period {value!r}") from None
+
+
+def _period_label(value: str) -> str:
+    """How a ``period`` value reads in its chip and menu: "Last hour", or "19 December 2026"."""
+    if value in AUDIT_PERIODS:
+        return AUDIT_PERIODS[value][0]
+    day = date.fromisoformat(value)
+    return f"{day.day} {day:%B %Y}"
+
+
+def _day_name(day: date, today: date) -> str | None:
+    """ "Today" or "Yesterday" for those two UTC days, else ``None`` (the date stands alone)."""
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    return None
+
+
+_CHANGE_VALUE_CHARS = 40
+_CHANGE_FIELDS = 3
+
+
+def _short(value: Any) -> str:
+    """One change value as compact text, cut with an ellipsis."""
+    text = _text(value)
+    return text if len(text) <= _CHANGE_VALUE_CHARS else text[: _CHANGE_VALUE_CHARS - 1] + "…"
+
+
+def _change_items(changes: Any) -> list[dict[str, Any]]:
+    """An event's ``changes`` as rows: a two-item ``[before, after]`` value (the documented
+    convention) becomes ``before``/``after``; any other value is shown as it is, under ``value``.
+    Values stay data, so the templates escape them."""
+    if not isinstance(changes, dict):
+        return []
+    items = []
+    for field, value in changes.items():
+        if isinstance(value, list | tuple) and len(value) == 2:
+            items.append({"field": str(field), "before": value[0], "after": value[1], "pair": True})
+        else:
+            items.append({"field": str(field), "value": value, "pair": False})
+    for item in items:  # full text for the detail table; a tagged Decimal/datetime reads as str
+        for name in ("before", "after", "value"):
+            if name in item:
+                item[name + "_text"] = _text(item[name])
+    return items
+
+
+def _text(value: Any) -> str:
+    """A change value as text: a string as it is, anything else as compact JSON."""
+    return value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+
+
+def _change_summary(changes: Any) -> dict[str, Any] | None:
+    """The Subject cell's second line for an event with changes: the first few fields as
+    ``field old → new`` (each value cut short), and the whole thing as plain text for a title."""
+    items = _change_items(changes)
+    if not items:
+        return None
+    shown = []
+    for item in items[:_CHANGE_FIELDS]:
+        if item["pair"]:
+            shown.append(
+                {
+                    "field": item["field"],
+                    "before": _short(item["before"]),
+                    "after": _short(item["after"]),
+                }
+            )
+        else:
+            shown.append({"field": item["field"], "after": _short(item["value"])})
+    title = "; ".join(
+        f"{i['field']}: {_short(i['before'])} → {_short(i['after'])}"
+        if i["pair"]
+        else f"{i['field']}: {_short(i['value'])}"
+        for i in items
+    )
+    return {"items": shown, "more": len(items) - len(shown), "title": title}
+
+
+def _archive_facts(counts: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """The overview's archive facts from :func:`firm.audit.queries.audit_archive_counts`, or
+    ``None`` when the log is not archived (or the storage cannot tell cheaply)."""
+    if counts is None:
+        return None
+    facts = []
+    if counts["archived"] is not None:
+        facts.append(
+            {
+                "label": "Archived",
+                "value": f"{_num(counts['archived'])} of {_num(counts['events'])}",
+                "note": "with a copy in an acknowledged batch",
+            }
+        )
+        facts.append(
+            {
+                "label": "Not yet archived",
+                "value": _num(counts["unarchived"]),
+                "note": "no archived copy yet",
+            }
+        )
+    n = counts["pending_batches"]
+    facts.append(
+        {
+            "label": "Batches in progress",
+            "value": _num(n),
+            "note": "reserved, waiting for a receipt" if n else "none waiting",
+        }
+    )
+    return facts
 
 
 def _audit_href(
@@ -1757,7 +1897,11 @@ def _audit_chips(
         return Markup(_audit_href(urls, rest, sort=sort, dir=dir_, per_page=per_page, base=base))
 
     chips = [
-        {"label": label, "value": filters[name], "href": without(name)}
+        {
+            "label": label,
+            "value": _period_label(filters[name]) if name == "period" else filters[name],
+            "href": without(name),
+        }
         for name, label in _AUDIT_FILTER_LABELS
         if filters.get(name)
     ]
@@ -1792,19 +1936,23 @@ def _seal_segments(counts: dict[str, int] | None) -> list[dict[str, Any]]:
     ]
 
 
-def _day_columns(daily: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _day_columns(
+    daily: list[dict[str, Any]], *, urls: Urls = ROOT_URLS, base: str = "/audit"
+) -> list[dict[str, Any]]:
     """The per-day chart as data: column height as a share of the busiest day, its axis label
-    (weekday and day of month, UTC) and the words a tooltip shows."""
+    (weekday and day of month, UTC; "Today" for the last), the words a tooltip and screen reader
+    get, and a link to that day's events."""
     peak = max((d["count"] for d in daily), default=0) or 1
     columns = []
-    for d in daily:
+    for i, d in enumerate(daily):
         day, n = d["day"], d["count"]
         columns.append(
             {
                 "pct": round(100 * n / peak),
-                "label": f"{day:%a} {day.day}",
+                "label": "Today" if i == len(daily) - 1 else f"{day:%a} {day.day}",
                 "count": n,
                 "title": f"{day.day} {day:%B}: {_num(n)} {'event' if n == 1 else 'events'}",
+                "href": Markup(_audit_href(urls, {"period": day.isoformat()}, base=base)),
             }
         )
     return columns
@@ -1820,6 +1968,8 @@ def audit_overview_page(
     seal_counts: dict[str, int] | None = None,
     integrity: IntegrityState | None = None,
     row_ctx: dict[str, Any] | None = None,
+    archive_counts: dict[str, Any] | None = None,
+    archive_url: str | None = None,
     refresh: int = 10,
     request_path: str = "/audit/overview",
     views: list[dict[str, Any]] | None = None,
@@ -1829,12 +1979,15 @@ def audit_overview_page(
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
-    """One audit log at a glance, SQL or S3: whether it is intact, how it is protected, how much
-    was recorded per day and per action, and the newest events with a link to all of them."""
+    """One audit log at a glance, SQL or S3: the integrity verdict, how events are protected and
+    archived, how much was recorded per day and per action, and the newest events with a link to
+    all of them. ``archive_counts`` is :func:`firm.audit.queries.audit_archive_counts`'s answer;
+    ``archive_url`` links the archive view when the dashboard has one."""
     integrity_active = bool(row_ctx and row_ctx["active"])
     for r in rows:
         r["subject_display"] = _ref_display(r["subject_type"], r["subject_id"], r["subject_label"])
         r["actor_display"] = _ref_display(r["actor_type"], r["actor_id"], r["actor_label"])
+        r["change"] = _change_summary(r.get("changes"))
         if row_ctx is not None and row_ctx["active"]:
             status = row_status(r, row_ctx)
             r["status_icon"] = _row_status_icon(status) if status else Markup("")
@@ -1847,7 +2000,13 @@ def audit_overview_page(
         }
         for a in actions
     ]
-    columns = _day_columns(daily) if daily is not None else None
+    columns = _day_columns(daily, urls=urls, base=base) if daily is not None else None
+    integrity_view = _integrity_view(urls, integrity, base)
+    seals = _seal_segments(seal_counts)
+    verdict_facts = None
+    if integrity_view is not None and seals:
+        # The protection bar below counts the unsealed events; the note line need not repeat it.
+        verdict_facts = [f for f in integrity_view["facts"] if f.get("key") != "unsealed_tail"]
     return _render(
         "audit_overview.html",
         title="Audit",
@@ -1863,9 +2022,13 @@ def audit_overview_page(
         summary=_audit_summary(stats),
         tabs=_audit_tabs(urls, base, "overview", stats["events"]),
         audit_base=urls.path(base),
-        integrity_view=_integrity_view(urls, integrity, base),
+        integrity_view=integrity_view,
+        verdict_facts=verdict_facts,
         integrity_active=integrity_active,
-        seals=_seal_segments(seal_counts),
+        seals=seals,
+        archive_facts=_archive_facts(archive_counts),
+        archive_split_hidden=archive_counts is not None and archive_counts["archived"] is None,
+        archive_url=urls.path(archive_url) if archive_url else None,
         # Green means "fine"; beside a tamper finding the sealed share is shown without it.
         seals_plain=integrity is not None and integrity.state == "tampered",
         days=columns,
@@ -1905,6 +2068,24 @@ _INTEGRITY_WORD = {
     "tampered": "TAMPERED",
     "never_ran": "Never verified",
     "not_configured": "Not configured",
+}
+# One sentence per state saying what the verdict covers, for the audit overview's verdict. Kept
+# here beside the words so no template words a verdict of its own. The OK sentence is scoped to
+# what a run checks (a non-full run rechecks only some sealed ranges), never "nothing changed";
+# the not-configured one says only what the dashboard knows (its own key, the sealing record).
+_INTEGRITY_EXPLAIN = {
+    "ok": "The last verify run found no mismatch: no event it checked was changed, removed or "
+    "inserted after sealing. Only a full run rechecks every sealed range; unsealed events are "
+    "checked once sealed.",
+    "warning": "The last verify run found no tampering, but the result needs attention before "
+    "it can be relied on.",
+    "error": "The last verify run did not finish, so the log was not checked. Fix the cause and "
+    "run verify again.",
+    "tampered": "",  # the banner's own meaning sentence and findings say it
+    "never_ran": "Tamper-evidence is set up, but no verify run has been recorded, so nothing has "
+    "been checked yet.",
+    "not_configured": "No signing key is set for this dashboard and the log has no sealing "
+    "record, so there is nothing to check its events against.",
 }
 # The panel's tone class drives both the background tint and the medallion colour; the neutral
 # case (legacy / not-configured) is named explicitly so it reads as "no alarm", not "unstyled".
@@ -1999,6 +2180,7 @@ def _integrity_view(
         "strip_class": _INTEGRITY_STRIP[state.tone],
         "icon": Markup(_ICONS[_INTEGRITY_ICON[state.state]]),
         "word": _INTEGRITY_WORD[state.state],
+        "explain": _INTEGRITY_EXPLAIN[state.state],
         "escalate": state.escalate,
         "role_alert": state.state == "tampered",
         "layout": "banner" if state.state == "tampered" else "strip",
@@ -2065,15 +2247,25 @@ def _integrity_view(
         # Distinct facts, each with its own label so they don't blur into one grey run-on,
         # ordered by what matters most at a glance: is the check fresh, how complete is its
         # coverage, is the anchor current, how much recent data isn't sealed yet.
-        facts: list[dict[str, Any]] = [{"label": "verified", "value": _when(s["ran_at"])}]
+        facts: list[dict[str, Any]] = [
+            {"key": "verified", "label": "verified", "value": _when(s["ran_at"])}
+        ]
         if s["last_full_coverage_at"] is not None:
             cov = _reltime(s["last_full_coverage_at"])
         else:
             cov = "pending"
-        facts.append({"label": "full coverage", "value": cov})
+        facts.append({"key": "coverage", "label": "full coverage", "value": cov})
         if s["anchor_configured"]:
-            facts.append({"label": "anchor", "value": _reltime(s["newest_anchor_at"])})
-        facts.append({"label": "unsealed tail", "value": f"{_num(s['unsealed_tail_count'])} rows"})
+            facts.append(
+                {"key": "anchor", "label": "anchor", "value": _reltime(s["newest_anchor_at"])}
+            )
+        facts.append(
+            {
+                "key": "unsealed_tail",
+                "label": "unsealed tail",
+                "value": f"{_num(s['unsealed_tail_count'])} rows",
+            }
+        )
         view["facts"] = facts
         return view
 
@@ -2141,6 +2333,8 @@ def audit_page(
     *,
     integrity: IntegrityState | None = None,
     row_ctx: dict[str, Any] | None = None,
+    actions: list[dict[str, Any]] | None = None,
+    now: datetime | None = None,
     total: int = 0,
     page: int = 1,
     per_page: int = AUDIT_DEFAULT_PER_PAGE,
@@ -2157,7 +2351,8 @@ def audit_page(
 ) -> str:
     """The audit events page, for SQL tables (``base="/audit"``) or an S3 log
     (``base="/audit/s3"``, with its ``source`` strip): the same summary, filters, sorting and
-    integrity column either way."""
+    integrity column either way. ``actions`` (from ``audit_actions``) fills the Action menu;
+    ``now`` decides which day headings read "Today" and "Yesterday"."""
     # The per-row status column only appears when tamper-evidence is actually in use; a plain
     # audit log adds no column, no icon (firm.audit.queries.row_status returns None when inactive).
     integrity_active = bool(row_ctx and row_ctx["active"])
@@ -2170,20 +2365,41 @@ def audit_page(
             status = row_status(r, row_ctx)  # never None here (row_ctx active)
             r["status_icon"] = _row_status_icon(status) if status else Markup("")
         r["trace_short"] = _trace_short(r["correlation_id"]) if r["correlation_id"] else None
+        r["change"] = _change_summary(r.get("changes"))
     # In time order the list reads as a journal: one heading per (UTC) day, time of day per row.
     # Under any other sort the days interleave, so each row carries its full date instead.
     by_day = sort in _AUDIT_DAY_SORTS
+    today = _utc_naive(now or now_utc()).date()
     previous_day = None
     for r in rows:
         created = _utc_naive(r["created_at"])
         r["time"] = created.strftime("%H:%M:%S" if by_day else "%Y-%m-%d %H:%M")
         day = created.date()
-        r["day"] = f"{day.day} {day:%B %Y}" if by_day and day != previous_day else None
+        r["day"] = (
+            {"name": _day_name(day, today), "date": f"{day.day} {day:%B %Y}"}
+            if by_day and day != previous_day
+            else None
+        )
         previous_day = day
     show_archive = any(r.get("archived") for r in rows)
     filtered = any(filters.values())
+    # The Action menu lists the log's actions; past AUDIT_ACTION_MENU it would hide some, so the
+    # field stays free text. A filtered action outside the list is kept, so Apply never drops it.
+    action_options = [a["action"] for a in actions or []]
+    action_menu = actions is not None and len(action_options) >= stats["actions"]
+    if filters.get("action") and filters["action"] not in action_options:
+        action_options.insert(0, filters["action"])
+    period = filters.get("period", "")
+    period_options = [{"value": "", "label": "Any time"}] + [
+        {"value": key, "label": label} for key, (label, _) in AUDIT_PERIODS.items()
+    ]
+    if period and period not in AUDIT_PERIODS:
+        period_options.append({"value": period, "label": _period_label(period)})
     return _render(
         "audit.html",
+        action_menu=action_menu,
+        action_options=action_options,
+        period_options=period_options,
         backend=backend,
         summary=_audit_summary(stats),
         tabs=_audit_tabs(urls, base, "events", stats["events"]),
@@ -2238,22 +2454,51 @@ def audit_detail_page(
     request_path: str = "",
     urls: Urls = ROOT_URLS,
 ) -> str:
+    """One event: its facts as a flat definition list (subject, actor and trace linking to the
+    events they share), its changes as a before/after table, data and context as collapsible
+    JSON, and the objects it is related to."""
     subject = _ref_display(event["subject_type"], event["subject_id"], event["subject_label"])
     actor = _ref_display(event["actor_type"], event["actor_id"], event["actor_label"])
-    cells = [
-        ("action", _mono(event["action"])),
-        ("subject", subject if subject else _dash()),
-        ("actor", actor if actor else _dash()),
-        ("correlation id", event["correlation_id"] if event["correlation_id"] else _dash()),
-        ("recorded", _when(event["created_at"])),
+
+    def narrowed(name: str, value: str) -> Markup:
+        return Markup(_audit_href(urls, {name: value}, base=back))
+
+    facts: list[dict[str, Any]] = [
+        {
+            "label": "Action",
+            "value": _mono(event["action"]),
+            "href": narrowed("action", event["action"]),
+        },
+        {
+            "label": "Subject",
+            "value": subject if subject else _dash(),
+            "href": narrowed("subject", _ref_filter(event["subject_type"], event["subject_id"]))
+            if subject
+            else None,
+        },
+        {
+            "label": "Actor",
+            "value": actor if actor else _dash(),
+            "href": narrowed("actor", _ref_filter(event["actor_type"], event["actor_id"]))
+            if actor
+            else None,
+        },
+        {
+            "label": "Correlation ID",
+            "value": _mono(event["correlation_id"]) if event["correlation_id"] else _dash(),
+            "href": narrowed("correlation_id", event["correlation_id"])
+            if event["correlation_id"]
+            else None,
+        },
+        {"label": "Recorded", "value": _when(event["created_at"]), "href": None},
     ]
     if event.get("archived"):
-        cells.append(("archive", "Archived"))
-    # The integrity cell only appears when tamper-evidence is in use (same gate as the table).
+        facts.append({"label": "Archive", "value": "Archived", "href": None})
+    # The integrity fact only appears when tamper-evidence is in use (same gate as the table).
     if row_ctx is not None and row_ctx["active"]:
         status = row_status(event, row_ctx)
         if status is not None:
-            cells.append(("integrity", _row_status_cell(status)))
+            facts.append({"label": "Integrity", "value": _row_status_cell(status), "href": None})
     return _render(
         "audit_detail.html",
         title=f"Event #{event['id']}",
@@ -2262,8 +2507,10 @@ def audit_detail_page(
         subnav_items=views,
         links=[
             (
-                _audit_href(
-                    urls, {"related_to": f"{quote(r['type'], safe='')}:{r['id']}"}, base=back
+                Markup(
+                    _audit_href(
+                        urls, {"related_to": f"{quote(r['type'], safe='')}:{r['id']}"}, base=back
+                    )
                 ),
                 _ref_display(r["type"], r["id"], r["name"]),
             )
@@ -2271,7 +2518,12 @@ def audit_detail_page(
         ],
         back_url=urls.path(back),
         event=event,
-        cells=cells,
+        facts=facts,
+        lede=" · ".join(
+            [event["action"], *([subject] if subject else []), _dt(_utc_naive(event["created_at"]))]
+        )
+        + " UTC",
+        changes=_change_items(event.get("changes")),
         theme=theme,
         request_path=request_path,
         urls=urls,
@@ -2415,8 +2667,26 @@ def archive_page(
         # The batch id from ".../archives/v1/<batch id>/manifest.json", shortened like the list.
         batch_label=key.rsplit("/", 2)[-2][:8] if key.count("/") >= 2 else key,
         batches=[_batch_row(urls, batch) for batch in batches or []],
+        attention=_archive_attention(batches or []),
         pager=_archive_pager(urls, page, continuation, trail or [], batches_next),
     )
+
+
+def _archive_attention(batches: list[dict[str, Any]]) -> str | None:
+    """One line naming this page's batches that need a hand, or ``None`` when all are complete.
+    Only this page: the archive lists forward, so there is no count over all batches."""
+    pending = sum(1 for b in batches if b["status"] == "pending")
+    unreadable = sum(1 for b in batches if b["status"] == "unreadable")
+    parts = []
+    if pending:
+        parts.append(f"{_num(pending)} {'batch is' if pending == 1 else 'batches are'} pending")
+    if unreadable:
+        parts.append(
+            f"{_num(unreadable)} {'batch cannot' if unreadable == 1 else 'batches cannot'} be read"
+        )
+    if not parts:
+        return None
+    return " and ".join(parts) + " on this page."
 
 
 def _signature(entry: dict[str, Any]) -> dict[str, Any]:
@@ -2466,6 +2736,8 @@ def _batch_row(urls: Urls, batch: dict[str, Any]) -> dict[str, Any]:
         "first": when("min_created_at"),
         "last": when("max_created_at"),
         "signing": _batch_signing(batch),
+        # Which storage the batch's events came from, as the manifest summarises it.
+        "origin": " + ".join(str(source).upper() for source in batch.get("sources") or []),
     }
 
 

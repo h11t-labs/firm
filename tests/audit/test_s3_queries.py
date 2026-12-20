@@ -171,3 +171,41 @@ def test_daily_counts_span_pages_and_give_up_past_the_read_budget(object_client,
     monkeypatch.setattr(queries, "DAILY_PAGE_READS", 0)
     with AuditLog(storage=storage()) as cold:
         assert queries.audit_daily(cold, now) is None  # would have to read pages: no answer
+
+
+def test_time_range_reads_only_the_edge_pages(object_client, monkeypatch):
+    from datetime import timedelta
+
+    from firm._core.clock import now_utc
+    from firm.audit import AuditLog, S3Storage
+
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 4)
+    now = now_utc().replace(hour=12, microsecond=0)
+    hours = [80, 79, 78, 77, 50, 49, 48, 47, 26, 25, 24, 23, 3, 2, 1, 0]  # four pages of four
+
+    def storage() -> S3Storage:
+        return S3Storage(
+            "events", stream="00000000-0000-0000-0000-000000000001", client=object_client
+        )
+
+    with AuditLog(storage=storage()) as writer:
+        for i, age in enumerate(hours):
+            action = "even" if i % 2 == 0 else "odd"
+            writer.write(writer.prepare(action, created_at=now - timedelta(hours=age)))
+    since, until = now - timedelta(hours=48), now - timedelta(hours=1)
+    expected = [h for h in hours if 1 < h <= 48]
+    with AuditLog(storage=storage()) as cold:
+        with queries.dashboard_snapshot(cold):
+            start = object_client.request_count
+            assert queries.audit_count(cold, since=since, until=until) == len(expected)
+            # pages 2 and 4 straddle an edge and are read; page 3 counts from its summary
+            ranged_reads = object_client.request_count - start
+            assert queries.audit_count(cold, since=since, until=until, action="even") == 4
+            assert queries.audit_count(cold, since=now - timedelta(hours=30)) == 8
+        rows = queries.audit_search(cold, since=since, until=until, limit=50)
+        assert len(rows) == len(expected)
+        assert all(since <= r["created_at"] < until for r in rows)
+        asc = queries.audit_search(cold, since=since, until=until, sort="created_at", dir="asc")
+        assert [r["created_at"] for r in asc] == sorted(r["created_at"] for r in rows)
+        assert queries.audit_archive_counts(cold) is None
+    assert ranged_reads <= 2

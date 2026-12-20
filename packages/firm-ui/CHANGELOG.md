@@ -65,6 +65,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   count. The ID column is gone (the id sits under the time) and with it the sort-by-id header;
   `?sort=id` still works.
 - The archive view has its own title and uses the shared pager look (First / Previous / Next).
+- The audit overview leads with the integrity verdict at heading size: shield and state, the
+  facts of the last verify run on one line, and one sentence saying what the verdict covers, for
+  every state; a tamper finding still shows its full alert. The protection bar no longer repeats
+  the unsealed count. An archived SQL log gets an **Archive** row (events with an archived copy,
+  the rest, batches in progress; left out when it would need too many content checks, and on S3
+  logs, where it would list every event object). Each day column links to that day's events.
+- The audit event list filters by time (last hour, 24 hours, 7 days, or one UTC day via
+  `?period=YYYY-MM-DD`; anything else is a 400). Action is a menu of the log's actions (free text
+  past 200); the `Type:id` fields stay free text. The day headings read "Today" and "Yesterday"
+  beside the date. An event with `changes` shows them under its subject (`field old → new`, cut
+  short) instead of the data preview. Needs a `firm-audit` release whose `audit_count` /
+  `audit_search` take `since`/`until` and with `audit_archive_counts`.
+- The audit event page has a title bar, a flat list of facts (subject, actor, action and trace
+  link to the events they share), changes as a before/after table, data and context as
+  collapsible JSON, and the related objects as links.
+- The archive batch list names the storage each batch came from, and says when batches on the
+  page are pending or unreadable.
 - One pager everywhere: range, page numbers and Previous / Next. On job lists it also holds the
   rows-per-page choice.
 - Flatter styling: tables sit on the page without boxes, buttons are outlined, destructive
