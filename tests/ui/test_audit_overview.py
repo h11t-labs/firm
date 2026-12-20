@@ -235,6 +235,17 @@ def test_verdict_is_a_heading_with_its_sentence_for_every_calm_state(runtime, na
     assert 'role="alert"' not in body
 
 
+def test_verdict_sentences_claim_only_what_the_dashboard_knows() -> None:
+    # a non-full verify run rechecks only some sealed ranges; the OK sentence must not say "every"
+    ok = render._INTEGRITY_EXPLAIN["ok"]
+    assert ok.startswith("The last verify run found no mismatch: no event it checked")
+    assert "Only a full run rechecks every sealed range" in ok and "every sealed event" not in ok
+    # the key is this process's environment: "not configured" speaks of this dashboard only
+    assert render._INTEGRITY_EXPLAIN["not_configured"].startswith(
+        "No signing key is set for this dashboard and the log has no sealing record"
+    )
+
+
 def test_verdict_notes_and_causes_come_from_the_integrity_view(runtime) -> None:
     ok = _overview("ok")
     assert '<span class="fk">verified</span>' in ok and '<span class="fk">anchor</span>' in ok

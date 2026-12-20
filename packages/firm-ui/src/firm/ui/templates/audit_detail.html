@@ -1,5 +1,5 @@
 {% extends "layout.html" %}
-{% macro value_cell(value) %}{% if value is string %}{{ value }}{% else %}<code>{{ value | tojson }}</code>{% endif %}{% endmacro %}
+{% macro value_cell(value, text) %}{% if value is string %}{{ text }}{% else %}<code>{{ text }}</code>{% endif %}{% endmacro %}
 {% block content %}
 <a class="crumb" href="{{ back_url }}">{{ icons.back }}Audit</a>
 <div class="titlebar"><div><h1>Event #{{ event.id }}</h1><p class="lede">{{ lede }}</p></div></div>
@@ -11,7 +11,7 @@
 <div class="sec"><h2>Changes</h2><span class="note">{{ changes | length }} {{ "field" if changes | length == 1 else "fields" }}</span></div>
 <div class="tw"><table class="fixed changes"><thead><tr><th scope="col" style="width:24%">Field</th><th scope="col" style="width:38%">Before</th><th scope="col" style="width:38%">After</th></tr></thead>
 <tbody>
-{% for c in changes %}<tr><th scope="row" class="mono">{{ c.field }}</th>{% if c.pair %}<td class="before">{{ value_cell(c.before) }}</td><td>{{ value_cell(c.after) }}</td>{% else %}<td><Dash /></td><td>{{ value_cell(c.value) }}</td>{% endif %}</tr>
+{% for c in changes %}<tr><th scope="row" class="mono">{{ c.field }}</th>{% if c.pair %}<td class="before">{{ value_cell(c.before, c.before_text) }}</td><td>{{ value_cell(c.after, c.after_text) }}</td>{% else %}<td><Dash /></td><td>{{ value_cell(c.value, c.value_text) }}</td>{% endif %}</tr>
 {% endfor %}
 </tbody></table></div>
 {% endif %}

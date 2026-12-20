@@ -283,3 +283,14 @@ def test_archive_counts_split_archived_and_bound_the_check(audit: AuditLog, arch
         # past the check budget the split is left out instead of slowing the page
         bounded = queries.audit_archive_counts(conn, max_checks=-1)
     assert bounded == {"events": 4, "archived": None, "unarchived": None, "pending_batches": 0}
+    from firm.audit import schema
+
+    with audit.engine.begin() as conn:  # an archived event edited afterwards no longer counts
+        conn.execute(
+            schema.audit_events.update().where(schema.audit_events.c.id == 1).values(action="x")
+        )
+    with audit.engine.connect() as conn:
+        counts = queries.audit_archive_counts(conn)
+        assert counts is not None and counts["archived"] == 2
+        assert counts["archived"] == queries.audit_count(conn, archived=True)
+        assert queries.audit_archive_counts(conn, max_checks=0)["archived"] is None

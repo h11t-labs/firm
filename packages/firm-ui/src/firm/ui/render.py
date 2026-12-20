@@ -1230,7 +1230,7 @@ _CHANGE_FIELDS = 3
 
 def _short(value: Any) -> str:
     """One change value as compact text, cut with an ellipsis."""
-    text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+    text = _text(value)
     return text if len(text) <= _CHANGE_VALUE_CHARS else text[: _CHANGE_VALUE_CHARS - 1] + "…"
 
 
@@ -1246,7 +1246,16 @@ def _change_items(changes: Any) -> list[dict[str, Any]]:
             items.append({"field": str(field), "before": value[0], "after": value[1], "pair": True})
         else:
             items.append({"field": str(field), "value": value, "pair": False})
+    for item in items:  # full text for the detail table; a tagged Decimal/datetime reads as str
+        for name in ("before", "after", "value"):
+            if name in item:
+                item[name + "_text"] = _text(item[name])
     return items
+
+
+def _text(value: Any) -> str:
+    """A change value as text: a string as it is, anything else as compact JSON."""
+    return value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
 
 
 def _change_summary(changes: Any) -> dict[str, Any] | None:
@@ -1573,11 +1582,13 @@ _INTEGRITY_WORD = {
     "not_configured": "Not configured",
 }
 # One sentence per state saying what the verdict covers, for the audit overview's verdict. Kept
-# here beside the words so no template words a verdict of its own; the OK sentence is scoped to
-# what a verify run checks (sealed events, at that run), never "nothing was ever changed".
+# here beside the words so no template words a verdict of its own. The OK sentence is scoped to
+# what a run checks (a non-full run rechecks only some sealed ranges), never "nothing changed";
+# the not-configured one says only what the dashboard knows (its own key, the sealing record).
 _INTEGRITY_EXPLAIN = {
-    "ok": "At the last verify run every sealed event matched its signature: none was changed, "
-    "removed or inserted after it was sealed. Events not yet sealed are checked once they are.",
+    "ok": "The last verify run found no mismatch: no event it checked was changed, removed or "
+    "inserted after sealing. Only a full run rechecks every sealed range; unsealed events are "
+    "checked once sealed.",
     "warning": "The last verify run found no tampering, but the result needs attention before "
     "it can be relied on.",
     "error": "The last verify run did not finish, so the log was not checked. Fix the cause and "
@@ -1585,8 +1596,8 @@ _INTEGRITY_EXPLAIN = {
     "tampered": "",  # the banner's own meaning sentence and findings say it
     "never_ran": "Tamper-evidence is set up, but no verify run has been recorded, so nothing has "
     "been checked yet.",
-    "not_configured": "Events are recorded without signatures, so a change to a stored event "
-    "cannot be detected.",
+    "not_configured": "No signing key is set for this dashboard and the log has no sealing "
+    "record, so there is nothing to check its events against.",
 }
 # The panel's tone class drives both the background tint and the medallion colour; the neutral
 # case (legacy / not-configured) is named explicitly so it reads as "no alarm", not "unstyled".

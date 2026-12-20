@@ -212,3 +212,27 @@ def test_s3_events_page_filters_by_time() -> None:
             dash.close()
     assert status == 200 and "<b>1</b> of 2 events" in body
     assert ">new<" in _rows(body) and ">old<" not in _rows(body)
+
+
+def test_detail_and_list_render_tagged_change_values(tmp_path) -> None:
+    from decimal import Decimal
+
+    url = f"sqlite:///{tmp_path / 'audit.db'}"
+    with AuditLog(url) as log:
+        log.record(
+            "invoice.changed",
+            changes={
+                "total": [Decimal("1.20"), Decimal("2.40")],
+                "due": [None, datetime(2027, 1, 5)],
+            },
+        )
+    dash = build_dashboard(audit_url=url)
+    try:
+        app = DashboardApp(dash)
+        status, detail = _get(app, "/audit/1")
+        list_status, listing = _get(app, "/audit")
+    finally:
+        dash.close()
+    assert status == 200 and list_status == 200
+    assert "1.20" in detail and "2.40" in detail and "2027-01-05" in detail
+    assert '<span class="field">total</span>' in listing

@@ -305,11 +305,17 @@ def audit_archive_counts(
     """How much of the log has a copy in the archive, or ``None`` when it is not archived.
 
     Returns ``events`` (all events), ``archived`` (events in an acknowledged batch whose content
-    still matches the archived copy, as ``audit_count(archived=True)`` counts them),
+    still matches the archived copy, exactly as ``audit_count(archived=True)`` counts them),
     ``unarchived`` (the rest) and ``pending_batches`` (reserved batches without a receipt yet).
-    Bounded: SQL counts first, then the Python fingerprint check only when at most
-    ``max_checks`` events lack a current index entry; above that ``archived``/``unarchived`` are
-    ``None`` rather than a slow page. The S3 counterpart always returns ``None``."""
+
+    Cost: counts of events and batches, then one pass over the acknowledged members joined to
+    their events to find those without a current index entry (on PostgreSQL/MySQL that pass
+    hashes each member row in SQL; SQLite's triggers keep the index current instead), stopping
+    once more than ``max_checks`` are found; those few get the canonical fingerprint check in
+    Python. Past ``max_checks`` ``archived``/``unarchived`` are ``None`` rather than a slow page.
+    The S3 counterpart always returns ``None``."""
+    from .archive.store import fingerprint
+    from .storage.sql.archive import entry_for
     from .storage.sql.archive_index import unchecked
 
     stream = _archive_stream(conn)
@@ -321,11 +327,23 @@ def audit_archive_counts(
         select(func.count()).select_from(batches).where(batches.c.receipt.is_(None))
     ).scalar_one()
     acknowledged = _acknowledged()
-    checks = unchecked(
-        conn, stream, _archive_candidates(select(_audits), acknowledged), acknowledged
-    )
-    to_check = conn.execute(select(func.count()).select_from(checks.subquery())).scalar_one()
-    archived = audit_count(conn, archived=True) if to_check <= max_checks else None
+    candidates = _archive_candidates(select(_audits), acknowledged)
+    to_check = conn.execute(
+        unchecked(conn, stream, candidates, acknowledged).limit(max(max_checks, -1) + 1)
+    ).all()
+    archived = None
+    if len(to_check) <= max_checks:
+        changed = 0
+        for row in to_check:
+            provenance = json.loads(row.provenance) if row.provenance is not None else None
+            if fingerprint(entry_for(stream, row, provenance)) != row.fingerprint:
+                changed += 1
+        members = conn.execute(
+            select(func.count())
+            .select_from(_audits)
+            .where(_audits.c.id.in_(select(acknowledged.c.event_id)))
+        ).scalar_one()
+        archived = members - changed
     return {
         "events": events,
         "archived": archived,
