@@ -9,8 +9,9 @@
 {# The checkboxes live in the table, whose rows hold their own forms; forms cannot nest, so the
    rows and these buttons join the empty #bulk form through the form attribute. #}
 <div class="bulk-actions">
-<button class="danger" form="bulk" formaction="{{ bulk.discard }}" name="scope" value="selected"{{ confirm_click("Discard the selected failed jobs? This cannot be undone.") }}>Discard selected</button>
+{# Retry first: an implicit submit (Enter in a checkbox) presses the first button. #}
 <button form="bulk" formaction="{{ bulk.retry }}" name="scope" value="selected">Retry selected</button>
+<button class="danger" form="bulk" formaction="{{ bulk.discard }}" name="scope" value="selected"{{ confirm_click("Discard the selected failed jobs? This cannot be undone.") }}>Discard selected</button>
 {%- if filtered %}
 <button class="danger" form="bulk" formaction="{{ bulk.discard }}" name="scope" value="matching"{{ confirm_click("Discard all " ~ (total | num) ~ " matching failed jobs? This cannot be undone.") }}>Discard all {{ total | num }} matching</button>
 <button class="primary" form="bulk" formaction="{{ bulk.retry }}" name="scope" value="matching"{{ confirm_click("Retry all " ~ (total | num) ~ " matching failed jobs?") }}>{{ icons.retry }}Retry all {{ total | num }} matching</button>

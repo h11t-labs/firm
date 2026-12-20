@@ -124,6 +124,7 @@ queries.job_ids(conn, state, after=0, limit=500, among=None)  # -> list[int], as
 queries.job_groups(conn, state, "queue", limit=50)  # -> [{"name", "count"}]; "queue" | "class"
 queries.failed_exceptions(conn, queue=None, sample=200, limit=10)  # -> [{"name", "count"}]
 queries.exception_name(error)                      # -> "GatewayTimeout" | None
+queries.exception_matches("GatewayTimeout")        # -> SQL predicate on the failed traceback
 queries.jobs_per_hour(conn, now, hours=24)         # -> [{"finished": int, "failed": int}], oldest first
 queries.job_detail(conn, job_id)                   # -> dict | None
 queries.processes(conn, now, alive_threshold=300.0)  # -> list[dict]  (+ age, alive)

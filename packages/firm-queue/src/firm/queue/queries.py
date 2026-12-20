@@ -174,12 +174,12 @@ def _state_select(state: str, *cols: Any) -> Select[Any]:
 
 def exception_matches(name: str) -> ColumnElement[bool]:
     """Whether a failed job's recorded traceback names the exception class ``name`` (the bare
-    class name, as :func:`failed_exceptions` reports it) at the start of a line, qualified or not.
+    class name, as :func:`failed_exceptions` reports it) at the start of a line or after a dot.
 
     A substring test, so it runs on every backend and keeps a filtered list, its count and its
-    pages consistent. It is an approximation in one direction: a chained traceback ("During
-    handling of the above exception...") also matches the class of an earlier exception in the
-    chain, not only the final one shown for the job."""
+    pages consistent. It is an approximation: a chained traceback ("During handling of the above
+    exception...") also matches the class of an earlier exception in the chain, and a dotted
+    ``pkg.Name:`` inside a message matches too; case-sensitivity follows the backend's LIKE."""
     col = _failed.c.error
     clauses: list[ColumnElement[bool]] = []
     for end in (":", "\n"):
@@ -405,7 +405,8 @@ def jobs_per_hour(conn: Connection, now: datetime, hours: int = 24) -> list[dict
     ``now``, oldest hour first: ``[{"finished": ..., "failed": ...}]``.
 
     Counts what the tables hold now: finished jobs since cleared by retention, and failed jobs
-    since retried or discarded, are not counted. One query per table, each a range scan."""
+    since retried or discarded, are not counted. One query per table: a range over the
+    ``finished_at`` index, and a scan of the (unindexed) failed executions' ``created_at``."""
     if hours < 1:
         raise ValueError(f"hours must be >= 1, got {hours}")
     edges = [now - timedelta(hours=hours - i) for i in range(hours + 1)]
