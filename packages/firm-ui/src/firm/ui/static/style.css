@@ -578,6 +578,60 @@ table.audit tr.day th { padding: 1.4rem 0 .4rem; font-size: var(--fs-md); font-w
                         color: var(--text); background: none; box-shadow: none; }
 table.audit tbody tr.day:first-child th { padding-top: .9rem; }
 table.audit .row-status-th, table.audit .row-status-cell { width: 26px; }
+table.audit tr.day .day-date { margin-left: .6rem; font-weight: 400; font-size: var(--fs-sm); color: var(--text-2); }
+/* A change under its subject: field, the old value struck through, the new one in body colour. */
+.data.change { display: block; margin-top: .1rem; font-size: var(--fs-xs); color: var(--text-2); }
+.data.change .field { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.data.change s { color: var(--text-3); }
+.data.change .to { color: var(--text); }
+
+/* -- audit overview: the verdict, archive facts, day columns as links ------------------------ */
+/* The verdict with room: shield and word at heading size, the facts on one note line beside it,
+   then the sentence saying what it covers. Tamper findings keep the <Integrity/> banner. */
+.verdict-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .7rem; }
+.verdict-head h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }  /* 18px: the verdict is the heading */
+.verdict-head .integrity-label { color: var(--text); }
+.verdict-head .integrity-facts, .verdict-head .integrity-when { margin-left: auto; font-size: var(--fs-sm); color: var(--text-2); }
+.verdict-icon { display: inline-flex; }
+.verdict-icon svg { width: 20px; height: 20px; }
+.verdict.ok .verdict-icon, .verdict.ok .integrity-word { color: var(--ok); }
+.verdict.warn .verdict-icon, .verdict.warn .integrity-word { color: var(--warn); }
+.verdict.danger .verdict-icon { color: var(--danger); }
+.verdict.neutral .verdict-icon { color: var(--text-3); }
+.verdict.neutral .integrity-word { color: var(--text-2); }
+.verdict-explain { margin: .4rem 0 0; max-width: 70ch; font-size: var(--fs-md); color: var(--text-2); }
+.verdict-detail { margin: .25rem 0 0; font-size: var(--fs-sm); color: var(--text-3); }
+.verdict .integrity-items { margin-top: .4rem; }
+.verdict .integrity-next { margin-top: .5rem; }
+.archive-facts { margin-top: 1.75rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }
+.archive-facts .sec { margin-top: 0; }
+.facts-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; margin-top: .75rem; }
+.facts-row > div { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.facts-row .k { font-size: var(--fs-xs); color: var(--text-2); }
+.facts-row .v { font-size: 1rem; font-weight: 600; }
+.facts-row .c { font-size: var(--fs-xs); color: var(--text-3); }
+.cols.days > a { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.cols.days > a:hover i, .cols.days > a:focus-visible i { background: var(--accent); }
+
+/* -- audit event detail ---------------------------------------------------------------------- */
+dl.facts { display: grid; grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr); margin: 0 0 1.5rem; }
+dl.facts > div { display: contents; }
+dl.facts dt, dl.facts dd { padding: .5rem 0; border-bottom: 1px solid var(--border); }
+dl.facts dt { padding-right: 1.5rem; font-size: var(--fs-sm); color: var(--text-2); }
+dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+table.changes .before { color: var(--text-2); }
+table.changes code { font-size: var(--fs-sm); }
+ul.related { margin: .25rem 0 1rem; padding-left: 1.1rem; }
+details.json { margin-top: 1rem; }
+details.json > summary { cursor: pointer; font-weight: 600; }
+details.json pre { margin-top: .5rem; }
+
+/* -- audit archive: batches that need a hand --------------------------------------------------- */
+.archive-attn { display: flex; gap: .6rem; align-items: flex-start; margin: 1rem 0 0; max-width: 78ch; color: var(--text-2); }
+.archive-attn p { margin: 0; }
+.archive-attn b { font-weight: 500; color: var(--text); }
+.archive-attn-icon { display: inline-flex; padding-top: .2rem; color: var(--warn); }
+.archive-attn-icon svg { width: 15px; height: 15px; }
 
 /* -- jobs list --------------------------------------------------------------- */
 .jobs .c-main a { color: var(--text); }

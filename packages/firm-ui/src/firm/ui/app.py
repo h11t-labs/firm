@@ -504,6 +504,7 @@ class _Handler:
             params.get("dir", [None])[0],
             max(1, _to_int(params.get("page", ["1"])[0], 1)),
             params.get("per_page", [None])[0],
+            params.get("period", [None])[0],
         )
 
     @contextmanager
@@ -721,6 +722,7 @@ class _Handler:
         dir: str | None,
         page: int,
         per_page: str | None,
+        period: str | None = None,
         *,
         s3: bool = False,
     ) -> UIResponse:
@@ -744,9 +746,19 @@ class _Handler:
         if show_archived not in ("0", "1"):
             return self.error("Invalid archive filter.", 400)
         archive_filter = False if show_archived == "0" else None
+        # One clock reading for the count, the page and the "Today" headings alike.
+        now = now_utc()
+        since, until = None, None
+        if period:
+            try:
+                since, until = render.audit_period_range(period, now)
+            except ValueError:
+                return self.error("Invalid time filter.", 400)
         with self._audit_source(s3, listing=True) as (conn, queries):
             total = queries.audit_count(
                 conn,
+                since=since,
+                until=until,
                 archived=archive_filter,
                 action=action_filter,
                 subject_type=subject_type,
@@ -764,6 +776,8 @@ class _Handler:
                 queries.audit_search(
                     conn,
                     include_archive=True,
+                    since=since,
+                    until=until,
                     archived=archive_filter,
                     action=action_filter,
                     subject_type=subject_type,
@@ -778,6 +792,7 @@ class _Handler:
                     offset=offset,
                 ),
                 {
+                    "period": period or "",
                     "action": action or "",
                     "subject": subject or "",
                     "actor": actor or "",
@@ -791,6 +806,8 @@ class _Handler:
                 backend="S3" if s3 else render.backend_label(conn.dialect.name),
                 integrity=self._integrity(conn, queries),
                 row_ctx=queries.row_integrity_context(conn),
+                actions=queries.audit_actions(conn, render.AUDIT_ACTION_MENU),
+                now=now,
                 total=total,
                 page=page,
                 per_page=per_page_n,
@@ -826,6 +843,9 @@ class _Handler:
                 seal_counts=queries.audit_seal_counts(conn, row_ctx),
                 integrity=self._integrity(conn, queries),
                 row_ctx=row_ctx,
+                # Bounded on SQL; always None on S3 (it would list every event object).
+                archive_counts=queries.audit_archive_counts(conn),
+                archive_url="/audit/archive" if self.dash.audit_archive is not None else None,
                 views=self._audit_views("s3" if s3 else "sql", overview=True),
                 base="/audit/s3" if s3 else "/audit",
                 source=render.s3_source(conn) if s3 else None,
