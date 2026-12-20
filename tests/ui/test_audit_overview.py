@@ -80,23 +80,39 @@ def test_overview_of_an_s3_log_and_the_tab_redirect() -> None:
 
 
 def test_protection_bar_shows_the_three_classes_and_goes_plain_when_tampered() -> None:
+    from firm._core.clock import now_utc
+
     stats = {"events": 10, "actions": 1, "last_event_at": None}
     counts = {"sealed": 7, "unsealed": 2, "unprotected": 1}
     config = IntegrityConfig(key_configured=True, sealing_active=True, sealing_since=None)
-    calm = render.audit_overview_page(
-        ["audit"],
-        stats,
-        [],
-        daily=[],
-        actions=[],
-        seal_counts=counts,
-        integrity=integrity_state(None, config),
-    )
+
+    def page(status: dict | None, seal_counts: dict | None = counts) -> str:
+        return render.audit_overview_page(
+            ["audit"],
+            stats,
+            [],
+            daily=[],
+            actions=[],
+            seal_counts=seal_counts,
+            integrity=integrity_state(status, config),
+        )
+
+    calm = page(None)
     assert '<i class="sealed" style="--n:7">' in calm and "Signed, not yet sealed" in calm
     assert '<div class="statebar seal"' in calm
-    # every class empty (or tamper-evidence off) draws no bar at all
-    off = render.audit_overview_page(["audit"], stats, [], daily=[], actions=[], seal_counts=None)
-    assert "statebar seal" not in off
+    assert calm.count(">Integrity<") == 1  # the strip names itself; no second heading above it
+    tampered = page(
+        {
+            "outcome": "tampered",
+            "ran_at": now_utc(),
+            "tampered_count": 1,
+            "affected_identifiers": None,
+        }
+    )
+    # green means "fine": beside a tamper finding the sealed share is drawn without it
+    assert '<div class="statebar seal plain"' in tampered and "TAMPERED" in tampered
+    # tamper-evidence off draws no bar at all
+    assert "statebar seal" not in page(None, None)
 
 
 def test_day_chart_is_left_out_when_the_storage_cannot_count_cheaply() -> None:
@@ -109,3 +125,31 @@ def test_day_chart_is_left_out_when_the_storage_cannot_count_cheaply() -> None:
         actions=[{"action": "a", "count": 4, "last_event_at": None}],
     )
     assert "Not shown: counting per day" in body and '<div class="cols days"' not in body
+
+
+def test_s3_overview_is_cheap_on_a_cold_multi_page_log(monkeypatch) -> None:
+    client = MemoryS3()
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 16)
+
+    def log() -> AuditLog:
+        return AuditLog(storage=S3Storage("events", stream=str(UUID(int=1)), client=client))
+
+    with log() as writer:
+        for i in range(80):
+            writer.record(f"change.{i % 5}")
+
+    def deny(**kwargs):
+        raise AssertionError("read-only dashboard attempted a write")
+
+    monkeypatch.setattr(client, "put_object", deny)
+    monkeypatch.setattr(client, "delete_objects", deny)
+    start = client.request_count
+    with log() as reader:
+        dash = build_dashboard(audit_s3=reader)
+        try:
+            status, body, _ = _get(DashboardApp(dash), "/audit/s3/overview")
+        finally:
+            dash.close()
+    assert status == 200 and "80 events across 5 actions." in body
+    assert ": 80 events" in body  # all of them counted on today's column
+    assert client.request_count - start <= 30

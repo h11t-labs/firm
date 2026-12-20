@@ -823,8 +823,7 @@ class _Handler:
                 queries.audit_search(conn, limit=render.AUDIT_OVERVIEW_LATEST),
                 daily=queries.audit_daily(conn, now_utc(), render.AUDIT_OVERVIEW_DAYS),
                 actions=queries.audit_actions(conn, render.AUDIT_OVERVIEW_ACTIONS),
-                # An S3 log keeps no per-event protection class in its index, so it shows no bar.
-                seal_counts=None if s3 else audit_queries.audit_seal_counts(conn, row_ctx),
+                seal_counts=queries.audit_seal_counts(conn, row_ctx),
                 integrity=self._integrity(conn, queries),
                 row_ctx=row_ctx,
                 views=self._audit_views("s3" if s3 else "sql", overview=True),

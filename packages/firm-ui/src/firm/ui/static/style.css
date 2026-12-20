@@ -539,7 +539,8 @@ tbody th.secondary { color: var(--text-2); }
 .facet[open] > summary { border-color: var(--accent); color: var(--text); }
 .facet > form { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; margin: 0;
   width: min(34rem, calc(100vw - 2rem)); padding: 1rem; background: var(--surface);
-  border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 12px 28px -8px #0008;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 28px -12px color-mix(in oklab, black 45%, transparent);
   grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .facet .audit-filters label.show-archived { justify-content: flex-start; align-self: end; }
 .facet .audit-filters p, .facet .audit-filters .filter-actions { grid-column: 1 / -1; margin: 0; }
@@ -556,6 +557,7 @@ tbody th.secondary { color: var(--text-2); }
 .seg .n { font-variant-numeric: tabular-nums; color: var(--text-3); }
 
 /* -- audit overview ---------------------------------------------------------------------------- */
+.integrity-block { margin-top: 1.25rem; }
 .statebar.seal { margin-top: 1rem; }
 .statebar i.sealed, .dot.sealed { background: var(--ok); }
 .statebar.plain i.sealed, .legend.plain .dot.sealed { background: var(--text-2); }

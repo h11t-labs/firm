@@ -3,7 +3,8 @@
 Every function here has the same name, arguments and result shape as its SQL counterpart, with
 the log in place of the connection, so a dashboard renders an S3 log exactly like a SQL one.
 The integrity half (``row_integrity_context``, ``verify_status_row``, ``integrity_config``) reads
-the same records the shared verifier writes; ``row_status``/``integrity_state`` are re-exported
+the same records the shared verifier writes; ``audit_seal_counts`` has no cheap answer here
+and returns ``None``; ``row_status``/``integrity_state`` are re-exported
 unchanged because they are pure.
 
 Membership comes from published coordinates and the current event listing.
@@ -47,6 +48,7 @@ __all__ = [
     "audit_count",
     "audit_daily",
     "audit_detail",
+    "audit_seal_counts",
     "audit_search",
     "audit_stats",
     "integrity_config",
@@ -124,6 +126,12 @@ def audit_actions(log: AuditLog, limit: int = 10) -> list[dict[str, Any]]:
         counts.update(summary.actions)
     ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
     return [{"action": a, "count": n, "last_event_at": None} for a, n in ranked]
+
+
+def audit_seal_counts(log: AuditLog, ctx: dict[str, Any]) -> dict[str, int] | None:
+    """Always ``None``: the index keeps no protection class per event, and counting them would
+    mean reading every event. Present so a caller can ask either storage the same question."""
+    return None
 
 
 def _filters(

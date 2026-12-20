@@ -139,3 +139,35 @@ def test_daily_and_action_counts_match_the_sql_shape(s3_log):
         {"action": "a", "count": 1, "last_event_at": None},
     ]
     assert [r["action"] for r in queries.audit_actions(s3_log, limit=1)] == ["b"]
+
+
+def test_daily_counts_span_pages_and_give_up_past_the_read_budget(object_client, monkeypatch):
+    from datetime import timedelta
+
+    from firm._core.clock import now_utc
+    from firm.audit import AuditLog, S3Storage
+
+    monkeypatch.setattr("firm.audit.storage.s3.journal.BATCH_SIZE", 4)
+    now = now_utc().replace(hour=12)
+    # Ten events over three days: with four to a page, the first two pages each span a midnight.
+    ages = [2, 2, 2, 1, 1, 1, 1, 0, 0, 0]
+
+    def storage() -> S3Storage:
+        return S3Storage(
+            "events", stream="00000000-0000-0000-0000-000000000001", client=object_client
+        )
+
+    with AuditLog(storage=storage()) as writer:
+        for age in ages:
+            writer.write(writer.prepare("a", created_at=now - timedelta(days=age)))
+    with AuditLog(storage=storage()) as cold:
+        days = queries.audit_daily(cold, now)
+        assert days is not None
+        assert [d["count"] for d in days] == [0, 0, 0, 0, 3, 4, 3]
+        assert sum(d["count"] for d in days) == queries.audit_stats(cold)["events"]
+        assert queries.audit_daily(cold, now, days=1) == [{"day": now.date(), "count": 3}]
+        assert queries.audit_actions(cold) == [{"action": "a", "count": 10, "last_event_at": None}]
+        assert queries.audit_seal_counts(cold, queries.row_integrity_context(cold)) is None
+    monkeypatch.setattr(queries, "DAILY_PAGE_READS", 0)
+    with AuditLog(storage=storage()) as cold:
+        assert queries.audit_daily(cold, now) is None  # would have to read pages: no answer

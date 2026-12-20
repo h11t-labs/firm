@@ -14,7 +14,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   catalog's page summaries: `audit_daily` returns `None` when it would have to read more than
   `DAILY_PAGE_READS` pages, and `audit_actions` reports `last_event_at` as `None`.
 - `firm.audit.queries.audit_seal_counts(conn, ctx)` counts events per protection class
-  (`sealed`, `unsealed`, `unprotected`). SQL only: the S3 index keeps no class per event.
+  (`sealed`, `unsealed`, `unprotected`). The S3 counterpart always returns `None`: its index
+  keeps no class per event.
 - Migration `0007` indexes unchanged SQL archive members for counts and pagination.
 - Search and detail queries accept `include_archive=True` to check archive acknowledgements.
 - S3 index filenames fit the 255-byte component limit on filesystem-backed stores.

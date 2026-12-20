@@ -3,8 +3,7 @@
 <div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}</h1><p class="lede">{{ summary }}</p></div><ViewTabs items={{ tabs }} label="Audit views" /></div>
 {% if source %}<Source view={{ source }} />{% endif %}
 {% if integrity_view %}
-<section>
-<div class="sec"><h2>Integrity</h2></div>
+<section class="integrity-block" aria-label="Integrity">
 <Integrity view={{ integrity_view }} />
 {% if seals %}
 <div class="statebar seal{{ " plain" if seals_plain else "" }}" aria-hidden="true">{% for s in seals %}<i class="{{ s.cls }}" style="--n:{{ s.count }}"></i>{% endfor %}</div>
