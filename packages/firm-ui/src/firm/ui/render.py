@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -820,10 +820,76 @@ CACHE_DEFAULT_PER_PAGE = 25
 
 CACHE_DEFAULT_SORT = "created"
 # How many of the largest entries "Where the space goes" reads. A cache key is arbitrary bytes
-# with no index on its text, so prefixes are grouped here, over a bounded read.
+# with no index on its text, so prefixes are grouped here, over a bounded read. The key and age
+# filters read the same window (``firm.cache.queries.cache_scan``), so a prefix's legend count
+# and its filtered list come from the same entries.
 CACHE_SPACE_SAMPLE = 1000
 _CACHE_SPACE_GROUPS = 3
+# How many prefixes the Prefix filter menu offers (the space bar shows the top three).
+_CACHE_PREFIX_MENU = 8
 _KEY_SEGMENT = re.compile(r"[^/:]+[/:]")
+
+# The filter bar's presets. Size buckets map to a ``byte_size`` range (min inclusive, max
+# exclusive); ages to a ``created_at`` range relative to now. Unknown values are ignored, like an
+# unknown sort. Ranges are written with an en dash (\u2013).
+_KIB, _MIB = 1024, 1024 * 1024
+CACHE_SIZE_FILTERS: dict[str, tuple[str, int | None, int | None]] = {
+    "lt1k": ("under 1 KiB", None, _KIB),
+    "1k-10k": ("1\u201310 KiB", _KIB, 10 * _KIB),
+    "10k-100k": ("10\u2013100 KiB", 10 * _KIB, 100 * _KIB),
+    "100k-1m": ("100 KiB\u20131 MiB", 100 * _KIB, _MIB),
+    "gt1m": ("over 1 MiB", _MIB, None),
+}
+# (label, created within the last ``seconds``) or, with ``older``, created before that.
+CACHE_AGE_FILTERS: dict[str, tuple[str, int, bool]] = {
+    "1h": ("last hour", 3600, False),
+    "24h": ("last 24 hours", 86400, False),
+    "7d": ("last 7 days", 7 * 86400, False),
+    "gt1d": ("older than 1 day", 86400, True),
+    "gt7d": ("older than 7 days", 7 * 86400, True),
+}
+# The filter params, in the order their chips and URL params appear.
+CACHE_FILTER_PARAMS = ("q", "prefix", "size", "age")
+_CACHE_FILTER_LABELS = {"q": "search", "prefix": "prefix", "size": "size", "age": "created"}
+_CACHE_SEARCH_ICON = Markup(
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/>'
+    '<path d="m20 20-3.5-3.5"/></svg>'
+)
+
+
+def cache_filters(params: dict[str, list[str]]) -> dict[str, str]:
+    """The active cache filters from a parsed query string: non-empty ``q`` / ``prefix`` text,
+    and ``size`` / ``age`` only when they name a preset."""
+    filters: dict[str, str] = {}
+    for name in CACHE_FILTER_PARAMS:
+        value = (params.get(name) or [""])[0]
+        if name == "size" and value not in CACHE_SIZE_FILTERS:
+            continue
+        if name == "age" and value not in CACHE_AGE_FILTERS:
+            continue
+        if value.strip():
+            filters[name] = value
+    return filters
+
+
+def cache_query_args(filters: dict[str, str], now: datetime) -> dict[str, Any]:
+    """The ``firm.cache.queries`` keyword arguments for ``filters``. Text filters match the
+    key's UTF-8 bytes. ``needs_scan`` is whether any filter falls outside the ``byte_size``
+    index, so the listing has to come from the bounded ``cache_scan``."""
+    args: dict[str, Any] = {}
+    if "size" in filters:
+        _, low, high = CACHE_SIZE_FILTERS[filters["size"]]
+        args["min_byte_size"], args["max_byte_size"] = low, high
+    scan: dict[str, Any] = {}
+    if "q" in filters:
+        scan["contains"] = filters["q"].encode("utf-8")
+    if "prefix" in filters:
+        scan["prefix"] = filters["prefix"].encode("utf-8")
+    if "age" in filters:
+        _, seconds, older = CACHE_AGE_FILTERS[filters["age"]]
+        scan["created_before" if older else "created_after"] = now - timedelta(seconds=seconds)
+    return {"size": args, "scan": scan, "needs_scan": bool(scan)}
 
 
 def _cache_href(
@@ -833,8 +899,9 @@ def _cache_href(
     per_page: int = CACHE_DEFAULT_PER_PAGE,
     sort: str = CACHE_DEFAULT_SORT,
     descending: bool = True,
+    filters: dict[str, str] | None = None,
 ) -> str:
-    params = {}
+    params = {name: filters[name] for name in CACHE_FILTER_PARAMS if filters and filters.get(name)}
     if sort != CACHE_DEFAULT_SORT:
         params["sort"] = sort
     if not descending:
@@ -864,9 +931,11 @@ def key_prefix(key: bytes) -> str | None:
     return segments[0]
 
 
-def _cache_space(largest: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Entries grouped by key prefix for the space bar: the biggest prefixes by bytes, then
-    everything else (smaller prefixes and keys without one) as the last segment."""
+def _cache_prefix_ranking(
+    largest: list[dict[str, Any]],
+) -> tuple[list[tuple[str, int, int]], int, int]:
+    """Prefixes by bytes, biggest first, as ``(prefix, bytes, count)``; plus the bytes and count
+    of the keys that have no prefix."""
     groups: dict[str, list[int]] = {}
     rest = [0, 0]
     for entry in largest:
@@ -875,20 +944,27 @@ def _cache_space(largest: list[dict[str, Any]]) -> list[dict[str, Any]]:
         bucket[0] += entry["byte_size"]
         bucket[1] += 1
     ranked = sorted(groups.items(), key=lambda item: (-item[1][0], item[0]))
-    for _, (size, count) in ranked[_CACHE_SPACE_GROUPS:]:
-        rest[0] += size
-        rest[1] += count
+    return [(prefix, size, count) for prefix, (size, count) in ranked], rest[0], rest[1]
+
+
+def _cache_space(largest: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Entries grouped by key prefix for the space bar: the biggest prefixes by bytes, then
+    everything else (smaller prefixes and keys without one) as the last segment."""
+    ranked, rest_size, rest_count = _cache_prefix_ranking(largest)
+    for _, size, count in ranked[_CACHE_SPACE_GROUPS:]:
+        rest_size += size
+        rest_count += count
     segments = [
         {"label": prefix, "cls": f"p{i}", "bytes": size, "count": count, "mono": True}
-        for i, (prefix, (size, count)) in enumerate(ranked[:_CACHE_SPACE_GROUPS], start=1)
+        for i, (prefix, size, count) in enumerate(ranked[:_CACHE_SPACE_GROUPS], start=1)
     ]
-    if rest[1]:
+    if rest_count:
         segments.append(
             {
                 "label": "everything else",
                 "cls": "rest",
-                "bytes": rest[0],
-                "count": rest[1],
+                "bytes": rest_size,
+                "count": rest_count,
                 "mono": False,
             }
         )
@@ -909,6 +985,52 @@ def _cache_summary(stats: dict[str, int], oldest: datetime | None) -> str:
     return text
 
 
+def _cache_facets(
+    largest: list[dict[str, Any]], filters: dict[str, str], href: Any
+) -> list[dict[str, Any]]:
+    """The Prefix, Size and Created menus. Each option links to the list with that filter set
+    (or, for the option already active, without it)."""
+
+    def option(name: str, value: str, label: str, note: str = "") -> dict[str, Any]:
+        active = filters.get(name) == value
+        target = {k: v for k, v in filters.items() if k != name}
+        if not active:
+            target[name] = value
+        return {"label": label, "note": note, "active": active, "href": Markup(href(target))}
+
+    ranked, _, _ = _cache_prefix_ranking(largest)
+    prefixes = [
+        option("prefix", p, p, f"{_num(c)} {'entry' if c == 1 else 'entries'}")
+        for p, _, c in ranked[:_CACHE_PREFIX_MENU]
+    ]
+    current = filters.get("prefix")
+    if current is not None and not any(o["active"] for o in prefixes):
+        prefixes.insert(0, option("prefix", current, current))
+    facets = []
+    if prefixes:
+        facets.append({"label": "Prefix", "options": prefixes, "mono": True})
+    facets.append(
+        {
+            "label": "Size",
+            "options": [option("size", k, v[0]) for k, v in CACHE_SIZE_FILTERS.items()],
+            "mono": False,
+        }
+    )
+    facets.append(
+        {
+            "label": "Created",
+            "options": [option("age", k, v[0]) for k, v in CACHE_AGE_FILTERS.items()],
+            "mono": False,
+        }
+    )
+    return facets
+
+
+def _cache_window_note(scanned: int, sized: bool) -> str:
+    noun = "entry" if scanned == 1 else "entries"
+    return f"searched the {_num(scanned)} largest {noun}" + (" of that size" if sized else "")
+
+
 def cache_page(
     parts: list[str],
     stats: dict[str, int],
@@ -918,6 +1040,9 @@ def cache_page(
     oldest: datetime | None = None,
     sort: str = CACHE_DEFAULT_SORT,
     descending: bool = True,
+    filters: dict[str, str] | None = None,
+    matched: int | None = None,
+    scan: dict[str, Any] | None = None,
     backend: str | None = None,
     page: int = 1,
     per_page: int = CACHE_DEFAULT_PER_PAGE,
@@ -928,32 +1053,71 @@ def cache_page(
 ) -> str:
     """The cache tab. ``entries`` is the page being listed (keys already decoded for display);
     ``largest`` is up to ``CACHE_SPACE_SAMPLE`` of the biggest entries with their raw ``bytes``
-    keys, which the space-by-prefix bar is built from."""
+    keys, which the space-by-prefix bar is built from.
+
+    ``filters`` are the active filters (see :func:`cache_filters`); ``matched`` is how many
+    entries they match (the pager's total; all entries when omitted), and ``scan`` the
+    ``scanned`` / ``complete`` facts of a bounded ``cache_scan``, so the page can say that only
+    the largest entries were searched."""
     max_b = max((e["byte_size"] for e in entries), default=0) or 1
     for e in entries:
         e["bar_pct"] = _bar_pct(e["byte_size"], max_b)
     largest = largest or []
+    filters = filters or {}
+    total = stats["entries"]
+    shown = total if matched is None else matched
+
+    def href(**kw: Any) -> str:
+        kw.setdefault("per_page", per_page)
+        kw.setdefault("sort", sort)
+        kw.setdefault("descending", descending)
+        kw.setdefault("filters", filters)
+        return _cache_href(urls, **kw)
 
     def sort_link(column: str) -> dict[str, Any]:
         active = sort == column
         # A second click on the active column flips it; a new column starts descending.
         return {
             # Already URL-encoded, like the pager's links: Markup keeps "&" from being re-escaped.
-            "href": Markup(
-                _cache_href(
-                    urls,
-                    per_page=per_page,
-                    sort=column,
-                    descending=not descending if active else True,
-                )
-            ),
+            "href": Markup(href(sort=column, descending=not descending if active else True)),
             "active": active,
             "arrow": ("↓" if descending else "↑") if active else "",
             "aria": ("descending" if descending else "ascending") if active else "none",
         }
 
-    def page_href(p: int) -> str:
-        return _cache_href(urls, page=p, per_page=per_page, sort=sort, descending=descending)
+    def chip(name: str) -> dict[str, Any]:
+        value = filters[name]
+        if name == "size":
+            value = CACHE_SIZE_FILTERS[value][0]
+        elif name == "age":
+            value = CACHE_AGE_FILTERS[value][0]
+        rest = {k: v for k, v in filters.items() if k != name}
+        return {
+            "label": _CACHE_FILTER_LABELS[name],
+            "value": value,
+            "mono": name in ("q", "prefix"),
+            "href": Markup(href(filters=rest)),
+        }
+
+    space = _cache_space(largest)
+    for s in space:
+        # A prefix in the legend opens the entries filtered to it; "everything else" has none.
+        s["href"] = (
+            Markup(href(filters={**filters, "prefix": s["label"]})) if s["cls"] != "rest" else None
+        )
+    # The search form resubmits the other filters and the view settings as hidden fields.
+    hidden = [(k, v) for k, v in filters.items() if k != "q"]
+    if sort != CACHE_DEFAULT_SORT:
+        hidden.append(("sort", sort))
+    if not descending:
+        hidden.append(("dir", "asc"))
+    if per_page != CACHE_DEFAULT_PER_PAGE:
+        hidden.append(("per_page", str(per_page)))
+    window_note = (
+        _cache_window_note(scan["scanned"], "size" in filters)
+        if scan and not scan.get("complete")
+        else None
+    )
 
     return _render(
         "cache.html",
@@ -966,19 +1130,26 @@ def cache_page(
         urls=urls,
         backend=backend,
         summary=_cache_summary(stats, oldest),
-        space=_cache_space(largest),
+        space=space,
         # Above the sample the bar covers only the largest entries, and says so.
-        space_partial=len(largest) if stats["entries"] > len(largest) else None,
+        space_partial=len(largest) if total > len(largest) else None,
         entries=entries,
-        total=stats["entries"],
+        total=total,
+        shown=shown,
+        filters=filters,
+        filtered=bool(filters),
+        chips=[chip(name) for name in CACHE_FILTER_PARAMS if name in filters],
+        facets=_cache_facets(largest, filters, lambda f: href(filters=f)),
+        search_hidden=hidden,
+        search_icon=_CACHE_SEARCH_ICON,
+        cache_base=urls.path("/cache"),
+        clear_href=Markup(href(filters={})),
+        window_note=window_note,
         sort_size=sort_link("size"),
         sort_created=sort_link("created"),
         per_page=per_page,
-        pagination=_pagination(page, per_page, stats["entries"], page_href),
-        pagesize=_pagesize_options(
-            per_page,
-            lambda p: _cache_href(urls, per_page=p, sort=sort, descending=descending),
-        ),
+        pagination=_pagination(page, per_page, shown, lambda p: href(page=p)),
+        pagesize=_pagesize_options(per_page, lambda p: href(per_page=p)),
     )
 
 

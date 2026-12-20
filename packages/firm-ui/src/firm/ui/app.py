@@ -375,6 +375,7 @@ class _Handler:
                     params.get("per_page", [None])[0],
                     params.get("sort", [None])[0],
                     params.get("dir", [None])[0],
+                    render.cache_filters(params),
                 )
             if path == "/channels" and dash.channel is not None:
                 return self._channels(
@@ -615,7 +616,12 @@ class _Handler:
         )
 
     def _cache(
-        self, page: int, per_page: str | None, sort: str | None, direction: str | None
+        self,
+        page: int,
+        per_page: str | None,
+        sort: str | None,
+        direction: str | None,
+        filters: dict[str, str],
     ) -> UIResponse:
         dash = self.dash
         assert dash.cache is not None
@@ -623,25 +629,54 @@ class _Handler:
         # An unknown sort or direction falls back to the default rather than erroring.
         sort_key = sort if sort in cache_queries.CACHE_SORTS else render.CACHE_DEFAULT_SORT
         descending = direction != "asc"
+        args = render.cache_query_args(filters, now_utc())
+        view: dict[str, Any] = {"sort": sort_key, "descending": descending, **args["size"]}
+        scan: dict[str, Any] | None = None
         with dash.cache.connect() as conn:
             stats = cache_queries.cache_stats(conn)
-            page = _clamp_page(page, stats["entries"], per_page_n)
-            offset = (page - 1) * per_page_n
+            if args["needs_scan"]:
+                # Key and age filters have no index: search a bounded window of the largest
+                # entries (without a size filter, the same window as the space bar) and let the
+                # page say so.
+                def run_scan(p: int) -> dict[str, Any]:
+                    return cache_queries.cache_scan(
+                        conn,
+                        limit=per_page_n,
+                        offset=(p - 1) * per_page_n,
+                        window=render.CACHE_SPACE_SAMPLE,
+                        **view,
+                        **args["scan"],
+                    )
+
+                scan = run_scan(page)
+                matched = scan["matches"]
+                clamped = _clamp_page(page, matched, per_page_n)
+                if clamped != page:
+                    page, scan = clamped, run_scan(clamped)
+                rows = scan["entries"]
+            else:
+                matched = (
+                    cache_queries.cache_count(conn, **args["size"])
+                    if args["size"]
+                    else stats["entries"]
+                )
+                page = _clamp_page(page, matched, per_page_n)
+                rows = cache_queries.cache_entries(
+                    conn, limit=per_page_n, offset=(page - 1) * per_page_n, **view
+                )
             body = render.cache_page(
                 dash.parts,
                 stats,
-                _decode_rows(
-                    cache_queries.cache_entries(
-                        conn, limit=per_page_n, offset=offset, sort=sort_key, descending=descending
-                    ),
-                    "key",
-                ),
+                _decode_rows(rows, "key"),
                 largest=cache_queries.cache_entries(
                     conn, limit=render.CACHE_SPACE_SAMPLE, sort="size"
                 ),
                 oldest=cache_queries.cache_oldest_created_at(conn),
                 sort=sort_key,
                 descending=descending,
+                filters=filters,
+                matched=matched,
+                scan=scan,
                 backend=render.backend_label(dash.cache.dialect.name),
                 page=page,
                 per_page=per_page_n,

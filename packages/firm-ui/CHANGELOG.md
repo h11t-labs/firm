@@ -23,6 +23,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   largest entries and labelled as such when the cache holds more. Entries are one line each with
   long keys cut, sortable by size or age from the column headers, 25 per page by default.
   These views need a `firm-cache` release with `cache_entries` and `cache_oldest_created_at`.
+- The cache entries have a filter bar: search keys, and Prefix, Size and Created menus of plain
+  links, with the active filters as removable chips and "N of M entries · Clear filters". Each
+  prefix under **Where the space goes** links to its entries. Sorting, paging and page size keep
+  the filters. A size filter is exact (an index range); search, prefix and age filters read the
+  same 1,000 largest entries as the space bar and say "searched the 1,000 largest entries" when
+  the cache holds more. Needs a `firm-cache` release with `cache_count`, `cache_scan` and the
+  `min_byte_size`/`max_byte_size` arguments of `cache_entries`.
 - The channels tab is redesigned. It opens with one sentence, messages per hour over the last
   24 hours and the five busiest channels (with a link to all of them). Messages are a table
   with long channel names and payloads cut; a channel name filters the list to that channel.
