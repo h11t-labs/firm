@@ -4,6 +4,7 @@
 <p class="mono secondary">{{ location }}</p>
 <Section title="Current page"><div class="actions">
 {% if kind == "queue" %}
+<span>Local publishers {{ publishers.active }} / {{ publishers.limit or "unlimited" }} · Rejected {{ publishers.rejected }}</span>
 {% if paused %}<strong>Paused</strong>{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ 'resume' if paused else 'pause' }}"><button>{{ 'Resume' if paused else 'Pause' }}</button></form>
 {% elif kind == "cache" %}

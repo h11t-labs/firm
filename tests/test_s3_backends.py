@@ -509,3 +509,24 @@ def test_scheduled_jobs_wake_up_without_a_metadata_change(client):
         assert queue.claim() is None and reads.call_count == 1
     with patch("firm.queue.s3.now_utc", return_value=now_utc() + timedelta(hours=2)):
         assert queue.claim().id == 1
+
+
+def test_conflict_reuses_winning_revision(client):
+    cache = S3Cache("b", client=client)
+    cache.set("count", 1)
+    swap = cache.store.swap
+    calls = 0
+
+    def race(key, data, *, etag):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            S3Cache("b", client=client).set("count", 5)
+        return swap(key, data, etag=etag)
+
+    before = client.request_count
+    with patch.object(cache.store, "swap", side_effect=race):
+        assert cache.increment("count") == 6
+    # Initial GET, competing GET/PUT, rejected PUT, reconciliation GET, retry PUT.
+    assert client.request_count - before == 6
+    assert cache.get("count") == 6
