@@ -28,6 +28,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   with long channel names and payloads cut; a channel name filters the list to that channel.
   The trim button names the retention it applies. Needs a `firm-channel` release with
   `channel_messages`, `channel_message_count`, `channel_hourly` and `channel_last_message_at`.
+- The audit tab is redesigned and now opens on an **overview** per log (`/audit/overview`,
+  `/audit/s3/overview`): one sentence, the integrity verdict, how many events are sealed,
+  signed or unsigned (SQL logs), events per day over the last week, the most recorded actions
+  and the newest events. `/audit` and `/audit/s3` stay the event list, so existing links keep
+  working. Needs a `firm-audit` release with `audit_daily`, `audit_actions` and
+  `audit_seal_counts`.
+- The audit event list reads as a journal: time, actor, action, subject with a preview of the
+  data, and the trace id, under one heading per (UTC) day when in time order. The filter fields
+  sit behind one **Filter** button; active filters show as removable chips beside the match
+  count. The ID column is gone (the id sits under the time) and with it the sort-by-id header;
+  `?sort=id` still works.
+- The archive view has its own title and uses the shared pager look (First / Previous / Next).
 - One pager everywhere: range, page numbers and Previous / Next. On job lists it also holds the
   rows-per-page choice.
 - Flatter styling: tables sit on the page without boxes, buttons are outlined, destructive

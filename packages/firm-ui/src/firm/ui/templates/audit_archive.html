@@ -5,13 +5,14 @@
 <div class="pagehead"><h1>Batch {{ batch_label }}</h1></div>
 <p class="mono secondary">{{ key }}</p>
 {% else %}
-<h1>Audit</h1>
+<div class="titlebar"><div><h1>Archive<Tag text="S3" /></h1><p class="lede">Verified copies of audit events, kept after the logs prune them.</p></div></div>
 {% endif %}
 <Source view={{ source }} />
 {% if key %}
-<Section title="Events"><span class="secondary tnum">{{ rows | length | num }} verified {{ "event" if rows | length == 1 else "events" }}</span></Section>
+<div class="sec"><h2>Events</h2><span class="note">{{ rows | length | num }} verified {{ "event" if rows | length == 1 else "events" }}</span></div>
 {% if rows %}
-<div class="tw"><table><tr><th>Event</th><th>Origin</th><th>When</th><th>Action</th><th>Subject</th><th>Actor</th><th title="A SQL row signature is shown as recorded; re-check it by restoring into SQL with the original key.">Signature</th><th>Payload</th></tr>
+<div class="tw"><table><thead><tr><th scope="col">Event</th><th scope="col">Origin</th><th scope="col">When</th><th scope="col">Action</th><th scope="col">Subject</th><th scope="col">Actor</th><th scope="col" title="A SQL row signature is shown as recorded; re-check it by restoring into SQL with the original key.">Signature</th><th scope="col">Payload</th></tr></thead>
+<tbody>
 {% for r in rows %}
 {% set preview = r.payload | json_preview %}
 <tr><td class="mono" title="{{ r.identity }}">{{ r.event_label }}</td>
@@ -23,14 +24,15 @@
 <td><span class="sig {{ r.signature.kind }}" title="{{ r.signature.title }}">{{ r.signature.icon or "" }}{{ r.signature.label }}</span></td>
 <td class="mono secondary cell-data">{% if r.payload %}<details class="payload"><summary class="truncate" title="{{ preview }}">{{ preview }}</summary><pre>{{ r.payload | json_pretty }}</pre></details>{% else %}<Dash />{% endif %}</td></tr>
 {% endfor %}
-</table></div>
+</tbody></table></div>
 {% else %}
 <Empty text="This batch holds no events." />
 {% endif %}
 {% else %}
-<Section title="Batches"><span class="secondary">batch-id order · open one to verify it</span></Section>
+<div class="sec"><h2>Batches</h2><span class="note">in batch-id order · open one to verify it</span></div>
 {% if batches %}
-<div class="tw"><table><tr><th>Batch</th><th>Status</th><th class="right">Events</th><th>Signed</th><th>First event</th><th>Last event</th></tr>
+<div class="tw"><table><thead><tr><th scope="col">Batch</th><th scope="col">Status</th><th scope="col" class="right">Events</th><th scope="col">Signed</th><th scope="col">First event</th><th scope="col">Last event</th></tr></thead>
+<tbody>
 {% for b in batches %}
 <tr><td class="mono">{% if b.href %}<a href="{{ b.href }}" title="{{ b.batch_id }}">{{ b.short_id }}</a>{% else %}<span title="{{ b.batch_id }}">{{ b.short_id }}</span>{% endif %}</td>
 <td>{% if b.status == "complete" %}<span class="secondary">complete</span>{% elif b.status == "pending" %}<span class="text-warn" title="Input is staged but no manifest was published; resume the batch to finish it.">pending</span>{% else %}<span class="text-danger" title="The manifest could not be read.">unreadable</span>{% endif %}</td>
@@ -39,10 +41,11 @@
 <td class="secondary">{{ b.first }}</td>
 <td class="secondary">{{ b.last }}</td></tr>
 {% endfor %}
-</table></div>
+</tbody></table></div>
 {% else %}
 <Empty text="No batches in this archive yet." />
 {% endif %}
-<div class="pager"><span>{{ batches | length | num }} {{ "batch" if batches | length == 1 else "batches" }} on this page</span><div class="pg-nav">{% if pager.first %}<a href="{{ pager.first }}">First</a>{% endif %}{% if pager.prev %}<a href="{{ pager.prev }}">← Prev</a>{% endif %}{% if pager.page %}<span class="pg-current">Page {{ pager.page | num }}</span>{% endif %}{% if pager.next %}<a href="{{ pager.next }}">Next →</a>{% endif %}</div></div>
+{# An archive lists forward only, so this pager has no total and no page numbers to jump to. #}
+<nav class="pager" aria-label="Pagination"><div class="pg-info"><span>{{ batches | length | num }} {{ "batch" if batches | length == 1 else "batches" }} on this page</span></div><div class="pg-pages">{% if pager.first %}<a class="pg step" href="{{ pager.first }}">First</a>{% endif %}{% if pager.prev %}<a class="pg step" rel="prev" href="{{ pager.prev }}">{{ icons.left }}Previous</a>{% endif %}{% if pager.page %}<span class="pg num current" aria-current="page">Page {{ pager.page | num }}</span>{% endif %}{% if pager.next %}<a class="pg step" rel="next" href="{{ pager.next }}">Next{{ icons.right }}</a>{% endif %}</div></nav>
 {% endif %}
 {% endblock %}

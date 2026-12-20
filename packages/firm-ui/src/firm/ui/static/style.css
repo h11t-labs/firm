@@ -415,8 +415,6 @@ th a .dir { font-size: var(--fs-xs); }
 /* -- pagination -------------------------------------------------------------- */
 .pager { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
          gap: .75rem; margin-top: 1rem; font-size: var(--fs-sm); color: var(--text-2); }
-.pager .pg-nav { display: flex; align-items: center; gap: .9rem; }
-.pager .pg-current { color: var(--text); font-variant-numeric: tabular-nums; }
 .pager .pg-info { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.25rem; }
 .pager .pg-info b { font-weight: 400; color: var(--text); font-variant-numeric: tabular-nums; }
 .pager .pg-size { display: inline-flex; align-items: center; gap: .5rem; }
@@ -548,6 +546,24 @@ tbody th.secondary { color: var(--text-2); }
 .facet .audit-filters p { font-size: var(--fs-xs); }
 .facet .audit-filters .filter-actions { justify-content: flex-end; }
 @media (max-width: 30rem) { .facet > form { grid-template-columns: minmax(0, 1fr); } }
+
+/* -- view tabs: two views of one thing, as a segmented control ------------------------------- */
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--radius); background: var(--surface-2); }
+.seg a { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .8rem;
+         border-radius: var(--radius-sm); font-size: var(--fs-sm); color: var(--text-2); }
+.seg a:hover { text-decoration: none; color: var(--text); }
+.seg a.active { background: var(--bg); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+.seg .n { font-variant-numeric: tabular-nums; color: var(--text-3); }
+
+/* -- audit overview ---------------------------------------------------------------------------- */
+.statebar.seal { margin-top: 1rem; }
+.statebar i.sealed, .dot.sealed { background: var(--ok); }
+.statebar.plain i.sealed, .legend.plain .dot.sealed { background: var(--text-2); }
+.statebar i.unsealed, .dot.unsealed { background: var(--warn); }
+.statebar i.unprotected, .dot.unprotected { background: var(--text-3); }
+.cols.days { gap: 8px; height: 104px; }
+.cols-axis.days { gap: 8px; }
+.cols-axis.days span { flex: 1; text-align: center; white-space: nowrap; overflow: hidden; }
 
 /* -- audit events: a journal, one heading per day ------------------------------------------- */
 table.audit .when { color: var(--text); }

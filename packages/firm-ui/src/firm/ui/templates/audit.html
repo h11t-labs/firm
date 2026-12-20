@@ -2,7 +2,7 @@
 {% macro field(name, label) %}<label>{{ label }}<input type="text" name="{{ name }}" value="{{ filters.get(name, "") }}"></label>{% endmacro %}
 {% macro narrow(name, value) %}{{ audit_href({'show_archived': filters.get('show_archived', ''), name: value}, sort=sort, dir=dir, per_page=per_page) }}{% endmacro %}
 {% block content %}
-<div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}</h1><p class="lede">{{ summary }}</p></div></div>
+<div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}</h1><p class="lede">{{ summary }}</p></div><ViewTabs items={{ tabs }} label="Audit views" /></div>
 {% if source %}<Source view={{ source }} />{% endif %}
 {% if integrity_view %}<Integrity view={{ integrity_view }} />{% endif %}
 <div class="fbar">

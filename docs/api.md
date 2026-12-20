@@ -243,6 +243,10 @@ queries.audit_count(conn, archived=None, related_to=None, action=None, subject=N
 queries.audit_search(conn, **same_filters, sort="created_at", dir="desc",
                      limit=25, offset=0, include_archive=False)  # history() shape + row_mac
 queries.audit_detail(conn, event_id, include_archive=False)  # -> dict | None
+queries.audit_daily(conn, now, days=7)    # -> [{"day": date, "count": int}], UTC days, oldest first
+queries.audit_actions(conn, limit=10)     # -> [{"action", "count", "last_event_at"}], most recorded first
+queries.audit_seal_counts(conn, queries.row_integrity_context(conn))
+                                          # -> {"sealed", "unsealed", "unprotected"} | None (not in use)
 # archived=True/False filters by confirmed archive membership before pagination.
 # include_archive=True adds an archived boolean for matching, acknowledged batches.
 queries.SORT_COLUMNS, queries.DEFAULT_SORT # the sortable columns and the default
@@ -334,7 +338,7 @@ Database URLs come from `--database-url` or the `FIRM_*_DATABASE_URL` env vars. 
 - `firm.audit.Storage` is the typed persistence contract. Its consistent maintenance scopes implement `firm.audit.storage.StorageView`; see [internals](audit/internals.md#storage-adapters).
 - `firm.audit.s3.S3AuditLog(bucket, *, stream, ...)` remains a compatibility constructor for `AuditLog(storage=S3Storage(...))`. It inherits every audit operation without overriding signing or policy.
 - `firm.audit.storage.s3.outbox`: `create_outbox(bind)`, `pending(engine, stream, *, destination=None) -> int`, `flush(engine, log, *, limit=1000) -> int`.
-- `firm.audit.storage.s3.queries` mirrors `firm.audit.queries` over an `AuditLog` configured with `S3Storage` (`audit_stats`, `audit_count`, `audit_search`, `audit_detail`, `verify_status_row`, `integrity_config`) for the dashboard.
+- `firm.audit.storage.s3.queries` mirrors `firm.audit.queries` over an `AuditLog` configured with `S3Storage` (`audit_stats`, `audit_count`, `audit_search`, `audit_detail`, `audit_daily`, `audit_actions`, `verify_status_row`, `integrity_config`) for the dashboard. There `audit_daily` returns `None` when it cannot count from the page summaries, and `audit_actions` leaves `last_event_at` as `None`.
 - `firm.audit.object_store.Receipt(key, sha256, version_id=None)`; `ObjectStore(bucket, *, prefix="firm-audit", region=None, endpoint_url=None, client=None)`.
 - `firm.audit.archive.Archive(store)`; `publish(entries, *, batch_id=None, scope=None) -> Receipt`; `resume(batch_id) -> Receipt`; `read(receipt_or_key) -> list`; `inspect(receipt_or_key) -> dict`; `read_many(receipts, *, max_events=10000) -> list`; `batches(*, limit=25, continuation=None) -> tuple[list, str | None]` (unverified summaries, batch-ID order); `read_all() -> Iterator[dict]` (every event once, each batch verified).
 - `Archive.export_sql(source, *, stream, batch_id, limit=100, since=None, until=None, continuation=None) -> Receipt`; `Archive.export_s3(source, *, batch_id, limit=100, since=None, until=None, continuation=None) -> Receipt`.

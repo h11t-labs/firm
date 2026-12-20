@@ -12,8 +12,9 @@ Ordinary cold queries read projected fields before fetching selected payloads.
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import AbstractContextManager
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 from ...events import Reference, target
@@ -23,6 +24,7 @@ from ...queries import (
     IntegrityConfig,
     IntegrityState,
     _check_window,
+    _day_edges,
     _halves,
     _parse_affected,
     integrity_state,
@@ -41,7 +43,9 @@ __all__ = [
     "SORT_WINDOW",
     "IntegrityConfig",
     "IntegrityState",
+    "audit_actions",
     "audit_count",
+    "audit_daily",
     "audit_detail",
     "audit_search",
     "audit_stats",
@@ -74,6 +78,52 @@ def _event(row: dict[str, Any]) -> dict[str, Any]:
 def audit_stats(log: AuditLog) -> dict[str, Any]:
     """Log-wide totals: recorded ``events``, distinct ``actions``, and ``last_event_at``."""
     return _storage(log).index.catalog().stats()
+
+
+#: Pages :func:`audit_daily` will read beyond the catalog's summaries before giving up.
+DAILY_PAGE_READS = 16
+
+
+def _utc_day(value: datetime | str) -> date:
+    when = datetime.fromisoformat(value) if isinstance(value, str) else value
+    return (when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)).date()
+
+
+def audit_daily(log: AuditLog, now: datetime, days: int = 7) -> list[dict[str, Any]] | None:
+    """Events recorded on each of the last ``days`` UTC calendar days (see the SQL helper).
+
+    A page whose events all fall on one day is counted from its catalog summary; only a page
+    that spans a midnight is read. ``None`` when more than :data:`DAILY_PAGE_READS` pages
+    would have to be read, so a caller shows no chart rather than wait on the bucket."""
+    edges = _day_edges(now, days)
+    first = edges[0].date()
+    catalog = _storage(log).index.catalog()
+    counts: Counter[date] = Counter()
+    reads = 0
+    for number, summary in catalog.summary.items():
+        if not summary.count or _utc_day(summary.latest) < first:
+            continue
+        earliest, latest = _utc_day(summary.earliest), _utc_day(summary.latest)
+        if earliest == latest:
+            counts[earliest] += summary.count
+            continue
+        if number not in catalog.pages:
+            reads += 1
+            if reads > DAILY_PAGE_READS:
+                return None
+        counts.update(_utc_day(entry.created_at) for entry in catalog.page(number))
+    return [{"day": edge.date(), "count": counts[edge.date()]} for edge in edges[:-1]]
+
+
+def audit_actions(log: AuditLog, limit: int = 10) -> list[dict[str, Any]]:
+    """The ``limit`` most recorded actions (see the SQL helper), from the catalog's page
+    summaries. ``last_event_at`` is always ``None``: the summaries do not keep it per action."""
+    _check_window(limit, 0)
+    counts: Counter[str] = Counter()
+    for summary in _storage(log).index.catalog().summary.values():
+        counts.update(summary.actions)
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+    return [{"action": a, "count": n, "last_event_at": None} for a, n in ranked]
 
 
 def _filters(

@@ -386,6 +386,14 @@ class _Handler:
                 )
             if path == "/audit/archive" and dash.audit_archive is not None:
                 return self._archive_view(params)
+            if path == "/audit/s3/overview" and dash.audit_s3 is not None:
+                return self._audit_overview(s3=True)
+            if path == "/audit/overview" and dash.audit is not None:
+                return self._audit_overview()
+            if path == "/audit/overview" and dash.audit_s3 is not None:
+                return _redirect(self.urls.path("/audit/s3/overview"))
+            if path == "/audit/overview" and dash.audit_archive is not None:
+                return _redirect(self.urls.path("/audit/archive"))
             if path == "/audit/s3" and dash.audit_s3 is not None:
                 return self._audit(*self._audit_params(params), s3=True)
             if (match := re.fullmatch(r"/audit/s3/(\d+)", path)) and dash.audit_s3 is not None:
@@ -526,8 +534,8 @@ class _Handler:
             return _redirect(self.urls.path("/cache"))
         if dash.channel is not None:
             return _redirect(self.urls.path("/channels"))
-        if dash.audit is not None:
-            return _redirect(self.urls.path("/audit"))
+        if "audit" in dash.parts:
+            return _redirect(self.urls.path("/audit/overview"))
         return _html(render.empty_page(dash.parts, theme=self._theme(), urls=self.urls))
 
     def _overview(self) -> UIResponse:
@@ -795,7 +803,7 @@ class _Handler:
             )
         return _html(body)
 
-    def _audit_views(self, active: str) -> list[dict[str, Any]] | None:
+    def _audit_views(self, active: str, *, overview: bool = False) -> list[dict[str, Any]] | None:
         dash = self.dash
         return render.audit_views(
             self.urls,
@@ -803,7 +811,32 @@ class _Handler:
             s3=dash.audit_s3 is not None,
             archive=dash.audit_archive is not None,
             active=active,
+            overview=overview,
         )
+
+    def _audit_overview(self, *, s3: bool = False) -> UIResponse:
+        with self._audit_source(s3, listing=True) as (conn, queries):
+            row_ctx = queries.row_integrity_context(conn)
+            body = render.audit_overview_page(
+                self.dash.parts,
+                queries.audit_stats(conn),
+                queries.audit_search(conn, limit=render.AUDIT_OVERVIEW_LATEST),
+                daily=queries.audit_daily(conn, now_utc(), render.AUDIT_OVERVIEW_DAYS),
+                actions=queries.audit_actions(conn, render.AUDIT_OVERVIEW_ACTIONS),
+                # An S3 log keeps no per-event protection class in its index, so it shows no bar.
+                seal_counts=None if s3 else audit_queries.audit_seal_counts(conn, row_ctx),
+                integrity=self._integrity(conn, queries),
+                row_ctx=row_ctx,
+                views=self._audit_views("s3" if s3 else "sql", overview=True),
+                base="/audit/s3" if s3 else "/audit",
+                source=render.s3_source(conn) if s3 else None,
+                backend="S3" if s3 else render.backend_label(conn.dialect.name),
+                refresh=self._refresh_seconds("audit"),
+                request_path=self.request.full_path,
+                theme=self._theme(),
+                urls=self.urls,
+            )
+        return _html(body)
 
     def _archive_view(self, params: dict[str, list[str]]) -> UIResponse:
         dash = self.dash

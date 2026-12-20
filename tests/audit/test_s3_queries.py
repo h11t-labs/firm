@@ -122,3 +122,20 @@ def test_warm_filtered_time_page_fetches_only_the_page(
         s3_log, "created_at", direction, action="rare.action"
     )
     assert len(rows) == page
+
+
+def test_daily_and_action_counts_match_the_sql_shape(s3_log):
+    from firm._core.clock import now_utc
+
+    for action in ("b", "a", "b"):
+        s3_log.record(action)
+    now = now_utc()
+    days = queries.audit_daily(s3_log, now)
+    assert days is not None and len(days) == 7
+    assert days[-1] == {"day": now.date(), "count": 3}
+    assert sum(d["count"] for d in days) == queries.audit_stats(s3_log)["events"]
+    assert queries.audit_actions(s3_log) == [
+        {"action": "b", "count": 2, "last_event_at": None},
+        {"action": "a", "count": 1, "last_event_at": None},
+    ]
+    assert [r["action"] for r in queries.audit_actions(s3_log, limit=1)] == ["b"]

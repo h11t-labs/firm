@@ -8,6 +8,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Read queries for an overview of one log, in `firm.audit.queries` and (same names and shapes)
+  `firm.audit.storage.s3.queries`: `audit_daily(conn, now, days=7)` counts events per UTC
+  calendar day and `audit_actions(conn, limit=10)` ranks actions by count. On S3 both read the
+  catalog's page summaries: `audit_daily` returns `None` when it would have to read more than
+  `DAILY_PAGE_READS` pages, and `audit_actions` reports `last_event_at` as `None`.
+- `firm.audit.queries.audit_seal_counts(conn, ctx)` counts events per protection class
+  (`sealed`, `unsealed`, `unprotected`). SQL only: the S3 index keeps no class per event.
 - Migration `0007` indexes unchanged SQL archive members for counts and pagination.
 - Search and detail queries accept `include_archive=True` to check archive acknowledgements.
 - S3 index filenames fit the 255-byte component limit on filesystem-backed stores.

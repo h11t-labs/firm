@@ -20,13 +20,14 @@ Input contract: a negative ``limit``/``offset`` raises ``ValueError``; an unknow
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, inspect, select
+from sqlalchemy import case, func, inspect, select
 from sqlalchemy.engine import Connection
 
 from .._core.clock import now_utc
@@ -70,6 +71,69 @@ def audit_stats(conn: Connection) -> dict[str, Any]:
     ).scalar_one()
     last_event_at = conn.execute(select(func.max(_audits.c.created_at))).scalar_one()
     return {"events": total, "actions": actions, "last_event_at": last_event_at}
+
+
+def _day_edges(now: datetime, days: int) -> list[datetime]:
+    """Midnight (UTC) at the start of each of the last ``days`` calendar days ending with
+    ``now``'s, plus the midnight that closes today: ``days + 1`` edges, oldest first."""
+    if days < 1:
+        raise ValueError(f"days must be >= 1, got {days}")
+    now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    first = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    return [first + timedelta(days=i) for i in range(days + 1)]
+
+
+def audit_daily(conn: Connection, now: datetime, days: int = 7) -> list[dict[str, Any]] | None:
+    """Events recorded on each of the last ``days`` UTC calendar days ending with ``now``'s,
+    oldest day first, as ``{"day": date, "count": int}``. One pass over the ``created_at`` index.
+    Always a list here; the S3 counterpart returns ``None`` when it cannot answer cheaply."""
+    edges = _day_edges(now, days)
+    buckets = [
+        func.coalesce(
+            func.sum(
+                case(((_audits.c.created_at >= lo) & (_audits.c.created_at < hi), 1), else_=0)
+            ),
+            0,
+        )
+        for lo, hi in itertools.pairwise(edges)
+    ]
+    row = conn.execute(select(*buckets).where(_audits.c.created_at >= edges[0])).one()
+    return [{"day": lo.date(), "count": int(n)} for lo, n in zip(edges, row, strict=False)]
+
+
+def audit_actions(conn: Connection, limit: int = 10) -> list[dict[str, Any]]:
+    """The ``limit`` most recorded actions, most recorded first (ties by name), as
+    ``{"action", "count", "last_event_at"}``. ``last_event_at`` is ``None`` where the storage
+    cannot tell without reading every event (the S3 counterpart)."""
+    _check_window(limit, 0)
+    count = func.count()
+    rows = conn.execute(
+        select(_audits.c.action, count, func.max(_audits.c.created_at))
+        .group_by(_audits.c.action)
+        .order_by(count.desc(), _audits.c.action)
+        .limit(limit)
+    )
+    return [{"action": a, "count": int(n), "last_event_at": last} for a, n, last in rows]
+
+
+def audit_seal_counts(conn: Connection, ctx: dict[str, Any]) -> dict[str, int] | None:
+    """How many events fall in each protection class, given :func:`row_integrity_context`:
+    ``sealed`` (signed and within the newest seal), ``unsealed`` (signed, past it) and
+    ``unprotected`` (no signature). ``None`` when tamper-evidence is not in use. These are
+    storage facts, not a verdict: whether the log is intact is :func:`integrity_state`'s call,
+    and a tampered row is still counted in the class its columns put it in."""
+    if not ctx["active"]:
+        return None
+    signed = _audits.c.row_mac.is_not(None)
+    within = _audits.c.id <= ctx["max_sealed_to_id"]
+
+    def total(condition: Any) -> Any:
+        return func.coalesce(func.sum(case((condition, 1), else_=0)), 0)
+
+    sealed, unsealed, unprotected = conn.execute(
+        select(total(signed & within), total(signed & ~within), total(~signed))
+    ).one()
+    return {"sealed": int(sealed), "unsealed": int(unsealed), "unprotected": int(unprotected)}
 
 
 def _event_dict(row: Any) -> dict[str, Any]:

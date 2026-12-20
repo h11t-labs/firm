@@ -56,7 +56,7 @@ _PART_NAV = {
     "queue": ("Queue", "/"),
     "cache": ("Cache", "/cache"),
     "channel": ("Channels", "/channels"),
-    "audit": ("Audit", "/audit"),
+    "audit": ("Audit", "/audit/overview"),
 }
 
 # Inline SVG icons (stroke = currentColor, so they inherit the surrounding text colour).
@@ -1150,6 +1150,9 @@ def channel_page(
 
 
 AUDIT_DEFAULT_PER_PAGE = 25
+AUDIT_OVERVIEW_DAYS = 7
+AUDIT_OVERVIEW_ACTIONS = 8
+AUDIT_OVERVIEW_LATEST = 6
 AUDIT_DEFAULT_SORT = DEFAULT_SORT  # the library's default column, so the two can't drift apart
 AUDIT_DEFAULT_DIR = "desc"
 # label, sort key, default direction when clicked from an unsorted state
@@ -1273,6 +1276,118 @@ def _audit_chips(
     if filters.get("show_archived") == "0":
         chips.append({"label": "archived", "value": "hidden", "href": without("show_archived")})
     return chips
+
+
+def _audit_tabs(urls: Urls, base: str, active: str, events: int) -> list[dict[str, Any]]:
+    """The two views of one audit log: its overview and its event list."""
+    return [
+        {"label": "Overview", "url": urls.path(f"{base}/overview"), "active": active == "overview"},
+        {"label": "Events", "url": urls.path(base), "active": active == "events", "n": events},
+    ]
+
+
+# The three protection classes of firm.audit.queries.audit_seal_counts, as the overview's bar.
+# Facts about how rows are stored, never the verdict: that is the <Integrity/> strip's job.
+_SEAL_SEGMENTS = (
+    ("sealed", "Sealed", "signed and covered by a seal"),
+    ("unsealed", "Signed, not yet sealed", "waiting for the next seal"),
+    ("unprotected", "Unsigned", "recorded without a signature"),
+)
+
+
+def _seal_segments(counts: dict[str, int] | None) -> list[dict[str, Any]]:
+    if not counts or not sum(counts.values()):
+        return []
+    return [
+        {"cls": key, "label": label, "note": note, "count": counts[key]}
+        for key, label, note in _SEAL_SEGMENTS
+    ]
+
+
+def _day_columns(daily: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The per-day chart as data: column height as a share of the busiest day, its axis label
+    (weekday and day of month, UTC) and the words a tooltip shows."""
+    peak = max((d["count"] for d in daily), default=0) or 1
+    columns = []
+    for d in daily:
+        day, n = d["day"], d["count"]
+        columns.append(
+            {
+                "pct": round(100 * n / peak),
+                "label": f"{day:%a} {day.day}",
+                "count": n,
+                "title": f"{day.day} {day:%B}: {_num(n)} {'event' if n == 1 else 'events'}",
+            }
+        )
+    return columns
+
+
+def audit_overview_page(
+    parts: list[str],
+    stats: dict[str, Any],
+    rows: list[dict[str, Any]],
+    *,
+    daily: list[dict[str, Any]] | None,
+    actions: list[dict[str, Any]],
+    seal_counts: dict[str, int] | None = None,
+    integrity: IntegrityState | None = None,
+    row_ctx: dict[str, Any] | None = None,
+    refresh: int = 10,
+    request_path: str = "/audit/overview",
+    views: list[dict[str, Any]] | None = None,
+    base: str = "/audit",
+    source: dict[str, Any] | None = None,
+    backend: str | None = None,
+    theme: str = "system",
+    urls: Urls = ROOT_URLS,
+) -> str:
+    """One audit log at a glance, SQL or S3: whether it is intact, how it is protected, how much
+    was recorded per day and per action, and the newest events with a link to all of them."""
+    integrity_active = bool(row_ctx and row_ctx["active"])
+    for r in rows:
+        r["subject_display"] = _ref_display(r["subject_type"], r["subject_id"], r["subject_label"])
+        r["actor_display"] = _ref_display(r["actor_type"], r["actor_id"], r["actor_label"])
+        if row_ctx is not None and row_ctx["active"]:
+            status = row_status(r, row_ctx)
+            r["status_icon"] = _row_status_icon(status) if status else Markup("")
+    peak = max((a["count"] for a in actions), default=0) or 1
+    ranked = [
+        {
+            **a,
+            "bar_pct": round(100 * a["count"] / peak),
+            "href": Markup(_audit_href(urls, {"action": a["action"]}, base=base)),
+        }
+        for a in actions
+    ]
+    columns = _day_columns(daily) if daily is not None else None
+    return _render(
+        "audit_overview.html",
+        title="Audit",
+        parts=parts,
+        active_part="audit",
+        subnav_items=views,
+        refresh=refresh,
+        request_path=request_path,
+        theme=theme,
+        urls=urls,
+        backend=backend,
+        source=source,
+        summary=_audit_summary(stats),
+        tabs=_audit_tabs(urls, base, "overview", stats["events"]),
+        audit_base=urls.path(base),
+        integrity_view=_integrity_view(urls, integrity, base),
+        integrity_active=integrity_active,
+        seals=_seal_segments(seal_counts),
+        # Green means "fine"; beside a tamper finding the sealed share is shown without it.
+        seals_plain=integrity is not None and integrity.state == "tampered",
+        days=columns,
+        days_total=sum(d["count"] for d in daily) if daily is not None else 0,
+        ranked=ranked,
+        action_count=stats["actions"],
+        show_last=any(a["last_event_at"] is not None for a in actions),
+        rows=rows,
+        events=stats["events"],
+    )
 
 
 def _trace_short(correlation_id: str) -> str:
@@ -1583,6 +1698,7 @@ def audit_page(
         "audit.html",
         backend=backend,
         summary=_audit_summary(stats),
+        tabs=_audit_tabs(urls, base, "events", stats["events"]),
         chips=_audit_chips(urls, filters, sort, dir, per_page, base),
         filtered=filtered,
         total=total,
@@ -1675,15 +1791,17 @@ def audit_detail_page(
 
 
 def audit_views(
-    urls: Urls, *, sql: bool, s3: bool, archive: bool, active: str
+    urls: Urls, *, sql: bool, s3: bool, archive: bool, active: str, overview: bool = False
 ) -> list[dict[str, Any]] | None:
     """The audit tab's source switcher: one pill per configured view (database / S3 / archive),
-    or ``None`` when there is only one, so a plain SQL dashboard looks exactly as before."""
+    or ``None`` when there is only one, so a plain SQL dashboard looks exactly as before.
+    From an overview the log pills lead to the other log's overview, so the view is kept."""
+    tail = "/overview" if overview else ""
     views = [
         (key, label, path)
         for key, label, path, enabled in (
-            ("sql", "Database", "/audit", sql),
-            ("s3", "S3", "/audit/s3", s3),
+            ("sql", "Database", f"/audit{tail}", sql),
+            ("s3", "S3", f"/audit/s3{tail}", s3),
             ("archive", "Archive", "/audit/archive", archive),
         )
         if enabled

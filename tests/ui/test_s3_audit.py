@@ -304,9 +304,9 @@ def test_archive_batch_list_pages_and_flags_pending_batches():
 
 
 def _pager_links(body: str) -> dict[str, str]:
-    """The archive pager's links by label (First, ← Prev, Next →)."""
-    nav = body.split('<div class="pg-nav">', 1)[1].split("</div>", 1)[0]
-    links = re.findall(r'<a href="([^"]*)">([^<]*)</a>', nav)
+    """The archive pager's links by label (First, Previous, Next)."""
+    nav = body.split('<div class="pg-pages">', 1)[1].split("</nav>", 1)[0]
+    links = re.findall(r'<a class="pg step"[^>]*? href="([^"]*)">(?:<svg.*?</svg>)?(\w+)', nav)
     return {label: html.unescape(href) for href, label in links}
 
 
@@ -329,16 +329,16 @@ def test_archive_pager_walks_forward_and_back_under_a_prefix():
             return body, _pager_links(body), ids
 
         one, links1, ids1 = visit("/ops/audit/archive")
-        assert "Page 1<" in one and set(links1) == {"Next →"} and len(ids1) == 25
-        two, links2, ids2 = visit(links1["Next →"])
-        assert "Page 2<" in two and set(links2) == {"← Prev", "Next →"}
-        assert links2["← Prev"] == "/ops/audit/archive"  # Prev already is the first page
-        three, links3, ids3 = visit(links2["Next →"])
-        assert "Page 3<" in three and set(links3) == {"First", "← Prev"} and len(ids3) == 1
+        assert "Page 1<" in one and set(links1) == {"Next"} and len(ids1) == 25
+        two, links2, ids2 = visit(links1["Next"])
+        assert "Page 2<" in two and set(links2) == {"Previous", "Next"}
+        assert links2["Previous"] == "/ops/audit/archive"  # Prev already is the first page
+        three, links3, ids3 = visit(links2["Next"])
+        assert "Page 3<" in three and set(links3) == {"First", "Previous"} and len(ids3) == 1
         assert links3["First"] == "/ops/audit/archive"
-        back_two, links_back, ids_back = visit(links3["← Prev"])
+        back_two, links_back, ids_back = visit(links3["Previous"])
         assert "Page 2<" in back_two and ids_back == ids2 and links_back == links2
-        _, _, ids_first = visit(links_back["← Prev"])
+        _, _, ids_first = visit(links_back["Previous"])
         assert ids_first == ids1 and not set(ids1) & set(ids2) and not set(ids2) & set(ids3)
     finally:
         dash.close()
