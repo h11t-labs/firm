@@ -223,12 +223,33 @@ class Catalog:
             if tag
         }
 
+    def _span(self, n: int, since: datetime | None, until: datetime | None) -> str:
+        """Where page ``n`` lies against ``[since, until)`` by its summary: ``"in"`` (every event
+        inside, so its summary counts are exact), ``"out"`` (none inside) or ``"edge"``."""
+        if since is None and until is None:
+            return "in"
+        summary = self.summary[n]
+        if not summary.count:
+            return "out"
+        earliest = datetime.fromisoformat(summary.earliest)
+        latest = datetime.fromisoformat(summary.latest)
+        if (since is not None and latest < since) or (until is not None and earliest >= until):
+            return "out"
+        if (since is None or earliest >= since) and (until is None or latest < until):
+            return "in"
+        return "edge"
+
     def _matches(
-        self, n: int, wanted: dict[str, str], archived: bool | None
+        self,
+        n: int,
+        wanted: dict[str, str],
+        archived: bool | None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> Iterator[SearchEntry]:
         from .indexes import SearchEntry
 
-        entries = [entry for entry in self.page(n) if entry.matches(wanted, None)]
+        entries = [entry for entry in self.page(n) if entry.matches(wanted, since, until)]
         if archived is None or not entries:
             yield from entries
             return
@@ -254,7 +275,9 @@ class Catalog:
             if fallback:
                 rows = storage.rows(fallback)
                 confirmed = view.archived_page(rows)
-                present = {row["id"] for row in rows if SearchEntry.matches_row(row, wanted)}
+                present = {
+                    row["id"] for row in rows if SearchEntry.matches_row(row, wanted, since, until)
+                }
                 yield from (
                     entry
                     for entry in entries
@@ -262,7 +285,11 @@ class Catalog:
                 )
 
     def candidates(
-        self, wanted: dict[str, str], archived: bool | None = None
+        self,
+        wanted: dict[str, str],
+        archived: bool | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> Iterator[tuple[int, Posting | None]]:
         route = self.index.route(wanted)
         selected = None
@@ -278,21 +305,37 @@ class Catalog:
                 continue
             if selected is not None and n not in selected:
                 continue
+            if self._span(n, since, until) == "out":
+                continue
             yield n, selected.get(n) if selected and archived is None else None
 
-    def count(self, wanted: dict[str, str], *, archived: bool | None = None) -> int:
+    def count(
+        self,
+        wanted: dict[str, str],
+        *,
+        archived: bool | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> int:
+        """Matching events. A time range reads only the pages that straddle one of its edges;
+        pages wholly inside it count from their summaries or postings, as without a range."""
         if archived is not None and not self._acked:
-            return 0 if archived else self.count(wanted)
-        if archived is None and not wanted:
+            return 0 if archived else self.count(wanted, since=since, until=until)
+        ranged = since is not None or until is not None
+        if not ranged and archived is None and not wanted:
             return sum(s.count for s in self.summary.values())
-        if archived is None and set(wanted) == {"action"}:
+        if not ranged and archived is None and set(wanted) == {"action"}:
             return sum(s.actions.get(wanted["action"], 0) for s in self.summary.values())
         total = 0
-        for n, posting in self.candidates(wanted, archived):
-            if posting and self.index.exact(wanted):
+        for n, posting in self.candidates(wanted, archived, since, until):
+            inside = self._span(n, since, until) == "in"
+            if ranged and inside and archived is None and set(wanted) <= {"action"}:
+                summary = self.summary[n]
+                total += summary.actions.get(wanted["action"], 0) if wanted else summary.count
+            elif inside and posting and self.index.exact(wanted):
                 total += posting.count
             else:
-                total += sum(1 for _ in self._matches(n, wanted, archived))
+                total += sum(1 for _ in self._matches(n, wanted, archived, since, until))
         return total
 
     def select(
@@ -304,6 +347,8 @@ class Catalog:
         limit: int,
         *,
         archived: bool | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> list[EventRef]:
         # Visit pages by their best possible value, including late outbox events.
         # Keep the SQL tie-break (descending id) even for ascending time.
@@ -311,7 +356,7 @@ class Catalog:
             if archived:
                 return []
             archived = None
-        selected = dict(self.candidates(wanted, archived))
+        selected = dict(self.candidates(wanted, archived, since, until))
         pages = list(selected)
         if sort == "created_at":
             pages.sort(
@@ -346,13 +391,13 @@ class Catalog:
 
                 for ref in posting.direct:
                     assert ref.projection
-                    best.append(
-                        SearchEntry.decode(
-                            ref, [ref.projection[0], "", None, None, None, None, None, []]
-                        )
+                    entry = SearchEntry.decode(
+                        ref, [ref.projection[0], "", None, None, None, None, None, []]
                     )
+                    if entry.matches({}, since, until):
+                        best.append(entry)
             else:
-                best.extend(self._matches(n, wanted, archived))
+                best.extend(self._matches(n, wanted, archived, since, until))
             best.sort(key=lambda e: e.ref.id, reverse=True)
             best.sort(key=lambda e: e.sort_key(sort), reverse=desc)
             del best[size:]

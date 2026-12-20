@@ -221,3 +221,65 @@ def test_audit_seal_counts_split_events_by_protection(audit: AuditLog) -> None:
         assert queries.audit_seal_counts(conn, ctx | {"active": False}) is None
     # no key configured in this fixture: every row is unsigned, whatever the seal covers
     assert plain == {"sealed": 0, "unsealed": 0, "unprotected": 5}
+
+
+def test_time_range_filters_count_and_search_alike(audit: AuditLog) -> None:
+    from datetime import UTC, timedelta
+
+    from firm._core.clock import now_utc
+    from firm.audit import schema
+
+    now = now_utc().replace(microsecond=0)
+    with audit.engine.begin() as conn:
+        for hours in (0, 1, 5, 30):  # hours ago
+            conn.execute(
+                schema.audit_events.insert().values(
+                    action=f"h{hours}", created_at=now - timedelta(hours=hours)
+                )
+            )
+    with audit.engine.connect() as conn:
+        day_ago = now - timedelta(days=1)
+        recent = queries.audit_search(conn, since=day_ago)
+        assert [r["action"] for r in recent] == ["h0", "h1", "h5"]
+        assert queries.audit_count(conn, since=day_ago) == 3
+        # until is exclusive, since inclusive
+        window = {"since": now - timedelta(hours=5), "until": now - timedelta(hours=1)}
+        assert [r["action"] for r in queries.audit_search(conn, **window)] == ["h5"]
+        assert queries.audit_count(conn, **window) == 1
+        # an aware bound means the same instant as the naive UTC the log stores
+        aware = (now - timedelta(hours=2)).replace(tzinfo=UTC).astimezone(UTC)
+        assert queries.audit_count(conn, since=aware) == 2
+        assert queries.audit_count(conn, since=day_ago, action="h1") == 1
+
+
+def test_archive_counts_none_without_an_archive(audit: AuditLog) -> None:
+    audit.record("a")
+    with audit.engine.connect() as conn:
+        assert queries.audit_archive_counts(conn) is None
+
+
+def test_archive_counts_split_archived_and_bound_the_check(audit: AuditLog, archive) -> None:
+    from uuid import UUID
+
+    from firm.audit.sql_archive import SQLArchiver
+
+    for _ in range(3):
+        audit.record("a")
+    worker = SQLArchiver(audit, archive, stream=str(UUID(int=1)))
+    worker.enable()
+    with audit.engine.connect() as conn:
+        assert queries.audit_archive_counts(conn) == {
+            "events": 3,
+            "archived": 0,
+            "unarchived": 3,
+            "pending_batches": 0,
+        }
+    worker.run_once()
+    audit.record("b")
+    with audit.engine.connect() as conn:
+        counts = queries.audit_archive_counts(conn)
+        assert counts == {"events": 4, "archived": 3, "unarchived": 1, "pending_batches": 0}
+        assert counts["archived"] == queries.audit_count(conn, archived=True)
+        # past the check budget the split is left out instead of slowing the page
+        bounded = queries.audit_archive_counts(conn, max_checks=-1)
+    assert bounded == {"events": 4, "archived": None, "unarchived": None, "pending_batches": 0}
