@@ -539,6 +539,21 @@ result fencing, CLI commands and authenticated SQL/S3 dashboard routes.
 The live integration suite checks these provider primitives on a small,
 isolated prefix. It never uses the million-item fixture against a real bucket.
 
+## Verify a shared S3 endpoint
+
+Run `pytest tests/test_s3_consistency.py -rs` with the live test bucket and endpoint
+from the integration setup. For a distributed deployment set `FIRM_TEST_S3_PEERS`
+to a space-separated list of trusted node URLs serving that same disposable bucket.
+Each client races creation and replacement, then checks immediate GET, HEAD and LIST
+visibility and stale writer rejection. Without peers the test uses independent clients
+against a single endpoint. A single-node pass cannot establish failover behavior.
+
+The queue accepts an optional positive `max_publishers` per S3Queue instance.
+Excess concurrent calls raise BlockingIOError before uploading arguments. The S3 queue
+dashboard reports local active and rejected publication calls, including batches and
+cron ticks. A dashboard in another process has its own counters. The setting does not
+limit stored jobs or worker concurrency.
+
 
 
 ================================================================================
