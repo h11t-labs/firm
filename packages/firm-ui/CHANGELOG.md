@@ -8,6 +8,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 - Install `firm-ui[s3]` for the optional S3 audit and archive views.
 
+### Added
+
+- Several audit logs on one dashboard. `build_dashboard(audit_logs={name: url | engine |
+  AuditLog})`, or `--audit-log NAME=URL` / `--audit-s3-log NAME=LOG_ID` on the command line, adds
+  named logs beside the default SQL and S3 logs. Each gets its own overview, event list and detail
+  pages under `/audit/log/NAME`, and the Audit tab gets a picker with one pill per log (named
+  ones tagged with their storage) plus the archive. A log URL without an audit table is an error.
+  The Queue overview's integrity warning reports the log most in need of attention and names it.
+  `Dashboard.audit_sources()` lists the logs.
+
 ### Changed
 
 - The queue tab is redesigned. The overview opens with **Needs attention** — failed jobs, paused

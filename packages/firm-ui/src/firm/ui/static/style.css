@@ -102,6 +102,8 @@ nav.sub a { display: inline-flex; align-items: center; gap: .4rem; padding: .28r
 nav.sub a:hover { text-decoration: none; background: var(--surface-2); }
 nav.sub a.active { background: var(--surface-2); color: var(--text); }
 nav.sub a .n { font-variant-numeric: tabular-nums; opacity: .7; }
+main .integrity-log { color: var(--text-2); }
+nav.sub a .k { font-size: var(--fs-xs); color: var(--text-3); }
 
 /* -- KPI cards --------------------------------------------------------------- */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); gap: .6rem; margin-top: .4rem; }

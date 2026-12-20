@@ -165,7 +165,7 @@ def test_s3_only_audit_tab_lands_on_s3_with_its_query():
         assert response.status == 303
         assert dict(response.headers)["Location"] == "/ops/audit/s3?action=x"
         status, body = _get(DashboardApp(dash), "/audit/s3")
-        assert status == 200 and '<nav class="sub">' not in body
+        assert status == 200 and '<nav class="sub"' not in body
         assert "No audit events match." in body
     finally:
         dash.close()
@@ -235,7 +235,7 @@ def test_sql_only_audit_page_has_no_source_switcher(tmp_path):
     try:
         status, body = _get(DashboardApp(dash), "/audit")
         assert status == 200
-        assert '<nav class="sub">' not in body and "Read an archive" not in body
+        assert '<nav class="sub"' not in body and "Read an archive" not in body
     finally:
         dash.close()
 

@@ -32,6 +32,22 @@ firm-ui --audit-s3-bucket events --audit-s3-log-id LOG_UUID \
         --audit-archive-bucket cold
 ```
 
+An application with **several audit logs** (one per tenant or per domain, say) can show them all.
+Name each one; the Audit tab then gets a picker, and each log keeps its own overview, event list
+and detail pages under `/audit/log/NAME`:
+
+```bash
+firm-ui --audit-url postgresql://db/audit \
+        --audit-log billing=postgresql://db/billing_audit \
+        --audit-s3-bucket events --audit-s3-log exports=LOG_UUID
+```
+
+`--audit-log` takes a database URL; `--audit-s3-log` a log id in the `--audit-s3-bucket`. From
+Python, pass `build_dashboard(audit_logs={"billing": url_or_engine, "exports": s3_log})`. The
+Queue overview's integrity warning names the log that needs attention, so a tampered second log
+is not hidden behind a healthy first one. Every log is checked against the one `FIRM_AUDIT_KEY` of
+the dashboard process.
+
 It points at existing databases and buckets — it never creates or migrates a schema.
 
 ## What you get
@@ -50,7 +66,7 @@ It points at existing databases and buckets — it never creates or migrates a s
   `data`/`changes`/`context` payloads. Read-only — there's no delete action in the dashboard;
   pruning is a deliberate CLI/cron operation, not a click away. An S3 audit log gets the same
   page, and an archive gets a page of batches, each opening as a verified batch of events; with
-  more than one configured, the tab has a Database / S3 / Archive switcher. Flags and paging:
+  more than one configured, the tab has a picker with one pill per log plus the archive. Flags and paging:
   [S3 & archives](audit/s3-and-archives.md#cli-and-dashboard).
 
 Queue actions reuse the library's own helpers (`queues.pause/resume`, `maintenance.retry_failed`),

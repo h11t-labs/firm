@@ -313,7 +313,10 @@ enqueue_after_commit(session, my_job, x)   # enqueues iff the session commits
 from firm.ui import BasicAuth, build_dashboard, serve, static_dir
 dash = build_dashboard(database_url=None, queue_url=None, cache_url=None,
                        channel_url=None, audit_url=None,
-                       audit_s3=None, audit_archive=None)   # -> Dashboard (close() when done)
+                       audit_s3=None, audit_archive=None,
+                       audit_logs=None)   # -> Dashboard (close() when done)
+# audit_logs: {name: database URL | Engine | AuditLog}; extra logs under /audit/log/<name>
+dash.audit_sources()   # -> [AuditSource(key, label, log, base)], default SQL, default S3, named
 serve(dash, host="127.0.0.1", port=8787, authenticator=None, channel_trim_retention=None)
 
 # the dashboard without a transport: handle(UIRequest) -> UIResponse

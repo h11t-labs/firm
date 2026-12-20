@@ -682,6 +682,8 @@ def overview_page(
     *,
     hourly: list[dict[str, int]] | None = None,
     integrity: IntegrityState | None = None,
+    integrity_base: str = "/audit",
+    integrity_log: str | None = None,
     backend: str | None = None,
     refresh: int = 5,
     request_path: str = "/",
@@ -689,7 +691,12 @@ def overview_page(
     urls: Urls = ROOT_URLS,
 ) -> str:
     """The queue overview. ``hourly`` (``firm.queue.queries.jobs_per_hour``) adds the per-hour
-    chart of finished and failed jobs beside the state bar."""
+    chart of finished and failed jobs beside the state bar. ``integrity`` is the audit log most in
+    need of attention; with several logs, ``integrity_log`` names it and ``integrity_base`` is
+    where its pages live."""
+    integrity_view = _integrity_view(urls, integrity, integrity_base)
+    if integrity_view is not None:
+        integrity_view["log"] = integrity_log
     # Finished jobs are history, not queue contents: the bar shows the open states only.
     segments = [
         {
@@ -720,7 +727,7 @@ def overview_page(
         substate=OVERVIEW,
         substate_counts=counts,
         backend=backend,
-        integrity_view=_integrity_view(urls, integrity),
+        integrity_view=integrity_view,
         attention=_attention(urls, counts, queue_rows, processes),
         segments=segments,
         open_total=sum(counts.get(state, 0) for state in STATES if state != "finished"),
@@ -2193,6 +2200,7 @@ def _integrity_view(
         "meaning": "",
         "findings": [],
         "next_step": None,
+        "log": None,
     }
 
     if state.state == "not_configured":
@@ -2531,27 +2539,46 @@ def audit_detail_page(
 
 
 def audit_views(
-    urls: Urls, *, sql: bool, s3: bool, archive: bool, active: str, overview: bool = False
+    urls: Urls,
+    sources: list[Any],
+    *,
+    archive: bool,
+    active: str,
+    overview: bool = False,
 ) -> list[dict[str, Any]] | None:
-    """The audit tab's source switcher: one pill per configured view (database / S3 / archive),
-    or ``None`` when there is only one, so a plain SQL dashboard looks exactly as before.
-    From an overview the log pills lead to the other log's overview, so the view is kept."""
+    """The audit tab's log picker: one pill per configured log (``Dashboard.audit_sources()``)
+    plus the archive, or ``None`` when there is only one, so a plain SQL dashboard looks exactly as
+    before. ``active`` is the shown log's key, or ``"archive"``. Named logs carry their storage as
+    a tag, since their name alone does not say it. From an overview the pills lead to the other
+    log's overview, so the view is kept."""
     tail = "/overview" if overview else ""
     views = [
-        (key, label, path)
-        for key, label, path, enabled in (
-            ("sql", "Database", f"/audit{tail}", sql),
-            ("s3", "S3", f"/audit/s3{tail}", s3),
-            ("archive", "Archive", "/audit/archive", archive),
+        {
+            "label": source.label,
+            "url": urls.path(source.base + tail),
+            "active": source.key == active,
+            "tag": audit_source_tag(source) if source.key.startswith("log:") else None,
+        }
+        for source in sources
+    ]
+    if archive:
+        views.append(
+            {
+                "label": "Archive",
+                "url": urls.path("/audit/archive"),
+                "active": active == "archive",
+                "tag": None,
+            }
         )
-        if enabled
-    ]
-    if len(views) < 2:
-        return None
-    return [
-        {"label": label, "url": urls.path(path), "active": key == active}
-        for key, label, path in views
-    ]
+    return views if len(views) > 1 else None
+
+
+def audit_source_tag(source: Any) -> str:
+    """The storage word for an audit log: ``S3``, or the SQL database's name."""
+    dialect = getattr(source.log, "dialect", None)
+    if dialect is None:
+        return "S3"
+    return backend_label(dialect.name) or "SQL"
 
 
 def _endpoint_host(endpoint: str) -> str | None:

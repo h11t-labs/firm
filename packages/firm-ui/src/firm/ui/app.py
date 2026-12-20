@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+from sqlalchemy import Engine
+
 from firm._core.clock import now_utc
 from firm.audit import queries as audit_queries
 from firm.audit.storage.s3 import queries as s3_queries
@@ -32,7 +34,7 @@ from firm.queue import queries as queue_queries
 
 from . import actions, render
 from .auth import Allow, Authenticator, AuthRequest
-from .context import Dashboard
+from .context import AuditSource, Dashboard
 from .render import Urls
 
 # Per-page auto-refresh preference: one cookie per part, holding a value from
@@ -394,34 +396,8 @@ class _Handler:
                 )
             if path == "/audit/archive" and dash.audit_archive is not None:
                 return self._archive_view(params)
-            if path == "/audit/s3/overview" and dash.audit_s3 is not None:
-                return self._audit_overview(s3=True)
-            if path == "/audit/overview" and dash.audit is not None:
-                return self._audit_overview()
-            if path == "/audit/overview" and dash.audit_s3 is not None:
-                return _redirect(self.urls.path("/audit/s3/overview"))
-            if path == "/audit/overview" and dash.audit_archive is not None:
-                return _redirect(self.urls.path("/audit/archive"))
-            if path == "/audit/s3" and dash.audit_s3 is not None:
-                return self._audit(*self._audit_params(params), s3=True)
-            if (match := re.fullmatch(r"/audit/s3/(\d+)", path)) and dash.audit_s3 is not None:
-                audit_id = _parse_id(match.group(1))
-                if audit_id is None:
-                    return self._not_found()
-                return self._audit_detail(audit_id, s3=True)
-            if path == "/audit" and dash.audit is None and dash.audit_s3 is not None:
-                # No SQL log: the tab lands on S3 history, carrying any query along.
-                query = f"?{self.request.query}" if self.request.query else ""
-                return _redirect(self.urls.path("/audit/s3") + query)
-            if path == "/audit" and dash.audit is None and dash.audit_archive is not None:
-                return _redirect(self.urls.path("/audit/archive"))
-            if path == "/audit" and dash.audit is not None:
-                return self._audit(*self._audit_params(params))
-            if (match := re.fullmatch(r"/audit/(\d+)", path)) and dash.audit is not None:
-                audit_id = _parse_id(match.group(1))
-                if audit_id is None:
-                    return self._not_found()
-                return self._audit_detail(audit_id)
+            if path.startswith("/audit"):
+                return self._audit_route(path, params)
             return self._not_found()
         except Exception as exc:  # never crash the server on a bad request
             return self._server_error(exc)
@@ -491,6 +467,22 @@ class _Handler:
         except Exception as exc:
             return self._server_error(exc)
 
+    def _worst_integrity(
+        self,
+    ) -> tuple[audit_queries.IntegrityState | None, AuditSource | None]:
+        """The integrity state the queue overview reports, with the log it belongs to: with
+        several logs, the one most in need of attention (tampered before a warning that
+        escalates), so a bad second log is never hidden behind a healthy first one."""
+        worst: tuple[audit_queries.IntegrityState | None, AuditSource | None] = (None, None)
+        rank = -1
+        for source in self.dash.audit_sources():
+            with self._audit_source(source) as (conn, queries):
+                state = self._integrity(conn, queries)
+            score = 2 if state.tone == "danger" else int(state.escalate)
+            if score > rank:
+                worst, rank = (state, source), score
+        return worst
+
     def _integrity(self, conn: Any, queries: Any = audit_queries) -> audit_queries.IntegrityState:
         """Derive the tamper-evidence panel's state from an audit source — a SQL connection with
         :mod:`firm.audit.queries`, or an S3 log with :mod:`firm.audit.s3_queries`, which reads
@@ -517,23 +509,56 @@ class _Handler:
             params.get("period", [None])[0],
         )
 
+    def _audit_route(self, path: str, params: dict[str, list[str]]) -> UIResponse:
+        """Every audit path but the archive: ``/audit`` is the default SQL log, ``/audit/s3`` the
+        default S3 log and ``/audit/log/<name>`` a named one, each with ``/overview`` and
+        ``/<id>`` below it. A path whose log is not configured is a 404; the bare ``/audit`` and
+        ``/audit/overview`` lead to the first log there is (or the archive) instead."""
+        dash = self.dash
+        sources = dash.audit_sources()
+        by_key = {source.key: source for source in sources}
+        match = re.fullmatch(r"/audit(?:/s3|/log/([^/]+))?(/overview|/\d+)?", path)
+        if match is None:
+            return self._not_found()
+        rest = match.group(2) or ""
+        if match.group(1) is not None:
+            source = dash.audit_source(match.group(1))
+        elif path.startswith("/audit/s3"):
+            source = by_key.get("s3")
+        else:
+            source = by_key.get("")
+            if source is None and rest in ("", "/overview"):
+                # No default SQL log: the tab lands on the first log, carrying any query along.
+                if sources:
+                    query = f"?{self.request.query}" if self.request.query else ""
+                    return _redirect(self.urls.path(sources[0].base + rest) + query)
+                if dash.audit_archive is not None:
+                    return _redirect(self.urls.path("/audit/archive"))
+        if source is None:
+            return self._not_found()
+        if rest == "":
+            return self._audit(*self._audit_params(params), source=source)
+        if rest == "/overview":
+            return self._audit_overview(source)
+        audit_id = _parse_id(rest[1:])
+        if audit_id is None:
+            return self._not_found()
+        return self._audit_detail(audit_id, source)
+
     @contextmanager
     def _audit_source(
-        self, s3: bool, *, listing: bool = False
+        self, source: AuditSource, *, listing: bool = False
     ) -> Generator[tuple[Any, Any], None, None]:
-        """The audit part to read and its query module: SQL tables or an S3 log, one surface."""
-        dash = self.dash
-        if s3:
-            assert dash.audit_s3 is not None
-            if listing:
-                with s3_queries.dashboard_snapshot(dash.audit_s3):
-                    yield dash.audit_s3, s3_queries
-            else:
-                yield dash.audit_s3, s3_queries
-        else:
-            assert dash.audit is not None
-            with dash.audit.connect() as conn:
+        """The audit log to read and its query module: SQL tables or an S3 log, one surface."""
+        log = source.log
+        if isinstance(log, Engine):
+            with log.connect() as conn:
                 yield conn, audit_queries
+        elif listing:
+            with s3_queries.dashboard_snapshot(log):
+                yield log, s3_queries
+        else:
+            yield log, s3_queries
 
     # -- pages ---------------------------------------------------------------------------------
 
@@ -555,12 +580,7 @@ class _Handler:
         now = now_utc()
         # The integrity strip escalates onto the overview (D23) only when the audit part is
         # present; its data lives in the audit database, so it needs its own connection.
-        integrity = None
-        if dash.audit is not None:
-            with dash.audit.connect() as audit_conn:
-                integrity = self._integrity(audit_conn)
-        elif dash.audit_s3 is not None:
-            integrity = self._integrity(dash.audit_s3, s3_queries)
+        integrity, integrity_source = self._worst_integrity()
         with dash.queue.engine.connect() as conn:
             body = render.overview_page(
                 dash.parts,
@@ -570,6 +590,12 @@ class _Handler:
                 queue_queries.recurring(conn),
                 hourly=queue_queries.jobs_per_hour(conn, now),
                 integrity=integrity,
+                integrity_base=integrity_source.base if integrity_source else "/audit",
+                integrity_log=(
+                    integrity_source.label
+                    if integrity_source and len(dash.audit_sources()) > 1
+                    else None
+                ),
                 backend=render.backend_label(dash.queue.dialect.name),
                 refresh=self._refresh_seconds("queue"),
                 request_path=self.request.full_path,
@@ -922,7 +948,7 @@ class _Handler:
         per_page: str | None,
         period: str | None = None,
         *,
-        s3: bool = False,
+        source: AuditSource,
     ) -> UIResponse:
         sort = sort if sort in audit_queries.SORT_COLUMNS else render.AUDIT_DEFAULT_SORT
         dir = dir if dir in ("asc", "desc") else render.AUDIT_DEFAULT_DIR
@@ -952,7 +978,7 @@ class _Handler:
                 since, until = render.audit_period_range(period, now)
             except ValueError:
                 return self.error("Invalid time filter.", 400)
-        with self._audit_source(s3, listing=True) as (conn, queries):
+        with self._audit_source(source, listing=True) as (conn, queries):
             total = queries.audit_count(
                 conn,
                 since=since,
@@ -998,10 +1024,10 @@ class _Handler:
                     "correlation_id": correlation_id or "",
                     "show_archived": "0" if show_archived == "0" else "",
                 },
-                views=self._audit_views("s3" if s3 else "sql"),
-                base="/audit/s3" if s3 else "/audit",
-                source=render.s3_source(conn) if s3 else None,
-                backend="S3" if s3 else render.backend_label(conn.dialect.name),
+                views=self._audit_views(source.key),
+                base=source.base,
+                source=render.s3_source(conn) if source.is_s3 else None,
+                backend=self._audit_backend(source),
                 integrity=self._integrity(conn, queries),
                 row_ctx=queries.row_integrity_context(conn),
                 actions=queries.audit_actions(conn, render.AUDIT_ACTION_MENU),
@@ -1022,15 +1048,20 @@ class _Handler:
         dash = self.dash
         return render.audit_views(
             self.urls,
-            sql=dash.audit is not None,
-            s3=dash.audit_s3 is not None,
+            dash.audit_sources(),
             archive=dash.audit_archive is not None,
             active=active,
             overview=overview,
         )
 
-    def _audit_overview(self, *, s3: bool = False) -> UIResponse:
-        with self._audit_source(s3, listing=True) as (conn, queries):
+    @staticmethod
+    def _audit_backend(source: AuditSource) -> str:
+        """The title's storage tag; a named log shows its name before it."""
+        word = render.audit_source_tag(source)
+        return f"{source.label} · {word}" if source.key.startswith("log:") else word
+
+    def _audit_overview(self, source: AuditSource) -> UIResponse:
+        with self._audit_source(source, listing=True) as (conn, queries):
             row_ctx = queries.row_integrity_context(conn)
             body = render.audit_overview_page(
                 self.dash.parts,
@@ -1041,13 +1072,14 @@ class _Handler:
                 seal_counts=queries.audit_seal_counts(conn, row_ctx),
                 integrity=self._integrity(conn, queries),
                 row_ctx=row_ctx,
-                # Bounded on SQL; always None on S3 (it would list every event object).
+                # On SQL this reads every confirmed archive member (hashing rows on PostgreSQL and
+                # MySQL) on each view; always None on S3 (it would list every event object).
                 archive_counts=queries.audit_archive_counts(conn),
                 archive_url="/audit/archive" if self.dash.audit_archive is not None else None,
-                views=self._audit_views("s3" if s3 else "sql", overview=True),
-                base="/audit/s3" if s3 else "/audit",
-                source=render.s3_source(conn) if s3 else None,
-                backend="S3" if s3 else render.backend_label(conn.dialect.name),
+                views=self._audit_views(source.key, overview=True),
+                base=source.base,
+                source=render.s3_source(conn) if source.is_s3 else None,
+                backend=self._audit_backend(source),
                 refresh=self._refresh_seconds("audit"),
                 request_path=self.request.full_path,
                 theme=self._theme(),
@@ -1099,8 +1131,8 @@ class _Handler:
             )
         )
 
-    def _audit_detail(self, event_id: int, *, s3: bool = False) -> UIResponse:
-        with self._audit_source(s3) as (conn, queries):
+    def _audit_detail(self, event_id: int, source: AuditSource) -> UIResponse:
+        with self._audit_source(source) as (conn, queries):
             event = queries.audit_detail(conn, event_id, include_archive=True)
             row_ctx = queries.row_integrity_context(conn) if event is not None else None
         if event is None:
@@ -1110,8 +1142,8 @@ class _Handler:
                 self.dash.parts,
                 event,
                 row_ctx=row_ctx,
-                back="/audit/s3" if s3 else "/audit",
-                views=self._audit_views("s3" if s3 else "sql"),
+                back=source.base,
+                views=self._audit_views(source.key),
                 theme=self._theme(),
                 request_path=self.request.full_path,
                 urls=self.urls,
