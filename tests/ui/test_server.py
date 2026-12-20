@@ -530,39 +530,44 @@ def test_audit_detail_payload_is_html_escaped(base_url, seed) -> None:
     assert "<script>alert(1)</script>" not in body
 
 
-def test_audit_page_shows_kpi_cards(base_url, seed) -> None:
+def test_audit_page_opens_with_a_summary_sentence(base_url, seed) -> None:
     seed.audit_record(action="invoice.paid")
     seed.audit_record(action="invoice.voided")
     status, body = _get(base_url + "/audit")
     assert status == 200
-    assert "events" in body and ">2<" in body
-    assert "actions" in body  # 2 distinct actions
-    assert "last event" in body
+    assert "2 events across 2 actions. Last event " in body
+    assert '<span class="tag">SQLite</span>' in body
+    assert "<b>2</b> events</span>" in body  # nothing filtered: the count alone
 
 
-def test_audit_filter_button_is_primary_reset_is_secondary(base_url) -> None:
+def test_audit_filters_sit_behind_one_filter_button(base_url) -> None:
     status, body = _get(base_url + "/audit")
     assert status == 200
-    assert '<button type="submit" class="primary">' in body
-    assert "Filter</button>" in body
-    assert '<a class="btn" href="/audit">' in body
-    assert "Reset</a>" in body
+    start = body.index('<summary class="btn">')
+    summary = body[start : body.index("</summary>", start)]
+    assert "<svg" in summary and "Filter" in summary
+    assert '<button type="submit" class="primary">Apply</button>' in body
+    assert "Clear filters" not in body  # nothing to clear yet
 
 
-def test_audit_filter_and_reset_buttons_have_icons(base_url) -> None:
+def test_audit_active_filters_are_removable_chips(base_url, seed) -> None:
+    seed.audit_record(action="invoice.paid", correlation_id="req-1")
+    seed.audit_record(action="invoice.paid", correlation_id="req-2")
+    seed.audit_record(action="invoice.voided")
+    status, body = _get(base_url + "/audit?action=invoice.paid&correlation_id=req-1")
+    assert status == 200
+    # each chip links to the same list without its own filter
+    assert 'class="filter-chip" href="/audit?correlation_id=req-1"' in body
+    assert 'class="filter-chip" href="/audit?action=invoice.paid"' in body
+    assert "<b>1</b> of 3 events" in body
+    assert '<a href="/audit">Clear filters</a>' in body
+
+
+def test_audit_page_size_selector_present(base_url, seed) -> None:
+    seed.audit_record(action="x")
     status, body = _get(base_url + "/audit")
     assert status == 200
-    filter_btn = body[body.index('class="primary"') : body.index("Filter</button>")]
-    reset_start = body.index('<a class="btn" href="/audit">')
-    reset_btn = body[reset_start : body.index("Reset</a>", reset_start)]
-    assert "<svg" in filter_btn
-    assert "<svg" in reset_btn
-
-
-def test_audit_page_size_selector_present(base_url) -> None:
-    status, body = _get(base_url + "/audit")
-    assert status == 200
-    assert "Show 25" in body  # collapsed dropdown shows the current page size
+    assert "Rows per page" in body and "<summary>25<" in body
     assert 'class="dropdown-opt active" href="/audit">25' in body
     assert 'href="/audit?per_page=10">10' in body  # the other choices are one click away
     assert 'href="/audit?per_page=50">50' in body
@@ -574,12 +579,22 @@ def test_audit_columns_are_sortable(base_url, seed) -> None:
     status, body = _get(base_url + "/audit")
     assert status == 200
     # non-default sort keys spell themselves out explicitly in their column link
-    for key in ("id", "action", "subject", "actor", "correlation_id"):
+    for key in ("action", "subject", "actor", "correlation_id"):
         assert f"sort={key}" in body
-    # "When" (created_at) is the default sort, so it's already the active column without
+    # "Time" (created_at) is the default sort, so it's already the active column without
     # needing "sort=created_at" spelled out in its own link
-    assert '<th><a class="active" href="/audit?dir=asc">When' in body
-    assert "<th>Data</th>" in body  # Data itself is not a sort link
+    assert 'aria-sort="descending"><a class="active" href="/audit?dir=asc">Time' in body
+
+
+def test_audit_events_are_grouped_by_day_in_time_order_only(base_url, seed) -> None:
+    seed.audit_record(action="x")
+    status, body = _get(base_url + "/audit")
+    assert status == 200
+    assert body.count('<tr class="day">') == 1
+    # sorted by anything else the days interleave, so rows carry their full date instead
+    status, body = _get(base_url + "/audit?sort=action")
+    assert status == 200
+    assert '<tr class="day">' not in body
 
 
 def test_audit_sort_by_action_changes_order(base_url, seed) -> None:
@@ -607,7 +622,9 @@ def test_audit_pagination_with_many_events(base_url, seed) -> None:
         seed.audit_record(action=f"event.{i:02d}")
     status, body = _get(base_url + "/audit")
     assert status == 200
-    assert body.count('<td class="mono"><a href="/audit/') == 25  # default page size
+    assert (
+        body.count('<th scope="row"><a class="tnum when" href="/audit/') == 25
+    )  # default page size
     assert "<b>1-25</b> of 30" in body
     assert 'aria-current="page">1<' in body
     assert 'rel="next"' in body
@@ -615,7 +632,9 @@ def test_audit_pagination_with_many_events(base_url, seed) -> None:
 
     status, body = _get(base_url + "/audit?page=2")
     assert status == 200
-    assert body.count('<td class="mono"><a href="/audit/') == 5  # the remaining 5 events
+    assert (
+        body.count('<th scope="row"><a class="tnum when" href="/audit/') == 5
+    )  # the remaining 5 events
     assert "<b>26-30</b> of 30" in body
     assert 'aria-current="page">2<' in body
     assert 'rel="next"' not in body
@@ -627,7 +646,7 @@ def test_audit_per_page_selector_changes_row_count(base_url, seed) -> None:
         seed.audit_record(action=f"event.{i:02d}")
     status, body = _get(base_url + "/audit?per_page=10")
     assert status == 200
-    assert body.count('<td class="mono"><a href="/audit/') == 10
+    assert body.count('<th scope="row"><a class="tnum when" href="/audit/') == 10
     assert 'rel="next"' in body
     assert 'class="dropdown-opt active" href="/audit?per_page=10">10' in body
 
@@ -636,7 +655,7 @@ def test_audit_invalid_per_page_falls_back_to_default(base_url, seed) -> None:
     seed.audit_record(action="x")
     status, body = _get(base_url + "/audit?per_page=999")
     assert status == 200
-    assert "Show 25" in body  # invalid value -> default, not a crash
+    assert "<summary>25<" in body  # invalid value -> default, not a crash
 
 
 def test_audit_invalid_sort_falls_back_to_default(base_url, seed) -> None:

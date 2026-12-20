@@ -1154,13 +1154,24 @@ AUDIT_DEFAULT_SORT = DEFAULT_SORT  # the library's default column, so the two ca
 AUDIT_DEFAULT_DIR = "desc"
 # label, sort key, default direction when clicked from an unsorted state
 _AUDIT_COLUMNS = [
-    ("ID", "id", "desc"),
-    ("When", "created_at", "desc"),
-    ("Action", "action", "asc"),
-    ("Subject", "subject", "asc"),
+    ("Time", "created_at", "desc"),
     ("Actor", "actor", "asc"),
-    ("Correlation", "correlation_id", "asc"),
+    ("Action", "action", "asc"),
+    ("Subject and data", "subject", "asc"),
+    ("Trace", "correlation_id", "asc"),
 ]
+# Each sortable column's share of the fixed-layout table, in the order above.
+_AUDIT_WIDTHS = ("11%", "18%", "22%", "35%", "14%")
+# Sorts that keep the list in time order, so it can be split under one heading per day.
+_AUDIT_DAY_SORTS = ("created_at", "id")
+# Removable chips for the active filters, in the order the form lists its fields.
+_AUDIT_FILTER_LABELS = (
+    ("action", "action"),
+    ("subject", "subject"),
+    ("actor", "actor"),
+    ("related_to", "related to"),
+    ("correlation_id", "trace"),
+)
 
 
 def _audit_href(
@@ -1221,9 +1232,52 @@ def _sort_columns(
                 ),
                 "active": active,
                 "arrow": ("↑" if dir_ == "asc" else "↓") if active else "",
+                "aria": ("ascending" if dir_ == "asc" else "descending") if active else "none",
+                "width": _AUDIT_WIDTHS[len(columns)],
             }
         )
     return columns
+
+
+def _utc_naive(value: datetime) -> datetime:
+    return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo is not None else value
+
+
+def _audit_summary(stats: dict[str, Any]) -> str:
+    events, actions = stats["events"], stats["actions"]
+    if not events:
+        return "No events recorded."
+    text = (
+        f"{_num(events)} {'event' if events == 1 else 'events'} across "
+        f"{_num(actions)} {'action' if actions == 1 else 'actions'}."
+    )
+    if stats.get("last_event_at") is not None:
+        text += f" Last event {_reltime(stats['last_event_at'])}."
+    return text
+
+
+def _audit_chips(
+    urls: Urls, filters: dict[str, str], sort: str, dir_: str, per_page: int, base: str
+) -> list[dict[str, Any]]:
+    """One removable chip per active filter; its link is the same list without that filter."""
+
+    def without(name: str) -> Markup:
+        rest = {k: v for k, v in filters.items() if k != name}
+        return Markup(_audit_href(urls, rest, sort=sort, dir=dir_, per_page=per_page, base=base))
+
+    chips = [
+        {"label": label, "value": filters[name], "href": without(name)}
+        for name, label in _AUDIT_FILTER_LABELS
+        if filters.get(name)
+    ]
+    if filters.get("show_archived") == "0":
+        chips.append({"label": "archived", "value": "hidden", "href": without("show_archived")})
+    return chips
+
+
+def _trace_short(correlation_id: str) -> str:
+    """A correlation id cut to its tail for the table; the cell's title carries all of it."""
+    return correlation_id if len(correlation_id) <= 12 else "…" + correlation_id[-10:]
 
 
 # -- integrity (tamper-evidence) panel ---------------------------------------------------------
@@ -1494,17 +1548,13 @@ def audit_page(
     views: list[dict[str, Any]] | None = None,
     base: str = "/audit",
     source: dict[str, Any] | None = None,
+    backend: str | None = None,
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
     """The audit events page, for SQL tables (``base="/audit"``) or an S3 log
-    (``base="/audit/s3"``, with its ``source`` strip): the same cards, filters, sorting and
+    (``base="/audit/s3"``, with its ``source`` strip): the same summary, filters, sorting and
     integrity column either way."""
-    cards = [
-        _card("events", _num(stats["events"])),
-        _card("actions", _num(stats["actions"])),
-        _card("last event", _reltime(stats["last_event_at"])),
-    ]
     # The per-row status column only appears when tamper-evidence is actually in use; a plain
     # audit log adds no column, no icon (firm.audit.queries.row_status returns None when inactive).
     integrity_active = bool(row_ctx and row_ctx["active"])
@@ -1516,8 +1566,28 @@ def audit_page(
         if row_ctx is not None and row_ctx["active"]:
             status = row_status(r, row_ctx)  # never None here (row_ctx active)
             r["status_icon"] = _row_status_icon(status) if status else Markup("")
+        r["trace_short"] = _trace_short(r["correlation_id"]) if r["correlation_id"] else None
+    # In time order the list reads as a journal: one heading per (UTC) day, time of day per row.
+    # Under any other sort the days interleave, so each row carries its full date instead.
+    by_day = sort in _AUDIT_DAY_SORTS
+    previous_day = None
+    for r in rows:
+        created = _utc_naive(r["created_at"])
+        r["time"] = created.strftime("%H:%M:%S" if by_day else "%Y-%m-%d %H:%M")
+        day = created.date()
+        r["day"] = f"{day.day} {day:%B %Y}" if by_day and day != previous_day else None
+        previous_day = day
+    show_archive = any(r.get("archived") for r in rows)
+    filtered = any(filters.values())
     return _render(
         "audit.html",
+        backend=backend,
+        summary=_audit_summary(stats),
+        chips=_audit_chips(urls, filters, sort, dir, per_page, base),
+        filtered=filtered,
+        total=total,
+        all_events=stats["events"],
+        span=5 + int(integrity_active) + int(show_archive),
         audit_base=urls.path(base),
         audit_href=_markup_fn(lambda *a, **kw: _audit_href(urls, *a, base=base, **kw)),
         source=source,
@@ -1531,8 +1601,7 @@ def audit_page(
         urls=urls,
         integrity_view=_integrity_view(urls, integrity, base),
         integrity_active=integrity_active,
-        show_archive=any(r.get("archived") for r in rows),
-        cards=cards,
+        show_archive=show_archive,
         rows=rows,
         filters=filters,
         sort=sort,

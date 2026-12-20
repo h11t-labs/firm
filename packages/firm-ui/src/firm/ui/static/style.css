@@ -529,6 +529,38 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 .sec h2 .filter-chip { margin-left: .5rem; font-weight: 400; vertical-align: middle; }
 tbody th.secondary { color: var(--text-2); }
 
+/* -- filter bar: one Filter popover, the active filters as chips, the count on the right ------- */
+.fbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1.5rem 0 .75rem; }
+.fbar-count { margin-left: auto; font-size: var(--fs-sm); color: var(--text-2); }
+.fbar-count b { font-weight: 400; color: var(--text); font-variant-numeric: tabular-nums; }
+.fbar .filter-chip .k { color: var(--text-2); }
+.facet { position: relative; }
+.facet > summary { list-style: none; color: var(--text-2); }
+.facet > summary::-webkit-details-marker { display: none; }
+.facet > summary svg:last-child { width: 12px; height: 12px; }
+.facet[open] > summary { border-color: var(--accent); color: var(--text); }
+.facet > form { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; margin: 0;
+  width: min(34rem, calc(100vw - 2rem)); padding: 1rem; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 12px 28px -8px #0008;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.facet .audit-filters label.show-archived { justify-content: flex-start; align-self: end; }
+.facet .audit-filters p, .facet .audit-filters .filter-actions { grid-column: 1 / -1; margin: 0; }
+.facet .audit-filters p { font-size: var(--fs-xs); }
+.facet .audit-filters .filter-actions { justify-content: flex-end; }
+@media (max-width: 30rem) { .facet > form { grid-template-columns: minmax(0, 1fr); } }
+
+/* -- audit events: a journal, one heading per day ------------------------------------------- */
+table.audit .when { color: var(--text); }
+table.audit .sub { display: block; font-size: var(--fs-xs); color: var(--text-3);
+                   font-variant-numeric: tabular-nums; }
+table.audit td > a.cut:not(.mono):not(:hover) { color: var(--text); }
+table.audit .data { margin-top: .1rem; font-size: var(--fs-xs); color: var(--text-2); }
+table.audit .trace { font-size: var(--fs-sm); color: var(--text-2); }
+table.audit tr.day th { padding: 1.4rem 0 .4rem; font-size: var(--fs-md); font-weight: 600;
+                        color: var(--text); background: none; box-shadow: none; }
+table.audit tbody tr.day:first-child th { padding-top: .9rem; }
+table.audit .row-status-th, table.audit .row-status-cell { width: 26px; }
+
 /* -- jobs list --------------------------------------------------------------- */
 .jobs .c-main a { color: var(--text); }
 .jobs .err { font-size: var(--fs-sm); color: var(--text-2); margin-top: 2px; font-family: inherit; }

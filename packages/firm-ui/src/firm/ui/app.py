@@ -780,6 +780,7 @@ class _Handler:
                 views=self._audit_views("s3" if s3 else "sql"),
                 base="/audit/s3" if s3 else "/audit",
                 source=render.s3_source(conn) if s3 else None,
+                backend="S3" if s3 else render.backend_label(conn.dialect.name),
                 integrity=self._integrity(conn, queries),
                 row_ctx=queries.row_integrity_context(conn),
                 total=total,

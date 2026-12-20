@@ -85,7 +85,7 @@ def test_s3_page_is_the_audit_page_and_escapes(s3_dashboard_url):
     with urlopen(base + "/audit/s3") as response:
         body = response.read().decode()
     assert "&lt;script&gt;unsafe&lt;/script&gt;" in body and "<script>unsafe" not in body
-    assert '<div class="card"><div class="l">events</div><div class="n">1</div>' in body
+    assert "1 event across 1 action." in body and '<span class="tag">S3</span>' in body
     assert 'Source</span> <span class="source-word"' in body and ">S3<" in body
     assert 'action="/audit/s3"' in body and 'href="/audit/s3/1"' in body
     assert "sort=action" in body  # the same sortable columns
@@ -411,7 +411,7 @@ def test_archive_badge_requires_acknowledgement(tmp_path, s3):
                 worker.run_once(batch_size=1)
             assert 'title="Archived"' not in _get(app, base)[1]
             assert "Archived" not in _get(app, base + "/1")[1]
-            assert ">#1</a>" in _get(app, base, "show_archived=0")[1]
+            assert ">#1</span>" in _get(app, base, "show_archived=0")[1]
             worker.run_once(batch_size=1)
             assert _get(app, base)[1].count('title="Archived"') == 1
             assert "Archived" in _get(app, base + "/1")[1]
@@ -419,14 +419,14 @@ def test_archive_badge_requires_acknowledgement(tmp_path, s3):
             checkbox = 'type="checkbox" name="show_archived" value="1"'
             assert checkbox + " checked" in _get(app, base)[1]
             status, both = _get(app, base, "show_archived=1&show_archived=0")
-            assert status == 200 and ">#1</a>" in both and ">#2</a>" in both
+            assert status == 200 and ">#1</span>" in both and ">#2</span>" in both
             assert 'class="filter-actions"' in both
-            assert f'class="btn" href="{base}"' in both
+            assert f'<a href="{base}">Clear filters</a>' not in both  # both shown: no filter
             status, recent = _get(app, base, "show_archived=0")
-            assert status == 200 and ">#2</a>" in recent and ">#1</a>" not in recent
+            assert status == 200 and ">#2</span>" in recent and ">#1</span>" not in recent
             assert checkbox + ">" in recent
             assert "Hiding archived events checks archive membership" in recent
-            assert "show_archived=0&sort=id" in html.unescape(recent)
+            assert "show_archived=0&sort=action" in html.unescape(recent)
             assert "No audit events match" in _get(app, base, "show_archived=0&action=first")[1]
             assert _get(app, base, "show_archived=maybe")[0] == 400
         finally:
