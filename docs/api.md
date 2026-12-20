@@ -159,6 +159,12 @@ from firm.cache import queries
 queries.cache_stats(conn)                        # -> {"entries": int, "estimated_size": int}
 queries.cache_recent(conn, limit=50, offset=0)   # -> list[dict]  (id, key, byte_size, created_at)
 queries.cache_entries(conn, limit=50, offset=0, sort="size", descending=True)  # same rows; sort: "created" | "size"
+queries.cache_entries(conn, min_byte_size=1024, max_byte_size=10240)  # a size range (index-backed)
+queries.cache_count(conn, min_byte_size=1024)    # -> int, the total for the same size range
+queries.cache_scan(conn, prefix=b"views/", contains=b"products", window=1000)
+# -> {"entries": [...], "matches": int, "scanned": int, "complete": bool}; also created_after=,
+# created_before=, min_/max_byte_size=, sort=, descending=. The key and created_at have no index,
+# so these filters read only the `window` largest entries; complete=False means more were left.
 queries.cache_oldest_created_at(conn)            # -> datetime | None
 # `key` is raw bytes (a cache key is arbitrary bytes — decode it yourself for display);
 # a negative limit/offset raises ValueError.

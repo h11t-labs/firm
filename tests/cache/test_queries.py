@@ -108,3 +108,100 @@ def test_cache_oldest_created_at(cache: Cache) -> None:
         oldest = queries.cache_oldest_created_at(conn)
     assert oldest is not None
     assert oldest.replace(tzinfo=UTC) == first
+
+
+def _seed(cache: Cache, rows: list[tuple[bytes, int, datetime]]) -> None:
+    with cache.engine.begin() as conn:
+        for key, size, when in rows:
+            conn.execute(
+                insert(schema.entries).values(
+                    key=key, value=b"v", key_hash=key_hash(key), byte_size=size, created_at=when
+                )
+            )
+
+
+def test_cache_entries_and_count_narrow_to_a_size_range(cache: Cache) -> None:
+    now = now_utc()
+    _seed(cache, [(b"a", 10, now), (b"b", 100, now), (b"c", 1000, now), (b"d", 99, now)])
+    with cache.engine.connect() as conn:
+        mid = queries.cache_entries(conn, sort="size", min_byte_size=99, max_byte_size=1000)
+        assert [r["key"] for r in mid] == [b"b", b"d"]  # min inclusive, max exclusive
+        assert queries.cache_count(conn, min_byte_size=99, max_byte_size=1000) == 2
+        assert queries.cache_count(conn, min_byte_size=1000) == 1
+        assert queries.cache_count(conn, max_byte_size=11) == 1
+        assert queries.cache_count(conn) == 4
+        # Without bounds the listing is unchanged.
+        assert len(queries.cache_entries(conn)) == 4
+
+
+def test_cache_scan_filters_by_prefix_substring_and_age(cache: Cache) -> None:
+    now = now_utc()
+    _seed(
+        cache,
+        [
+            (b"views/products/1", 500, now - timedelta(hours=2)),
+            (b"views/products/2", 300, now),
+            (b"views/home", 50, now),
+            (b"sessions/abc", 400, now - timedelta(days=3)),
+            (b"\xff\xfe/products", 20, now),
+        ],
+    )
+    with cache.engine.connect() as conn:
+        by_prefix = queries.cache_scan(conn, prefix=b"views/products/", sort="size")
+        assert [e["key"] for e in by_prefix["entries"]] == [
+            b"views/products/1",
+            b"views/products/2",
+        ]
+        assert by_prefix["matches"] == 2
+        assert by_prefix["scanned"] == 5 and by_prefix["complete"] is True
+
+        # The substring matches raw bytes, so a non-UTF-8 key is found too.
+        found = queries.cache_scan(conn, contains=b"products")
+        assert [e["key"] for e in found["entries"]] == [
+            b"\xff\xfe/products",
+            b"views/products/2",
+            b"views/products/1",
+        ]  # newest first
+        assert queries.cache_scan(conn, contains=b"PRODUCTS")["matches"] == 0  # case-sensitive
+
+        recent = queries.cache_scan(conn, created_after=now - timedelta(hours=1))
+        assert recent["matches"] == 3
+        older = queries.cache_scan(conn, created_before=now - timedelta(hours=1))
+        assert {e["key"] for e in older["entries"]} == {b"views/products/1", b"sessions/abc"}
+        # An aware bound is compared as UTC.
+        aware = queries.cache_scan(
+            conn, created_after=(now - timedelta(hours=1)).replace(tzinfo=UTC)
+        )
+        assert aware["matches"] == 3
+
+        combined = queries.cache_scan(
+            conn, prefix=b"views/", contains=b"products", min_byte_size=400, sort="size"
+        )
+        assert [e["key"] for e in combined["entries"]] == [b"views/products/1"]
+        assert combined["scanned"] == 2  # the size range is applied before the window
+
+        paged = queries.cache_scan(conn, prefix=b"views/", limit=1, offset=1, sort="size")
+        assert [e["key"] for e in paged["entries"]] == [b"views/products/2"]
+        assert paged["matches"] == 3
+
+
+def test_cache_scan_reads_only_the_largest_entries_and_says_so(cache: Cache) -> None:
+    now = now_utc()
+    _seed(cache, [(f"k{i}".encode(), i, now) for i in range(1, 6)])
+    with cache.engine.connect() as conn:
+        part = queries.cache_scan(conn, contains=b"k", window=3)
+        assert part["scanned"] == 3 and part["complete"] is False
+        assert {e["key"] for e in part["entries"]} == {b"k5", b"k4", b"k3"}
+        # Exactly full is still complete: nothing was left unread.
+        full = queries.cache_scan(conn, contains=b"k", window=5)
+        assert full["complete"] is True and full["matches"] == 5
+
+
+def test_cache_scan_rejects_bad_input(cache: Cache) -> None:
+    with cache.engine.connect() as conn:
+        with pytest.raises(ValueError, match="sort must be one of"):
+            queries.cache_scan(conn, sort="key")
+        with pytest.raises(ValueError, match="window must be >= 0"):
+            queries.cache_scan(conn, window=-1)
+        with pytest.raises(ValueError, match="offset must be >= 0"):
+            queries.cache_scan(conn, offset=-1)
