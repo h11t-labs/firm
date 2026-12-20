@@ -28,6 +28,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   with long channel names and payloads cut; a channel name filters the list to that channel.
   The trim button names the retention it applies. Needs a `firm-channel` release with
   `channel_messages`, `channel_message_count`, `channel_hourly` and `channel_last_message_at`.
+- The channels message list has a filter bar like the audit events page: a payload search, a
+  **Channel** facet (the busiest channels, or an exact name) and a **Sent** facet (last hour,
+  6 hours, 24 hours), with each active filter as a removable chip and "N of M messages · Clear
+  filters" beside them. Each hour of the 24-hour chart links to that hour's messages. The pager
+  counts the filtered set and keeps the page size and the busiest-channels page. The payload
+  search reads only the newest 1,000 messages matching the other filters and says so under the
+  bar. Needs a `firm-channel` release with `channel_filter_messages`, `channel_filter_count` and
+  `channel_search`.
 - The audit tab is redesigned and now opens on an **overview** per log (`/audit/overview`,
   `/audit/s3/overview`): one sentence, the integrity verdict, how many events are sealed,
   signed or unsigned (SQL logs), events per day over the last week, the most recorded actions

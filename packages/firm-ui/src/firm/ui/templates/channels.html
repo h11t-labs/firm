@@ -6,7 +6,8 @@
 <div class="split wide-right">
 <section>
 <div class="sec"><h2>Last {{ hours_span }} hours</h2><span class="note">{{ hours_total | num }} {{ "message" if hours_total == 1 else "messages" }}</span></div>
-<div class="cols" role="img" aria-label="Messages buffered per hour over the last {{ hours_span }} hours, {{ hours_total | num }} in total">{% for h in hours %}<span title="{{ h.title }}"><i style="--h:{{ h.pct }}%"></i></span>{% endfor %}</div>
+{% if hours and hours[0].href %}<nav class="cols" aria-label="Messages buffered per hour over the last {{ hours_span }} hours, {{ hours_total | num }} in total">{% for h in hours %}<a href="{{ h.href }}" title="{{ h.title }}" aria-label="{{ h.label }}"><i style="--h:{{ h.pct }}%"></i></a>{% endfor %}</nav>
+{% else %}<div class="cols" role="img" aria-label="Messages buffered per hour over the last {{ hours_span }} hours, {{ hours_total | num }} in total">{% for h in hours %}<span title="{{ h.title }}"><i style="--h:{{ h.pct }}%"></i></span>{% endfor %}</div>{% endif %}
 <div class="cols-axis" aria-hidden="true"><span>{{ hours_span }}h ago</span><span>{{ hours_span // 2 }}h</span><span>now</span></div>
 </section>
 <section>
@@ -19,7 +20,33 @@
 {% if top_fewer_href %}<Pagination nav={{ top_pagination }} noun="channels" sizes={{ top_pagesize }} per_page={{ top_per_page }} />{% endif %}
 </section>
 </div>
-<div class="sec"><h2>{{ "Messages" if channel else "Recent messages" }}{% if channel %} <a class="filter-chip" href="{{ clear_href }}" title="Remove the channel filter">channel: {{ channel }}{{ icons.x }}</a>{% endif %}</h2></div>
+<div class="sec"><h2>{{ "Messages" if filtered else "Recent messages" }}</h2></div>
+<div class="fbar channel-filters">
+<form class="fsearch" method="get" action="{{ channels_action }}" role="search">
+<label><span class="ico">{{ search_icon }}</span><span class="sr">Search payloads</span><input type="search" name="q" value="{{ q or "" }}" placeholder="Search payloads"></label>
+{% for name, value in search_hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+<button type="submit" class="sr">Search</button>
+</form>
+<details class="facet"><summary class="btn">Channel{{ icons.chevron }}</summary>
+<div class="facet-menu">
+{% if channel_options %}<p class="facet-head">Busiest channels</p>
+{% for o in channel_options %}<a class="dropdown-opt{{ " active" if o.active else "" }}" href="{{ o.href }}"{% if o.active %} aria-current="true"{% endif %}><span class="mono cut">{{ o.name }}</span><span class="tnum">{{ o.count | num }}</span></a>{% endfor %}{% endif %}
+<form method="get" action="{{ channels_action }}" class="facet-form">
+<label><span class="facet-head">Exact channel name</span><input type="text" name="channel" value="{{ channel or "" }}" spellcheck="false"></label>
+{% for name, value in channel_hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+<button type="submit" class="primary">Apply</button>
+</form>
+</div>
+</details>
+<details class="facet"><summary class="btn">Sent{{ icons.chevron }}</summary>
+<div class="facet-menu">
+{% for o in sent_options %}<a class="dropdown-opt{{ " active" if o.active else "" }}" href="{{ o.href }}"{% if o.active %} aria-current="true"{% endif %}>{{ o.label }}{% if o.active %}{{ icons.check }}{% endif %}</a>{% endfor %}
+</div>
+</details>
+{% for c in chips %}<a class="filter-chip" href="{{ c.href }}" title="Remove this filter"><span class="k">{{ c.label }}</span> <span class="v">{{ c.value }}</span>{{ icons.x }}</a>{% endfor %}
+<span class="fbar-count">{% if filtered %}<b>{{ message_total | num }}</b> of {{ total | num }} {{ "message" if total == 1 else "messages" }} · <a href="{{ clear_href }}">Clear filters</a>{% else %}<b>{{ total | num }}</b> {{ "message" if total == 1 else "messages" }}{% endif %}</span>
+</div>
+{% if search_note %}<p class="search-note">{{ search_note }}</p>{% endif %}
 {% if messages %}
 <div class="tw"><table class="fixed" style="min-width:560px"><thead><tr><th scope="col" style="width:12%">Sent</th><th scope="col" style="width:32%">Channel</th><th scope="col" style="width:56%">Payload</th></tr></thead>
 <tbody>
@@ -31,7 +58,7 @@
 </tbody></table></div>
 <Pagination nav={{ msg_pagination }} noun="messages" sizes={{ msg_pagesize }} per_page={{ per_page }} />
 {% else %}
-<Empty text="No messages on this channel." />
+<Empty text="No messages match these filters." />
 {% endif %}
 {% else %}
 <Empty text="No buffered messages." />

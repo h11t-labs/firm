@@ -383,13 +383,15 @@ def test_channels_filter_messages_by_channel(base_url, seed) -> None:
     assert status == 200
     assert "<b>1-3</b> of 3 messages" in body
     assert "elsewhere" not in body and "binary-name" not in body
-    assert 'title="Remove the channel filter">channel: room:a' in body
+    assert (
+        'title="Remove this filter"><span class="k">channel</span> <span class="v">room:a' in body
+    )
     assert 'aria-current="true"' in body  # the filtered channel is marked in the ranking
     assert "5 messages buffered on 3 channels." in body  # the summary stays about everything
 
     status, body = _get(base_url + "/channels?channel=nope")
     assert status == 200
-    assert "No messages on this channel." in body
+    assert "No messages match these filters." in body
 
 
 def test_payload_is_html_escaped(base_url, seed) -> None:
