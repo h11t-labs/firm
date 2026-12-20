@@ -184,7 +184,7 @@ def test_jobs_page_scoped_to_queue_preserves_filter(base_url, seed) -> None:
     seed.ready(queue="default")
     status, body = _get(base_url + "/jobs?state=ready&queue=mailers")
     assert status == 200
-    assert "queue: mailers" in body
+    assert '<span class="k">queue</span> mailers' in body  # the active filter, as a chip
     # the badge count and sub-nav pill both reflect the queue-scoped count, not the global one
     assert ">2<" in body
     assert ">3<" not in body

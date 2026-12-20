@@ -18,6 +18,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   The error line needs a `firm-queue` release whose `jobs_by_state` returns `error`; with an older
   one the row simply shows no error.
   Long class and queue names are cut with an ellipsis instead of pushing the actions off-screen.
+- Job lists get a filter bar: a search on the job class, menus for queue, class and (failed
+  jobs) error with the count each choice leaves, the active filters as removable chips and
+  "N of M jobs · Clear filters". `?queue=` keeps working; the new parameters are `class`,
+  `error` and `q`. Failed jobs get a checkbox per row and **Retry selected** / **Discard
+  selected**; with a filter active, **Retry all N matching** and **Discard all N matching**
+  act on every match (all through `firm.queue`'s one-job retry and discard, no JavaScript
+  needed). The queue overview charts finished and failed jobs per hour over the last 24 hours.
+  The job detail page shows the exception name and message, with the traceback folded away.
+  Needs a `firm-queue` release with `filtered_jobs`, `count_jobs`, `job_ids`, `job_groups`,
+  `failed_exceptions` and `jobs_per_hour`.
 - The cache tab is redesigned. It opens with one sentence (entries, estimated size, average,
   oldest entry) and **Where the space goes**: the cache split by key prefix, read from the 1,000
   largest entries and labelled as such when the cache holds more. Entries are one line each with

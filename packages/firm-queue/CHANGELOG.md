@@ -10,6 +10,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 - `queries.jobs_by_state(conn, "failed")` rows carry `error`, the recorded traceback text, so a
   list can show why each job failed without one `job_detail` call per row.
+- Filtered job reads in `firm.queue.queries`: `filtered_jobs`, `count_jobs` and `job_ids` narrow
+  a state's jobs by queue, job class, a case-insensitive search on the class and, for failed
+  jobs, the exception class named in the traceback (`exception_matches`, a portable substring
+  test; a chained traceback also matches its earlier exceptions). `job_ids` walks matches by id
+  for bulk actions. `job_groups` counts a state's jobs per queue or class, and
+  `failed_exceptions` lists the exception classes of recent failures with exact counts
+  (`exception_name` reads one traceback). `jobs_by_state` now delegates to `filtered_jobs`.
+- `queries.jobs_per_hour(conn, now, hours=24)`: jobs finished and failed in each of the last
+  hours, as range counts over `jobs.finished_at` and `failed_executions.created_at`.
 
 ## [1.1.0] - 2026-12-03
 
