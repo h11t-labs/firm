@@ -439,6 +439,15 @@ class _Handler:
         if not self._origin_ok():
             return self.error("Cross-origin POST rejected (CSRF guard).", 403)
         try:
+            if path in ("/s3/queue/pause", "/s3/queue/resume") and dash.queue_s3 is not None:
+                dash.queue_s3.set_paused(path.endswith("/pause"))
+                return _redirect(self.urls.path("/s3/queue"))
+            if (
+                m := re.fullmatch(r"/s3/queue/([1-9][0-9]{0,18})/forget", path)
+            ) and dash.queue_s3 is not None:
+                if not dash.queue_s3.forget(int(m[1])):
+                    return self.error("No retained result.", 409)
+                return _redirect(self.urls.path("/s3/queue"))
             if (
                 m := re.fullmatch(r"/s3/queue/([1-9][0-9]{0,18})/(retry|discard)", path)
             ) and dash.queue_s3 is not None:
@@ -567,6 +576,12 @@ class _Handler:
                 name=getattr(source, "name", ""),
                 retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
                 page=source.inspect_page(cursor),
+                paused=self.dash.queue_s3.paused()
+                if kind == "queue" and self.dash.queue_s3
+                else False,
+                recurring=self.dash.queue_s3.recurring()
+                if kind == "queue" and self.dash.queue_s3
+                else {},
                 cursor=cursor,
                 refresh=self._refresh_seconds("s3"),
                 request_path=self.request.full_path,

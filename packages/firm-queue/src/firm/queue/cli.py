@@ -194,13 +194,38 @@ s3 = s3_group(main, S3Queue, "firm-queue", click.option("--name", default="defau
 @s3.command("work")
 @click.option("--import", "imports", multiple=True, required=True)
 @click.option("--once", is_flag=True)
+@click.option("--keep-results", is_flag=True)
+@click.option("--tasks", help="RecurringTask sequence in module:attribute form")
+@click.option(
+    "--sweep-interval", type=click.IntRange(min=1), help="Seconds between argument sweeps"
+)
 @click.pass_obj
-def s3_work(queue: S3Queue, imports: tuple[str, ...], once: bool) -> None:
+def s3_work(
+    queue: S3Queue,
+    imports: tuple[str, ...],
+    once: bool,
+    keep_results: bool,
+    tasks: str | None,
+    sweep_interval: int | None,
+) -> None:
     import time
 
     for module in imports:
         importlib.import_module(module)
+    queue.keep_results = keep_results
+    recurring = ()
+    if tasks:
+        module, _, attr = tasks.partition(":")
+        recurring = getattr(importlib.import_module(module), attr)
+    next_tick = next_sweep = 0.0
     while True:
+        now = time.monotonic()
+        if recurring and now >= next_tick:
+            queue.tick(recurring)
+            next_tick = now + 5
+        if sweep_interval and now >= next_sweep:
+            queue.sweep_arguments(dry_run=False)
+            next_sweep = now + sweep_interval
         worked = queue.run_once()
         if once:
             return
@@ -223,6 +248,44 @@ def s3_retry(queue: S3Queue, ident: int) -> None:
 def s3_discard(queue: S3Queue, ident: int) -> None:
     if not queue.discard(ident):
         raise click.ClickException("Job is not failed")
+
+
+@s3.command("pause")
+@click.pass_obj
+def s3_pause(queue: S3Queue) -> None:
+    queue.set_paused(True)
+
+
+@s3.command("resume")
+@click.pass_obj
+def s3_resume(queue: S3Queue) -> None:
+    queue.set_paused(False)
+
+
+@s3.command("sweep")
+@click.option("--apply", is_flag=True, help="Delete unreferenced arguments after a dry run.")
+@click.pass_obj
+def s3_sweep(queue: S3Queue, apply: bool) -> None:
+    click.echo(queue.sweep_arguments(dry_run=not apply))
+
+
+@s3.command("result")
+@click.argument("ident", type=click.IntRange(min=1))
+@click.pass_obj
+def s3_result(queue: S3Queue, ident: int) -> None:
+    try:
+        click.echo(repr(queue.result(ident)))
+    except KeyError as exc:
+        raise click.ClickException("No retained result") from exc
+
+
+@s3.command("forget")
+@click.argument("ident", type=click.IntRange(min=1))
+@click.confirmation_option(prompt="Delete this result?")
+@click.pass_obj
+def s3_forget(queue: S3Queue, ident: int) -> None:
+    if not queue.forget(ident):
+        raise click.ClickException("No retained result")
 
 
 if __name__ == "__main__":  # pragma: no cover

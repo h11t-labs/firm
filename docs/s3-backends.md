@@ -78,9 +78,36 @@ over after expiry. A stale claim cannot acknowledge its successor or undo extern
 effects of a handler. Keep worker clocks synchronized. Reported exceptions use the
 job retry policy. Worker crashes allow redelivery without consuming a retry attempt.
 Use `failed()` to inspect exhausted jobs and `retry(id)` or `discard(id)` to resolve
-them. Successful jobs leave the queue immediately. Concurrency groups are rejected.
+them. Successful jobs leave the queue immediately by default.
 Workers await async handlers. Call `run_once()` from a synchronous worker thread.
-Recurring scheduling, transactional SQL enqueue and results are outside these adapters.
+### Queue operations
+
+`queue.enqueue_many([(build_report, (42,), {}), (build_report, (43,), {})])`
+publishes 1–128 jobs together using one conditional metadata write. Argument uploads
+are staged first. A batch that needs a fresh page leaves a gap in job IDs.
+This guarantee covers a single queue. A SQL transaction or another S3 object
+cannot commit atomically with the batch.
+
+Pass a sequence of `firm.queue.scheduler.RecurringTask` instances to
+`queue.tick(tasks)` or use `work --tasks myapp.jobs:tasks`. Workers poll the
+schedule every five seconds. The latest UTC cron period per task key commits
+with its job and survives restarts. Missed periods are not backfilled.
+The dashboard shows the last published schedule even after a task is removed.
+Watermarks share a 64 KiB budget per queue. Pages carrying watermarks retain metadata.
+
+Use the same decorator concurrency options as SQL. Permits are shared across
+queues in one bucket and prefix by group and key. Configure identical limits
+for a shared key. Conflict handling happens at claim time. Blocked jobs stay
+eligible, while discard removes the job when the group is full. A heartbeat
+renews the permit and job lease at one third of the shorter duration.
+
+Use `queue.set_paused(True)` to stop new polls from claiming work. Claims already
+in progress can finish. Use `keep_results=True` on workers or `work --keep-results`
+to retain tagged JSON results up to 32 KiB encoded per job. Unsupported or oversized
+results follow the failure and retry policy. Retrieve them with `queue.result(id)`
+and explicitly remove them with `queue.forget(id)`. The dashboard exposes status
+and deletion only. CLI actions include `pause`, `resume`, `result ID` and `forget ID`.
+
 
 ## Dashboard and CLI
 
@@ -124,7 +151,12 @@ zero-byte fences, so listing cost grows with history. Use low-rate workloads.
 
 Job arguments live in separate `arguments/v1/` objects. Acknowledgment and
 discard remove them after committing metadata. An interruption between writes
-can leave an unreferenced object. Do not expire these objects automatically.
+can leave an unreferenced object. Run `queue.sweep_arguments()` or CLI `sweep`
+to count safe candidates. Pass `dry_run=False` or `sweep --apply` to remove them.
+Set `work --sweep-interval 3600` for hourly cleanup on one worker. This lists all
+arguments and reads corresponding metadata pages. Only numbered slots already
+passed by the publication cursor are eligible. Unpublished tail slots wait
+for later writes. Older unnumbered objects are skipped. Never expire live arguments.
 On versioned buckets configure lifecycle cleanup for noncurrent versions only.
 Grant ListBucket, GetObject and PutObject, plus DeleteObject for queue and cache.
 

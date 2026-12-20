@@ -1,0 +1,165 @@
+"""Publish a page of jobs with a single conditional write, including cron watermarks."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+from .._core.clock import now_utc
+from .._core.s3.objects import ObjectConflict, digest
+from .._core.s3.state import PAGE_SIZE, Document, Paged, encode
+from .job import Job
+from .scheduler import RecurringTask
+
+Invocation = tuple[Job, tuple[Any, ...], dict[str, Any]]
+
+
+class Publications(Paged):
+    key: str
+    _payloads: str
+
+    def _prepare(
+        self, when: datetime, job: Job, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[Document, bytes]:
+        raise NotImplementedError
+
+    def enqueue_many(self, calls: Sequence[Invocation]) -> list[int]:
+        """Publish up to one page atomically. No transaction with external data stores."""
+        return self._publish(calls, now_utc())
+
+    def tick(self, tasks: Sequence[RecurringTask], *, now: datetime | None = None) -> int:
+        """Publish at most once per queue, task key and UTC cron period."""
+        instant = now or now_utc()
+        if instant.tzinfo is not None:
+            instant = instant.astimezone(UTC).replace(tzinfo=None)
+        count = 0
+        for task in tasks:
+            if not task.key:
+                raise ValueError("empty recurring task key")
+            period = task.current_period(instant).isoformat()
+            count += len(
+                self._publish(
+                    [(task.job, task.args, task.kwargs)], instant, (task.key, period, task.schedule)
+                )
+            )
+        return count
+
+    def _publish(
+        self, calls: Sequence[Invocation], when: datetime, cron: tuple[str, str, str] | None = None
+    ) -> list[int]:
+        if not 1 <= len(calls) <= PAGE_SIZE:
+            raise ValueError(f"batch must contain 1 to {PAGE_SIZE} jobs")
+        prepared = [self._prepare(when, *call) for call in calls]
+        page = self._latest(self.key)
+        for _ in range(64):
+            key = self._page(self.key, page)
+            doc, _ = self._read(key)
+            last = doc.get("sequence", page * PAGE_SIZE)
+            if last == (page + 1) * PAGE_SIZE:
+                page += 1
+                continue
+            # A predecessor cannot accept new jobs once sealed. Carry forward
+            # only the last period per task, even if all its jobs are gone.
+            watermarks = doc.get("recurring", {})
+            if page and not doc:
+                watermarks = self._read(self._page(self.key, page - 1))[0].get("recurring", {})
+            if cron:
+                task, period, schedule = cron
+                if watermarks.get(task, {}).get("period", "") >= period:
+                    return []
+                watermarks = {**watermarks, task: {"period": period, "schedule": schedule}}
+                if len(encode(watermarks)) > 65536:
+                    raise ValueError("recurring task metadata exceeds 64 KiB")
+            if last + len(prepared) > (page + 1) * PAGE_SIZE:
+
+                def seal(
+                    current: Document, end: int = (page + 1) * PAGE_SIZE, expected: int = last
+                ) -> tuple[bool, None]:
+                    if current.get("sequence") == expected:
+                        current["sequence"] = end
+                        return True, None
+                    return False, None
+
+                self._change(key, seal)
+                continue
+            rows = {}
+            ids = list(range(last + 1, last + len(prepared) + 1))
+            for ident, (metadata, arguments) in zip(ids, prepared, strict=True):
+                uid = f"{ident:022d}-{uuid4().hex}"
+                self.store.put(self._payloads + uid, arguments)
+                rows[str(ident)] = {**metadata, "payload": uid}
+
+            def commit(
+                current: Document,
+                expected: int = last,
+                start: int = page * PAGE_SIZE,
+                additions: Document = rows,
+                marks: Document = watermarks,
+            ) -> tuple[bool, bool]:
+                if current.get("sequence", start) != expected:
+                    return False, False
+                current["sequence"] = expected + len(additions)
+                current.setdefault("jobs", {}).update(additions)
+                if marks:
+                    current["recurring"] = marks
+                return True, True
+
+            if self._change(key, commit):
+                return ids
+            # Only a definitive loss of this sequence permits immediate cleanup.
+            self.store.delete_keys(self._payloads + row["payload"] for row in rows.values())
+        raise ObjectConflict("S3 queue remained busy during publish")
+
+    def sweep_arguments(self, *, dry_run: bool = True) -> int:
+        """Only collect immutable slots already passed by the publication cursor."""
+        removed = 0
+        victims = []
+        page = -1
+        doc: Document = {}
+        for key in self.store.iter_keys(self._payloads):
+            uid = key.removeprefix(self._payloads)
+            if not re.fullmatch("[0-9]{22}-[a-f0-9]{32}", uid):
+                continue
+            ident = int(uid[:22])
+            if not ident:
+                continue
+            number = (ident - 1) // PAGE_SIZE
+            if number != page:
+                page = number
+                doc = self._read(self._page(self.key, page))[0]
+            if (
+                doc.get("sequence", 0) >= ident
+                and doc.get("jobs", {}).get(str(ident), {}).get("payload") != uid
+            ):
+                removed += 1
+                if not dry_run:
+                    victims.append(key)
+                    if len(victims) == 1000:
+                        self.store.delete_keys(victims)
+                        victims.clear()
+        if not dry_run:
+            self.store.delete_keys(victims)
+        return removed
+
+    def _retire_if_empty(self, doc: Document, field: str) -> None:
+        if not doc.get("recurring"):
+            super()._retire_if_empty(doc, field)
+
+    def _control_key(self) -> str:
+        return self.store.prefix + "controls/v1/" + digest(self.key.encode())
+
+    def paused(self) -> bool:
+        return bool(self._read(self._control_key())[0].get("paused"))
+
+    def set_paused(self, paused: bool) -> None:
+        def update(doc: Document) -> tuple[bool, None]:
+            doc["paused"] = paused
+            return True, None
+
+        self._change(self._control_key(), update)
+
+    def recurring(self) -> Document:
+        return self._read(self._page(self.key, self._latest(self.key)))[0].get("recurring", {})
