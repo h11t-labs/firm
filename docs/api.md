@@ -188,6 +188,10 @@ from firm.channel import queries
 queries.channel_stats(conn)                       # -> {"messages": int, "channels": int}
 queries.channel_top(conn, limit=25, offset=0)     # -> list[dict]  (channel, count, last)
 queries.channel_recent(conn, limit=50, offset=0)  # -> list[dict]  (id, channel, payload, created_at)
+queries.channel_messages(conn, b"room:1", limit=50, offset=0)  # the same rows for one channel
+queries.channel_message_count(conn, b"room:1")  # -> int
+queries.channel_last_message_at(conn)             # -> datetime | None
+queries.channel_hourly(conn, now, hours=24)       # -> list[int]  (messages per hour, oldest first)
 # `channel` and `payload` are raw bytes (decode them yourself for display);
 # a negative limit/offset raises ValueError.
 ```

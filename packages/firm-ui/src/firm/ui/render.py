@@ -985,8 +985,11 @@ def cache_page(
 # -- channel page ------------------------------------------------------------------------------
 
 
-CHANNEL_TOP_DEFAULT_PER_PAGE = 25
-CHANNEL_MSG_DEFAULT_PER_PAGE = 50
+# The page opens on the five busiest channels; "All N channels" switches to the paged list.
+CHANNEL_TOP_DEFAULT_PER_PAGE = 5
+CHANNEL_TOP_ALL_PER_PAGE = 25
+CHANNEL_MSG_DEFAULT_PER_PAGE = 25
+CHANNEL_CHART_HOURS = 24
 
 
 def _channels_href(
@@ -996,11 +999,14 @@ def _channels_href(
     top_per_page: int = CHANNEL_TOP_DEFAULT_PER_PAGE,
     page: int = 1,
     per_page: int = CHANNEL_MSG_DEFAULT_PER_PAGE,
+    channel: str | None = None,
 ) -> str:
-    """Both tables on this page paginate independently but share one URL, so every link carries
-    the *other* table's current page/size through unchanged — paginating messages never resets
-    which page of busiest-channels you were looking at, and vice versa."""
+    """Both lists on this page paginate independently but share one URL, so every link carries
+    the *other* list's current page/size (and the channel filter) through unchanged — paging
+    messages never resets which page of busiest channels you were looking at, and vice versa."""
     params = {}
+    if channel:
+        params["channel"] = channel
     if top_page > 1:
         params["top_page"] = str(top_page)
     if top_per_page != CHANNEL_TOP_DEFAULT_PER_PAGE:
@@ -1013,12 +1019,56 @@ def _channels_href(
     return urls.path(f"/channels{query}")
 
 
+def duration_words(seconds: float) -> str:
+    """A retention period in words for a button label: ``1 day``, ``36 hours``, ``90 seconds``.
+    The largest unit that divides it evenly, so the label never rounds what will be deleted."""
+    whole = round(seconds)
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if whole >= size and whole % size == 0:
+            n = whole // size
+            return f"{_num(n)} {unit}{'' if n == 1 else 's'}"
+    return f"{_num(whole)} second{'' if whole == 1 else 's'}"
+
+
+def _hour_columns(hourly: list[int]) -> list[dict[str, Any]]:
+    """The per-hour chart as data: each column's height as a share of the busiest hour, and the
+    words a tooltip shows for it."""
+    peak = max(hourly, default=0) or 1
+    last = len(hourly) - 1
+    columns = []
+    for i, n in enumerate(hourly):
+        ago = last - i
+        when = "the last hour" if ago == 0 else f"{ago}h ago"
+        noun = "message" if n == 1 else "messages"
+        columns.append({"pct": round(100 * n / peak), "title": f"{when}: {_num(n)} {noun}"})
+    return columns
+
+
+def _channels_summary(stats: dict[str, int], last_message: datetime | None) -> str:
+    total, channels = stats["messages"], stats["channels"]
+    if not total:
+        return "No buffered messages."
+    text = (
+        f"{_num(total)} {'message' if total == 1 else 'messages'} buffered on "
+        f"{_num(channels)} {'channel' if channels == 1 else 'channels'}."
+    )
+    if last_message is not None:
+        text += f" Last message {_reltime(last_message)}."
+    return text
+
+
 def channel_page(
     parts: list[str],
     stats: dict[str, int],
     top: list[dict[str, Any]],
     messages: list[dict[str, Any]],
     *,
+    hourly: list[int] | None = None,
+    last_message: datetime | None = None,
+    channel: str | None = None,
+    channel_total: int | None = None,
+    trim_after: str = "1 day",
+    backend: str | None = None,
     top_page: int = 1,
     top_per_page: int = CHANNEL_TOP_DEFAULT_PER_PAGE,
     page: int = 1,
@@ -1028,14 +1078,35 @@ def channel_page(
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
-    cards = [
-        _card("messages", _num(stats["messages"])),
-        _card("channels", _num(stats["channels"])),
-        _card("last message", _reltime(messages[0]["created_at"]) if messages else "—"),
-    ]
+    """The channels tab. ``top`` and ``messages`` rows carry display text in ``channel`` and
+    ``payload``, plus ``filter``: the channel name to filter by, or ``None`` when the name is
+    not text and so cannot travel in a URL. ``channel`` is the active filter and
+    ``channel_total`` how many messages it matches."""
+    hourly = hourly or []
     max_n = max((t["count"] for t in top), default=0) or 1
+
+    def href(**changes: Any) -> str:
+        state: dict[str, Any] = {
+            "top_page": top_page,
+            "top_per_page": top_per_page,
+            "page": page,
+            "per_page": per_page,
+            "channel": channel,
+        }
+        return _channels_href(urls, **(state | changes))
+
+    def filter_href(name: str | None) -> Markup | None:
+        # Filtering starts the message list over; the busiest-channels list stays where it is.
+        return Markup(href(channel=name, page=1)) if name else None
+
     for t in top:
         t["bar_pct"] = int(100 * t["count"] / max_n)
+        t["href"] = filter_href(t.get("filter"))
+        t["active"] = channel is not None and t.get("filter") == channel
+    for m in messages:
+        m["href"] = filter_href(m.get("filter"))
+    message_total = stats["messages"] if channel is None else (channel_total or 0)
+    top_default = top_per_page == CHANNEL_TOP_DEFAULT_PER_PAGE
     return _render(
         "channels.html",
         title="Channels",
@@ -1045,37 +1116,33 @@ def channel_page(
         request_path=request_path,
         theme=theme,
         urls=urls,
-        cards=cards,
+        backend=backend,
+        summary=_channels_summary(stats, last_message),
+        total=stats["messages"],
+        trim_after=trim_after,
+        hours=_hour_columns(hourly),
+        hours_total=sum(hourly),
+        hours_span=len(hourly),
         top=top,
+        channel_count=stats["channels"],
+        # The compact view links to the full list instead of paging five at a time.
+        top_all_href=Markup(href(top_per_page=CHANNEL_TOP_ALL_PER_PAGE, top_page=1))
+        if top_default and stats["channels"] > len(top)
+        else None,
+        top_fewer_href=None
+        if top_default
+        else Markup(href(top_per_page=CHANNEL_TOP_DEFAULT_PER_PAGE, top_page=1)),
         messages=messages,
+        channel=channel,
+        clear_href=Markup(href(channel=None, page=1)),
         top_per_page=top_per_page,
         per_page=per_page,
         top_pagination=_pagination(
-            top_page,
-            top_per_page,
-            stats["channels"],
-            lambda p: _channels_href(
-                urls, top_page=p, top_per_page=top_per_page, page=page, per_page=per_page
-            ),
+            top_page, top_per_page, stats["channels"], lambda p: href(top_page=p)
         ),
-        top_pagesize=_pagesize_options(
-            top_per_page,
-            lambda p: _channels_href(urls, top_per_page=p, page=page, per_page=per_page),
-        ),
-        msg_pagination=_pagination(
-            page,
-            per_page,
-            stats["messages"],
-            lambda p: _channels_href(
-                urls, top_page=top_page, top_per_page=top_per_page, page=p, per_page=per_page
-            ),
-        ),
-        msg_pagesize=_pagesize_options(
-            per_page,
-            lambda p: _channels_href(
-                urls, top_page=top_page, top_per_page=top_per_page, per_page=p
-            ),
-        ),
+        top_pagesize=_pagesize_options(top_per_page, lambda p: href(top_per_page=p, top_page=1)),
+        msg_pagination=_pagination(page, per_page, message_total, lambda p: href(page=p)),
+        msg_pagesize=_pagesize_options(per_page, lambda p: href(per_page=p, page=1)),
     )
 
 

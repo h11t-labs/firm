@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Added
+
+- `queries.channel_messages(conn, channel, limit, offset)` and
+  `queries.channel_message_count(conn, channel)`: one channel's buffered messages and how many
+  there are.
+- `queries.channel_hourly(conn, now, hours=24)`: messages buffered per hour, oldest hour first.
+- `queries.channel_last_message_at(conn)`: when the newest buffered message was written.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

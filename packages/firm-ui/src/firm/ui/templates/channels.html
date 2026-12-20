@@ -1,30 +1,38 @@
 {% extends "layout.html" %}
 {% block content %}
-<h1>Channels</h1>
-<div class="cards">
-{% for card in cards %}<Card label={{ card.label }} number={{ card.number }} state={{ card.state }} href={{ card.href }} failed={{ card.failed }} />{% endfor %}
-</div>
-{% set trim %}<form class="inline" method="post" action="{{ urls.prefix }}/channels/trim"{{ confirm("Delete buffered messages older than 1 day?") }}><button>{{ icons.scissors }}Trim &gt; 1 day</button></form>{% endset %}
-{% if top %}
-<Section title="Busiest channels"><div class="actions"><PageSize current={{ top_per_page }} options={{ top_pagesize }} />{{ trim }}</div></Section>
-<div class="barlist">
+<div class="titlebar"><div><h1>Channels{% if backend %}<Tag text={{ backend }} />{% endif %}</h1><p class="lede">{{ summary }}</p></div>
+<form class="inline" method="post" action="{{ urls.prefix }}/channels/trim"{{ confirm("Delete buffered messages older than " ~ trim_after ~ "?") }}><button>{{ icons.scissors }}Trim messages older than {{ trim_after }}</button></form></div>
+{% if total %}
+<div class="split wide-right">
+<section>
+<div class="sec"><h2>Last {{ hours_span }} hours</h2><span class="note">{{ hours_total | num }} {{ "message" if hours_total == 1 else "messages" }}</span></div>
+<div class="cols" role="img" aria-label="Messages buffered per hour over the last {{ hours_span }} hours, {{ hours_total | num }} in total">{% for h in hours %}<span title="{{ h.title }}"><i style="--h:{{ h.pct }}%"></i></span>{% endfor %}</div>
+<div class="cols-axis" aria-hidden="true"><span>{{ hours_span }}h ago</span><span>{{ hours_span // 2 }}h</span><span>now</span></div>
+</section>
+<section>
+<div class="sec"><h2>Busiest channels</h2>{% if top_all_href %}<a class="note more" href="{{ top_all_href }}">All {{ channel_count | num }} channels{{ icons.right }}</a>{% elif top_fewer_href %}<a class="note more" href="{{ top_fewer_href }}">Show fewer</a>{% endif %}</div>
+<ol class="ranked">
 {% for t in top %}
-<div class="row"><span class="name mono" title="{{ t.channel }}">{{ t.channel }}</span><span class="track"><i style="--fill:{{ t.bar_pct }}%"></i></span><span class="count">{{ t.count | num }}</span><span class="last">{{ t.last | reltime }}</span></div>
+<li>{% if t.href %}<a class="mono cut name{{ " active" if t.active else "" }}" href="{{ t.href }}" title="{{ t.channel }}"{% if t.active %} aria-current="true"{% endif %}>{{ t.channel }}</a>{% else %}<span class="mono cut name" title="{{ t.channel }}">{{ t.channel }}</span>{% endif %}<Bar pct={{ t.bar_pct }} /><span class="tnum count">{{ t.count | num }}</span><span class="last">{{ t.last | reltime }}</span></li>
 {% endfor %}
+</ol>
+{% if top_fewer_href %}<Pagination nav={{ top_pagination }} noun="channels" sizes={{ top_pagesize }} per_page={{ top_per_page }} />{% endif %}
+</section>
 </div>
-<Pagination nav={{ top_pagination }} />
-{% else %}
-<Section title="Busiest channels">{{ trim }}</Section>
-<Empty text="No channels." />
-{% endif %}
-<Section title="Recent messages"><PageSize current={{ per_page }} options={{ msg_pagesize }} /></Section>
+<div class="sec"><h2>{{ "Messages" if channel else "Recent messages" }}{% if channel %} <a class="filter-chip" href="{{ clear_href }}" title="Remove the channel filter">channel: {{ channel }}{{ icons.x }}</a>{% endif %}</h2></div>
 {% if messages %}
-<div class="feed">
+<div class="tw"><table class="fixed" style="min-width:560px"><thead><tr><th scope="col" style="width:12%">Sent</th><th scope="col" style="width:32%">Channel</th><th scope="col" style="width:56%">Payload</th></tr></thead>
+<tbody>
 {% for m in messages %}
-<div class="row"><span class="pill mono">{{ m.channel }}</span><span class="pl mono" title="{{ m.payload }}">{{ m.payload }}</span><span class="age">{{ m.created_at | reltime }}</span></div>
+<tr><th scope="row" class="secondary nowrap"><When value={{ m.created_at }} /></th>
+<td>{% if m.href %}<a class="mono cut" href="{{ m.href }}" title="{{ m.channel }}">{{ m.channel }}</a>{% else %}<span class="mono cut" title="{{ m.channel }}">{{ m.channel }}</span>{% endif %}</td>
+<td><span class="mono secondary cut" title="{{ m.payload }}">{{ m.payload }}</span></td></tr>
 {% endfor %}
-</div>
-<Pagination nav={{ msg_pagination }} />
+</tbody></table></div>
+<Pagination nav={{ msg_pagination }} noun="messages" sizes={{ msg_pagesize }} per_page={{ per_page }} />
+{% else %}
+<Empty text="No messages on this channel." />
+{% endif %}
 {% else %}
 <Empty text="No buffered messages." />
 {% endif %}

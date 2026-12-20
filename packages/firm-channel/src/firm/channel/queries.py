@@ -1,24 +1,28 @@
 """Read-only queries over the channel (pub/sub) buffer (SQLAlchemy only — no heavy deps).
 
-``channel_stats`` / ``channel_top`` / ``channel_recent`` are a supported read surface — the
-dashboard (firm-ui) builds on it, and so can your own dashboards, exporters, or health checks.
-Changing their signatures is a breaking change.
+``channel_stats`` / ``channel_top`` / ``channel_recent`` / ``channel_messages`` /
+``channel_message_count`` / ``channel_last_message_at`` / ``channel_hourly`` are a supported read
+surface — the dashboard (firm-ui) builds on it, and so can your own dashboards, exporters, or
+health checks. Changing their signatures is a breaking change.
 
-All three take a live ``Connection`` and return plain dicts. Channel names and payloads come back
-as the raw ``bytes`` they were stored as (never a lossy decode): a payload is arbitrary bytes, so
-rendering it as text is the caller's decision.
+All take a live ``Connection``; the listings return plain dicts. Channel names and payloads come
+back as the raw ``bytes`` they were stored as (never a lossy decode): a payload is arbitrary
+bytes, so rendering it as text is the caller's decision.
 
 Input contract: a negative ``limit``/``offset`` raises ``ValueError``.
 """
 
 from __future__ import annotations
 
+import itertools
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.engine import Connection
 
 from . import schema
+from .keys import channel_hash
 
 _messages = schema.messages
 
@@ -83,3 +87,74 @@ def channel_recent(conn: Connection, limit: int = 50, offset: int = 0) -> list[d
         }
         for r in rows
     ]
+
+
+def _on_channel(channel: bytes) -> Any:
+    """Rows of one channel: the indexed hash narrows, the name settles a hash collision."""
+    return (_messages.c.channel_hash == channel_hash(channel)) & (_messages.c.channel == channel)
+
+
+def channel_messages(
+    conn: Connection, channel: bytes, limit: int = 50, offset: int = 0
+) -> list[dict[str, Any]]:
+    """A page of one channel's buffered messages, newest first — :func:`channel_recent` narrowed
+    to ``channel`` (its exact name, as ``bytes``)."""
+    _check_window(limit, offset)
+    rows = conn.execute(
+        select(_messages.c.id, _messages.c.channel, _messages.c.payload, _messages.c.created_at)
+        .where(_on_channel(channel))
+        .order_by(_messages.c.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "channel": bytes(r.channel),
+            "payload": bytes(r.payload),
+            "created_at": r.created_at,
+        }
+        for r in rows
+    ]
+
+
+def channel_message_count(conn: Connection, channel: bytes) -> int:
+    """How many messages ``channel`` has buffered."""
+    return (
+        conn.execute(
+            select(func.count()).select_from(_messages).where(_on_channel(channel))
+        ).scalar()
+        or 0
+    )
+
+
+def channel_hourly(conn: Connection, now: datetime, hours: int = 24) -> list[int]:
+    """Messages buffered in each of the last ``hours`` hours ending at ``now``, oldest hour first.
+    One pass over the ``created_at`` index; messages already trimmed are not counted."""
+    if hours < 1:
+        raise ValueError(f"hours must be >= 1, got {hours}")
+    edges = [now - timedelta(hours=hours - i) for i in range(hours + 1)]
+    buckets = [
+        func.coalesce(
+            func.sum(
+                case(
+                    (
+                        (_messages.c.created_at >= lo)
+                        # The newest hour takes everything up to "now" and the odd row past it.
+                        & ((_messages.c.created_at < hi) if i < hours - 1 else True),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ),
+            0,
+        )
+        for i, (lo, hi) in enumerate(itertools.pairwise(edges))
+    ]
+    row = conn.execute(select(*buckets).where(_messages.c.created_at >= edges[0])).one()
+    return [int(n) for n in row]
+
+
+def channel_last_message_at(conn: Connection) -> datetime | None:
+    """When the newest buffered message was written, or ``None`` when the buffer is empty."""
+    return conn.execute(select(func.max(_messages.c.created_at))).scalar()

@@ -382,6 +382,7 @@ class _Handler:
                     params.get("top_per_page", [None])[0],
                     max(1, _to_int(params.get("page", ["1"])[0], 1)),
                     params.get("per_page", [None])[0],
+                    params.get("channel", [None])[0],
                 )
             if path == "/audit/archive" and dash.audit_archive is not None:
                 return self._archive_view(params)
@@ -644,30 +645,51 @@ class _Handler:
         return _html(body)
 
     def _channels(
-        self, top_page: int, top_per_page: str | None, page: int, per_page: str | None
+        self,
+        top_page: int,
+        top_per_page: str | None,
+        page: int,
+        per_page: str | None,
+        channel: str | None,
     ) -> UIResponse:
         dash = self.dash
         assert dash.channel is not None
         top_per_page_n = self._per_page(top_per_page, render.CHANNEL_TOP_DEFAULT_PER_PAGE)
         per_page_n = self._per_page(per_page, render.CHANNEL_MSG_DEFAULT_PER_PAGE)
+        channel = channel or None
+        name = channel.encode() if channel else None
+        retention = self.app.channel_trim_retention
         with dash.channel.connect() as conn:
             stats = channel_queries.channel_stats(conn)
+            channel_total = (
+                channel_queries.channel_message_count(conn, name) if name is not None else None
+            )
+            message_total = stats["messages"] if channel_total is None else channel_total
             top_page = _clamp_page(top_page, stats["channels"], top_per_page_n)
-            page = _clamp_page(page, stats["messages"], per_page_n)
+            page = _clamp_page(page, message_total, per_page_n)
             top_offset = (top_page - 1) * top_per_page_n
             offset = (page - 1) * per_page_n
+            if name is None:
+                messages = channel_queries.channel_recent(conn, limit=per_page_n, offset=offset)
+            else:
+                messages = channel_queries.channel_messages(
+                    conn, name, limit=per_page_n, offset=offset
+                )
             body = render.channel_page(
                 dash.parts,
                 stats,
-                _decode_rows(
-                    channel_queries.channel_top(conn, limit=top_per_page_n, offset=top_offset),
-                    "channel",
+                _channel_rows(
+                    channel_queries.channel_top(conn, limit=top_per_page_n, offset=top_offset)
                 ),
-                _decode_rows(
-                    channel_queries.channel_recent(conn, limit=per_page_n, offset=offset),
-                    "channel",
-                    "payload",
+                _channel_rows(messages, "payload"),
+                hourly=channel_queries.channel_hourly(
+                    conn, now_utc(), hours=render.CHANNEL_CHART_HOURS
                 ),
+                last_message=channel_queries.channel_last_message_at(conn),
+                channel=channel,
+                channel_total=channel_total,
+                trim_after=render.duration_words(86400 if retention is None else retention),
+                backend=render.backend_label(dash.channel.dialect.name),
                 top_page=top_page,
                 top_per_page=top_per_page_n,
                 page=page,
@@ -880,6 +902,19 @@ def _split_ref(raw: str | None) -> tuple[str | None, str | None]:
         return None, None
     kind, _, ident = raw.partition(":")
     return kind or None, ident or None
+
+
+def _channel_rows(rows: list[dict], *fields: str) -> list[dict]:
+    """Channel rows decoded for display, each with ``filter``: the name to filter messages by,
+    or ``None`` when it is not UTF-8 text and so has no faithful form in a URL."""
+    out = []
+    for row in _decode_rows(rows, "channel", *fields):
+        try:
+            name: str | None = bytes(rows[len(out)]["channel"]).decode("utf-8")
+        except UnicodeDecodeError:
+            name = None
+        out.append(row | {"filter": name})
+    return out
 
 
 def _decode_rows(rows: list[dict], *fields: str) -> list[dict]:

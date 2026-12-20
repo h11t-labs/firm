@@ -505,6 +505,30 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 .legend.space .l { min-width: 0; } .legend.space .l .dot { flex: none; }
 .legend .c { font-size: var(--fs-xs); color: var(--text-2); }
 
+/* Channels: activity per hour beside the busiest channels. */
+.split.wide-right > section:first-child { flex: 2 1 300px; }
+.split.wide-right > section:last-child { flex: 3 1 440px; }
+.split .sec { margin-top: 1.5rem; }
+.cols { display: flex; align-items: stretch; gap: 3px; height: 88px; }
+.cols > span { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.cols i { display: block; height: max(2px, var(--h, 0%)); background: var(--border-strong);
+          border-radius: 2px 2px 0 0; }
+.cols > span:hover i { background: var(--accent); }
+.cols-axis { display: flex; justify-content: space-between; margin-top: .4rem; font-size: var(--fs-xs);
+             color: var(--text-3); }
+.sec a.more { display: inline-flex; align-items: center; gap: .3rem; white-space: nowrap; }
+.sec a.more svg { width: 14px; height: 14px; }
+.ranked { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .55rem; }
+.ranked li { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.ranked .name { flex: 0 0 44%; min-width: 0; }
+.ranked a.name.active { color: var(--text); font-weight: 600; }
+.ranked .bar { flex: 1; }
+.ranked .count { min-width: 3rem; text-align: right; }
+.ranked .last { min-width: 4.25rem; text-align: right; font-size: var(--fs-sm); color: var(--text-3);
+                white-space: nowrap; }
+.sec h2 .filter-chip { margin-left: .5rem; font-weight: 400; vertical-align: middle; }
+tbody th.secondary { color: var(--text-2); }
+
 /* -- jobs list --------------------------------------------------------------- */
 .jobs .c-main a { color: var(--text); }
 .jobs .err { font-size: var(--fs-sm); color: var(--text-2); margin-top: 2px; font-family: inherit; }

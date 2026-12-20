@@ -23,6 +23,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   largest entries and labelled as such when the cache holds more. Entries are one line each with
   long keys cut, sortable by size or age from the column headers, 25 per page by default.
   These views need a `firm-cache` release with `cache_entries` and `cache_oldest_created_at`.
+- The channels tab is redesigned. It opens with one sentence, messages per hour over the last
+  24 hours and the five busiest channels (with a link to all of them). Messages are a table
+  with long channel names and payloads cut; a channel name filters the list to that channel.
+  The trim button names the retention it applies. Needs a `firm-channel` release with
+  `channel_messages`, `channel_message_count`, `channel_hourly` and `channel_last_message_at`.
 - One pager everywhere: range, page numbers and Previous / Next. On job lists it also holds the
   rows-per-page choice.
 - Flatter styling: tables sit on the page without boxes, buttons are outlined, destructive

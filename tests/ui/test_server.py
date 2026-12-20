@@ -345,23 +345,51 @@ def test_cache_sorts_by_size_and_keeps_the_sort_while_paging(base_url, seed) -> 
     assert fallback.index('title="medium"') < fallback.index('title="large"')
 
 
-def test_channel_top_and_messages_paginate_independently(base_url, seed) -> None:
+def test_channels_open_on_the_five_busiest_and_link_to_all(base_url, seed) -> None:
     for i in range(30):
         seed.channel_message(channel=f"room:{i:02d}".encode(), payload=b"x")
     status, body = _get(base_url + "/channels")
     assert status == 200
-    # busiest channels defaults to 25, recent messages to 50 -- distinct defaults, same as before
-    assert "Show 25" in body
-    assert "Show 50" in body
-    assert "<b>1-25</b> of 30" in body  # busiest channels: 30 distinct channels
-    assert "<b>1-30</b> of 30" in body  # recent messages: only 30 messages total, all fit
+    assert "30 messages buffered on 30 channels." in body
+    assert body.count('<li><a class="mono cut name') == 5
+    assert 'href="/channels?top_per_page=25">All 30 channels' in body
+    assert "<b>1-25</b> of 30 messages" in body  # recent messages page on their own
+    assert "of 30 channels" not in body  # the compact list has no pager
 
-    # paginating "busiest channels" alone must not disturb the (default) messages pagination
-    status, body = _get(base_url + "/channels?top_page=2")
+    status, body = _get(base_url + "/channels?top_per_page=25")
     assert status == 200
-    assert "<b>26-30</b> of 30" in body  # page 2 of busiest channels: the remaining 5
-    # messages' own size options still work, correctly carrying the active top_page along
-    assert 'href="/channels?top_page=2&per_page=10">10' in body
+    assert body.count('<li><a class="mono cut name') == 25
+    assert "<b>1-25</b> of 30 channels" in body
+    assert 'href="/channels">Show fewer' in body
+
+    # paging the channel list must not disturb the messages list, and the reverse
+    status, body = _get(base_url + "/channels?top_per_page=25&top_page=2")
+    assert status == 200
+    assert "<b>26-30</b> of 30 channels" in body
+    assert "<b>1-25</b> of 30 messages" in body
+    assert 'href="/channels?top_page=2&top_per_page=25&per_page=10">10' in body
+
+
+def test_channels_filter_messages_by_channel(base_url, seed) -> None:
+    for payload in (b"one", b"two", b"three"):
+        seed.channel_message(channel=b"room:a", payload=payload)
+    seed.channel_message(channel=b"room:b", payload=b"elsewhere")
+    seed.channel_message(channel=b"\xff\xfe", payload=b"binary-name")
+    _, body = _get(base_url + "/channels")
+    assert 'href="/channels?channel=room%3Aa"' in body  # channel names link to their messages
+    assert "channel=b%27" not in body  # a name that is not text gets no filter link
+
+    status, body = _get(base_url + "/channels?channel=room%3Aa")
+    assert status == 200
+    assert "<b>1-3</b> of 3 messages" in body
+    assert "elsewhere" not in body and "binary-name" not in body
+    assert 'title="Remove the channel filter">channel: room:a' in body
+    assert 'aria-current="true"' in body  # the filtered channel is marked in the ranking
+    assert "5 messages buffered on 3 channels." in body  # the summary stays about everything
+
+    status, body = _get(base_url + "/channels?channel=nope")
+    assert status == 200
+    assert "No messages on this channel." in body
 
 
 def test_payload_is_html_escaped(base_url, seed) -> None:
