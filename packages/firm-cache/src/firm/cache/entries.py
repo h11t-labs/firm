@@ -62,11 +62,28 @@ def write_entry(conn: Connection, key_bytes: bytes, value_bytes: bytes, encrypte
 def ensure_entry(conn: Connection, key_bytes: bytes, value_bytes: bytes, encrypted: bool) -> bool:
     """Insert the entry only if absent; return ``True`` iff this call inserted the row.
 
-    Used by ``increment`` to materialize the row first, and by ``set(unless_exist=True)``.
+    Used by ``set(unless_exist=True)``.
     Whether the insert happened comes from ``inserted_count`` (row-returning on Postgres,
     ``rowcount`` elsewhere) — see ``Dialect.insert_ignore``.
     """
     return bool(_upsert(conn, _values(key_bytes, value_bytes, encrypted), overwrite=False))
+
+
+def ensure_counter(conn: Connection, key_bytes: bytes, zero: bytes, encrypted: bool) -> None:
+    """Acquire the write lock immediately, including when a counter already exists.
+
+    A duplicate INSERT IGNORE on InnoDB can take a shared lock. Concurrent
+    increments then deadlock upgrading it at SELECT FOR UPDATE. A no-op
+    upsert takes the write lock and preserves the payload and original age.
+    Counter initialization does not need the inserted-count contract.
+    """
+    stmt = get_dialect(conn.engine).upsert(
+        _entries,
+        _values(key_bytes, zero, encrypted),
+        index_elements=("key_hash",),
+        update_columns=("key_hash",),
+    )
+    conn.execute(stmt)
 
 
 def read_entry(

@@ -13,7 +13,11 @@ case "$backend" in
     docker run -d -p 127.0.0.1:9000:9000 --name bench -e RUSTFS_ACCESS_KEY=firm -e RUSTFS_SECRET_KEY=firm-test-secret -e RUSTFS_VOLUMES=/data -e RUSTFS_CONSOLE_ENABLE=false rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
     ;;
   minio)
-    docker run -d -p 127.0.0.1:9000:9000 --name bench -e MINIO_ROOT_USER=firm -e MINIO_ROOT_PASSWORD=firm-test-secret minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+    # Build the pinned community server. No registry login or floating image.
+    GOBIN="$RUNNER_TEMP" go install github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c
+    MINIO_ROOT_USER=firm MINIO_ROOT_PASSWORD=firm-test-secret \
+      "$RUNNER_TEMP/minio" server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 \
+      "$RUNNER_TEMP/minio-data" >"$RUNNER_TEMP/minio.log" 2>&1 &
     ;;
   sqlite) exit 0 ;;
   *) exit 2 ;;

@@ -326,3 +326,21 @@ def test_increments_accept_negative_deltas(store):
     assert store.increment("n", by=10) == 10
     assert store.increment("n", by=-3) == 7
     assert store.decrement("n", by=2) == 5
+
+
+def test_concurrent_counter_updates(cache: Cache) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    cache.set("busy", 10)
+    gate = Barrier(4)
+
+    def increment(_: int) -> list[int]:
+        gate.wait(timeout=10)
+        return [cache.increment("busy") for _ in range(10)]
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(increment, range(4)))
+    assert sorted(value for lane in results for value in lane) == list(range(11, 51))
+    assert cache.get("busy") == 50
+    assert not cache.set("busy", 0, unless_exist=True)
