@@ -559,6 +559,49 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
                 white-space: nowrap; }
 .sec h2 .filter-chip { margin-left: .5rem; font-weight: 400; vertical-align: middle; }
 tbody th.secondary { color: var(--text-2); }
+/* Each hour column links to that hour's messages. */
+.cols > a { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.cols > a:hover i, .cols > a:focus-visible i { background: var(--accent); }
+/* Channels message filters: payload search, two facets, removable chips, the count. */
+.channel-filters .fsearch { flex: 0 1 280px; min-width: 0; margin: 0; }
+.channel-filters .fsearch label { display: flex; align-items: center; gap: .5rem; height: 2.25rem;
+  box-sizing: border-box; padding: 0 .7rem; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--surface); color: var(--text-3); }
+.channel-filters .fsearch label:focus-within { border-color: var(--accent); }
+.channel-filters .fsearch .ico { display: inline-flex; }
+.channel-filters .fsearch svg { width: 14px; height: 14px; }
+.channel-filters .fsearch input { flex: 1; min-width: 0; height: 100%; border: 0; padding: 0;
+  background: none; color: var(--text); font: inherit; font-size: var(--fs-md); outline: none; }
+.channel-filters .facet > summary { height: 2.25rem; box-sizing: border-box; display: inline-flex;
+  align-items: center; gap: .4rem; }
+.channel-filters .facet-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20;
+  width: min(17rem, calc(100vw - 2rem)); box-sizing: border-box; padding: .25rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 28px -12px color-mix(in oklab, black 45%, transparent); }
+/* The Sent menu holds three short labels and sits right of Channel, so it stays narrow. */
+.channel-filters .facet-menu.narrow { width: max-content; min-width: 10rem; max-width: calc(100vw - 2rem); }
+.channel-filters .facet-menu .dropdown-opt { gap: 1rem; padding: .45rem .6rem; font-size: var(--fs-sm); }
+.channel-filters .facet-menu .dropdown-opt .cut { min-width: 0; }
+.channel-filters .facet-head { margin: .35rem .6rem .25rem; font-size: var(--fs-xs); color: var(--text-3); }
+.channel-filters .facet-form { display: flex; flex-direction: column; gap: .5rem; margin: .25rem 0 0;
+  padding: .5rem .6rem .4rem; border-top: 1px solid var(--border); }
+.channel-filters .facet-form label { display: flex; flex-direction: column; gap: .25rem; }
+.channel-filters .facet-form .facet-head { margin: 0; }
+.channel-filters .facet-form input { font: inherit; font-size: var(--fs-md); height: 2.25rem;
+  box-sizing: border-box; padding: 0 .6rem; min-width: 0; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--bg); color: var(--text); }
+.channel-filters .facet-form button { align-self: flex-end; }
+/* A chip holding a long channel name or search term truncates instead of widening the page. */
+.channel-filters .filter-chip { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.channel-filters .filter-chip .k { flex: none; }
+.channel-filters .filter-chip .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-filters .filter-chip svg { flex: none; }
+.search-note { margin: -.25rem 0 .75rem; font-size: var(--fs-xs); color: var(--text-3); }
+@media (max-width: 640px) {
+  /* The search takes its own row, so the facets start at the left edge and their menus fit. */
+  .channel-filters .fsearch { flex-basis: 100%; }
+  .channel-filters .fbar-count { margin-left: 0; flex-basis: 100%; }
+}
 
 /* -- filter bar: one Filter popover, the active filters as chips, the count on the right ------- */
 .fbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1.5rem 0 .75rem; }

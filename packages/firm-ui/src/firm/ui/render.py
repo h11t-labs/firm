@@ -1162,22 +1162,71 @@ CHANNEL_TOP_ALL_PER_PAGE = 25
 CHANNEL_MSG_DEFAULT_PER_PAGE = 25
 CHANNEL_CHART_HOURS = 24
 
+# The "Sent" filter's relative windows: URL value, menu label, chip label, hours. Relative, so an
+# auto-refreshing page keeps showing the *latest* hour rather than the one it was opened on.
+CHANNEL_SENT_OPTIONS = (
+    ("1h", "Last hour", "last hour", 1),
+    ("6h", "Last 6 hours", "last 6 hours", 6),
+    ("24h", "Last 24 hours", "last 24 hours", 24),
+)
+CHANNEL_SENT_HOURS = {value: hours for value, _, _, hours in CHANNEL_SENT_OPTIONS}
+# How many of the newest messages (under the other filters) a payload search reads. Payloads have
+# no index a substring can use, so the search is bounded and the page says how far it looked.
+CHANNEL_SEARCH_SCAN = 1000
 
-def _channels_href(
-    urls: Urls,
+_SEARCH_ICON = Markup(
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
+)
+
+
+def epoch_seconds(value: datetime) -> int:
+    """A naive-UTC timestamp as whole Unix seconds — the form ``since``/``until`` travel in.
+    (``datetime.timestamp()`` on a naive value would read it as *local* time.)"""
+    return int(value.replace(tzinfo=UTC).timestamp())
+
+
+def parse_epoch(raw: str | None) -> datetime | None:
+    """A ``since``/``until`` URL value (whole Unix seconds) as naive UTC, or ``None`` when it is
+    missing or not a usable timestamp — a bad value drops the filter instead of failing the page."""
+    if not raw or not raw.isdigit() or len(raw) > 12:
+        return None
+    try:
+        return datetime.fromtimestamp(int(raw), UTC).replace(tzinfo=None)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def sent_window_start(sent: str, now: datetime) -> datetime:
+    """Where a relative "Sent" window (a key of :data:`CHANNEL_SENT_HOURS`) starts."""
+    return now - timedelta(hours=CHANNEL_SENT_HOURS[sent])
+
+
+def _channels_params(
     *,
     top_page: int = 1,
     top_per_page: int = CHANNEL_TOP_DEFAULT_PER_PAGE,
     page: int = 1,
     per_page: int = CHANNEL_MSG_DEFAULT_PER_PAGE,
     channel: str | None = None,
-) -> str:
-    """Both lists on this page paginate independently but share one URL, so every link carries
-    the *other* list's current page/size (and the channel filter) through unchanged — paging
-    messages never resets which page of busiest channels you were looking at, and vice versa."""
+    sent: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    q: str | None = None,
+) -> dict[str, str]:
+    """The ``/channels`` query string as an ordered dict, carrying only non-default values."""
     params = {}
     if channel:
         params["channel"] = channel
+    if sent:
+        params["sent"] = sent
+    if since is not None:
+        params["since"] = str(epoch_seconds(since))
+    if until is not None:
+        params["until"] = str(epoch_seconds(until))
+    if q:
+        params["q"] = q
     if top_page > 1:
         params["top_page"] = str(top_page)
     if top_per_page != CHANNEL_TOP_DEFAULT_PER_PAGE:
@@ -1186,6 +1235,14 @@ def _channels_href(
         params["page"] = str(page)
     if per_page != CHANNEL_MSG_DEFAULT_PER_PAGE:
         params["per_page"] = str(per_page)
+    return params
+
+
+def _channels_href(urls: Urls, **state: Any) -> str:
+    """Both lists on this page paginate independently but share one URL, so every link carries
+    the *other* list's current page/size (and the message filters) through unchanged — paging
+    messages never resets which page of busiest channels you were looking at, and vice versa."""
+    params = _channels_params(**state)
     query = f"?{urlencode(params, quote_via=quote)}" if params else ""
     return urls.path(f"/channels{query}")
 
@@ -1201,9 +1258,13 @@ def duration_words(seconds: float) -> str:
     return f"{_num(whole)} second{'' if whole == 1 else 's'}"
 
 
-def _hour_columns(hourly: list[int]) -> list[dict[str, Any]]:
-    """The per-hour chart as data: each column's height as a share of the busiest hour, and the
-    words a tooltip shows for it."""
+def _hour_columns(
+    hourly: list[int], now: datetime | None = None, href_for: Any = None
+) -> list[dict[str, Any]]:
+    """The per-hour chart as data: each column's height as a share of the busiest hour, the
+    words a tooltip shows for it and, given ``now`` and ``href_for(since, until)``, a link to the
+    messages sent in that hour. The edges are the ones ``channel_hourly`` bucketed by; the newest
+    hour has no upper edge there, so its link has none either."""
     peak = max(hourly, default=0) or 1
     last = len(hourly) - 1
     columns = []
@@ -1211,7 +1272,14 @@ def _hour_columns(hourly: list[int]) -> list[dict[str, Any]]:
         ago = last - i
         when = "the last hour" if ago == 0 else f"{ago}h ago"
         noun = "message" if n == 1 else "messages"
-        columns.append({"pct": round(100 * n / peak), "title": f"{when}: {_num(n)} {noun}"})
+        title = f"{when}: {_num(n)} {noun}"
+        column: dict[str, Any] = {"pct": round(100 * n / peak), "title": title, "href": None}
+        if now is not None and href_for is not None:
+            since = now - timedelta(hours=ago + 1)
+            until = None if ago == 0 else now - timedelta(hours=ago)
+            column["href"] = Markup(href_for(since, until))
+            column["label"] = f"{title}, show them"
+        columns.append(column)
     return columns
 
 
@@ -1228,6 +1296,35 @@ def _channels_summary(stats: dict[str, int], last_message: datetime | None) -> s
     return text
 
 
+def _utc_moment(value: datetime) -> str:
+    return f"{value:%b} {value.day} {value:%H:%M}"
+
+
+def _sent_range_words(since: datetime | None, until: datetime | None) -> str:
+    """A ``since``/``until`` pair as a chip value: ``Dec 20 13:42-14:42 UTC``."""
+    if since is not None and until is not None:
+        end = f"{until:%H:%M}" if until.date() == since.date() else _utc_moment(until)
+        return f"{_utc_moment(since)}-{end} UTC"
+    if since is not None:
+        return f"since {_utc_moment(since)} UTC"
+    assert until is not None
+    return f"before {_utc_moment(until)} UTC"
+
+
+def _search_note(search: dict[str, Any]) -> str:
+    """Say what the bounded payload search did and did not look at."""
+    scanned = search["scanned"]
+    noun = "message" if scanned == 1 else "messages"
+    if search["complete"]:
+        scope = f"Searched all {_num(scanned)} {noun} matching the other filters."
+    else:
+        scope = (
+            f"Searched only the newest {_num(scanned)} {noun} matching the other filters; "
+            "older messages were not searched."
+        )
+    return f"{scope} Payload matching is exact and case-sensitive."
+
+
 def channel_page(
     parts: list[str],
     stats: dict[str, int],
@@ -1238,6 +1335,12 @@ def channel_page(
     last_message: datetime | None = None,
     channel: str | None = None,
     channel_total: int | None = None,
+    sent: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    q: str | None = None,
+    search: dict[str, Any] | None = None,
+    now: datetime | None = None,
     trim_after: str = "1 day",
     backend: str | None = None,
     top_page: int = 1,
@@ -1251,24 +1354,46 @@ def channel_page(
 ) -> str:
     """The channels tab. ``top`` and ``messages`` rows carry display text in ``channel`` and
     ``payload``, plus ``filter``: the channel name to filter by, or ``None`` when the name is
-    not text and so cannot travel in a URL. ``channel`` is the active filter and
-    ``channel_total`` how many messages it matches."""
+    not text and so cannot travel in a URL.
+
+    The message filters are ``channel`` (an exact name), ``sent`` (a relative window, a key of
+    :data:`CHANNEL_SENT_HOURS`) or an absolute ``since``/``until`` range (naive UTC), and ``q``
+    (a payload search). ``channel_total`` is how many messages they match together, and
+    ``search`` (``scanned``/``complete`` from ``channel_search``) says how far the bounded payload
+    search looked. ``now`` is the instant the hourly chart was bucketed at; given, each hour
+    links to its own messages."""
     hourly = hourly or []
     max_n = max((t["count"] for t in top), default=0) or 1
+    sent = sent if sent in CHANNEL_SENT_HOURS and since is None and until is None else None
+    q = q or None
+    state: dict[str, Any] = {
+        "top_page": top_page,
+        "top_per_page": top_per_page,
+        "page": page,
+        "per_page": per_page,
+        "channel": channel,
+        "sent": sent,
+        "since": since,
+        "until": until,
+        "q": q,
+    }
 
     def href(**changes: Any) -> str:
-        state: dict[str, Any] = {
-            "top_page": top_page,
-            "top_per_page": top_per_page,
-            "page": page,
-            "per_page": per_page,
-            "channel": channel,
-        }
         return _channels_href(urls, **(state | changes))
 
+    def refilter(**changes: Any) -> Markup:
+        # Changing a filter starts the message list over; the busiest-channels list stays put.
+        return Markup(href(page=1, **changes))
+
     def filter_href(name: str | None) -> Markup | None:
-        # Filtering starts the message list over; the busiest-channels list stays where it is.
-        return Markup(href(channel=name, page=1)) if name else None
+        return refilter(channel=name) if name else None
+
+    def hidden(*names: str) -> list[tuple[str, str]]:
+        """The current state as hidden form fields, minus ``names`` (what the form itself sets)
+        and the page (a new filter starts the list over)."""
+        first_page: dict[str, Any] = {**state, "page": 1}
+        params = _channels_params(**first_page)
+        return [(k, v) for k, v in params.items() if k not in names]
 
     for t in top:
         t["bar_pct"] = int(100 * t["count"] / max_n)
@@ -1276,7 +1401,39 @@ def channel_page(
         t["active"] = channel is not None and t.get("filter") == channel
     for m in messages:
         m["href"] = filter_href(m.get("filter"))
-    message_total = stats["messages"] if channel is None else (channel_total or 0)
+
+    chips = []
+    if channel:
+        chips.append({"label": "channel", "value": channel, "href": refilter(channel=None)})
+    if sent:
+        words = next(chip for value, _, chip, _ in CHANNEL_SENT_OPTIONS if value == sent)
+        chips.append({"label": "sent", "value": words, "href": refilter(sent=None)})
+    if since is not None or until is not None:
+        chips.append(
+            {
+                "label": "sent",
+                "value": _sent_range_words(since, until),
+                "href": refilter(since=None, until=None),
+            }
+        )
+    if q:
+        chips.append({"label": "payload", "value": q, "href": refilter(q=None)})
+    filtered = bool(chips)
+    message_total = (channel_total or 0) if filtered else stats["messages"]
+
+    sent_options = [
+        {
+            "label": label,
+            "href": refilter(sent=value, since=None, until=None),
+            "active": value == sent,
+        }
+        for value, label, _, _ in CHANNEL_SENT_OPTIONS
+    ]
+    channel_options = [
+        {"name": t["filter"], "count": t["count"], "href": t["href"], "active": t["active"]}
+        for t in top
+        if t["href"] is not None
+    ]
     top_default = top_per_page == CHANNEL_TOP_DEFAULT_PER_PAGE
     return _render(
         "channels.html",
@@ -1291,7 +1448,13 @@ def channel_page(
         summary=_channels_summary(stats, last_message),
         total=stats["messages"],
         trim_after=trim_after,
-        hours=_hour_columns(hourly),
+        hours=_hour_columns(
+            hourly,
+            now,
+            # The chart counts every channel, so an hour opens on every channel too: what the
+            # link lists then matches the column's count.
+            lambda lo, hi: href(page=1, channel=None, q=None, sent=None, since=lo, until=hi),
+        ),
         hours_total=sum(hourly),
         hours_span=len(hourly),
         top=top,
@@ -1305,7 +1468,18 @@ def channel_page(
         else Markup(href(top_per_page=CHANNEL_TOP_DEFAULT_PER_PAGE, top_page=1)),
         messages=messages,
         channel=channel,
-        clear_href=Markup(href(channel=None, page=1)),
+        q=q,
+        chips=chips,
+        filtered=filtered,
+        message_total=message_total,
+        search_note=_search_note(search) if q and search is not None else None,
+        search_icon=_SEARCH_ICON,
+        channels_action=urls.path("/channels"),
+        search_hidden=hidden("q"),
+        channel_hidden=hidden("channel"),
+        sent_options=sent_options,
+        channel_options=channel_options,
+        clear_href=refilter(channel=None, sent=None, since=None, until=None, q=None),
         top_per_page=top_per_page,
         per_page=per_page,
         top_pagination=_pagination(

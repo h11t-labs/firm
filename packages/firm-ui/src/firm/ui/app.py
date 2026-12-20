@@ -384,6 +384,10 @@ class _Handler:
                     max(1, _to_int(params.get("page", ["1"])[0], 1)),
                     params.get("per_page", [None])[0],
                     params.get("channel", [None])[0],
+                    sent=params.get("sent", [None])[0],
+                    since=params.get("since", [None])[0],
+                    until=params.get("until", [None])[0],
+                    q=params.get("q", [None])[0],
                 )
             if path == "/audit/archive" and dash.audit_archive is not None:
                 return self._archive_view(params)
@@ -694,6 +698,11 @@ class _Handler:
         page: int,
         per_page: str | None,
         channel: str | None,
+        *,
+        sent: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        q: str | None = None,
     ) -> UIResponse:
         dash = self.dash
         assert dash.channel is not None
@@ -701,22 +710,57 @@ class _Handler:
         per_page_n = self._per_page(per_page, render.CHANNEL_MSG_DEFAULT_PER_PAGE)
         channel = channel or None
         name = channel.encode() if channel else None
+        q = q or None
+        # One instant for the whole page, in whole seconds: the hourly chart buckets by it and
+        # its column links carry the same edges, so a column's count matches what it opens.
+        now = now_utc().replace(microsecond=0)
+        # An absolute range (a chart column) wins over a relative "Sent" window; a value that is
+        # not a timestamp is ignored rather than failing the page.
+        since_at, until_at = render.parse_epoch(since), render.parse_epoch(until)
+        if since_at is not None or until_at is not None or sent not in render.CHANNEL_SENT_HOURS:
+            sent = None
+        window_start = render.sent_window_start(sent, now) if sent else since_at
+        filters: dict[str, Any] = {"channel": name, "since": window_start, "until": until_at}
         retention = self.app.channel_trim_retention
         with dash.channel.connect() as conn:
             stats = channel_queries.channel_stats(conn)
-            channel_total = (
-                channel_queries.channel_message_count(conn, name) if name is not None else None
-            )
-            message_total = stats["messages"] if channel_total is None else channel_total
             top_page = _clamp_page(top_page, stats["channels"], top_per_page_n)
-            page = _clamp_page(page, message_total, per_page_n)
             top_offset = (top_page - 1) * top_per_page_n
-            offset = (page - 1) * per_page_n
-            if name is None:
-                messages = channel_queries.channel_recent(conn, limit=per_page_n, offset=offset)
+            search = None
+            if q is not None:
+                # Bounded: the newest CHANNEL_SEARCH_SCAN messages under the other filters. The
+                # match count is only known after the scan, so the page is clamped on a re-run
+                # only when it overshoots.
+                needle = q.encode()
+                offset = (page - 1) * per_page_n
+                scan = render.CHANNEL_SEARCH_SCAN
+                search = channel_queries.channel_search(
+                    conn, needle, **filters, scan=scan, limit=per_page_n, offset=offset
+                )
+                filtered_total = search["matches"]
+                clamped = _clamp_page(page, filtered_total, per_page_n)
+                if clamped != page:
+                    page = clamped
+                    search = channel_queries.channel_search(
+                        conn,
+                        needle,
+                        **filters,
+                        scan=scan,
+                        limit=per_page_n,
+                        offset=(page - 1) * per_page_n,
+                    )
+                messages = search["messages"]
+            elif name is not None or window_start is not None or until_at is not None:
+                filtered_total = channel_queries.channel_filter_count(conn, **filters)
+                page = _clamp_page(page, filtered_total, per_page_n)
+                messages = channel_queries.channel_filter_messages(
+                    conn, **filters, limit=per_page_n, offset=(page - 1) * per_page_n
+                )
             else:
-                messages = channel_queries.channel_messages(
-                    conn, name, limit=per_page_n, offset=offset
+                filtered_total = None
+                page = _clamp_page(page, stats["messages"], per_page_n)
+                messages = channel_queries.channel_recent(
+                    conn, limit=per_page_n, offset=(page - 1) * per_page_n
                 )
             body = render.channel_page(
                 dash.parts,
@@ -725,12 +769,16 @@ class _Handler:
                     channel_queries.channel_top(conn, limit=top_per_page_n, offset=top_offset)
                 ),
                 _channel_rows(messages, "payload"),
-                hourly=channel_queries.channel_hourly(
-                    conn, now_utc(), hours=render.CHANNEL_CHART_HOURS
-                ),
+                hourly=channel_queries.channel_hourly(conn, now, hours=render.CHANNEL_CHART_HOURS),
                 last_message=channel_queries.channel_last_message_at(conn),
                 channel=channel,
-                channel_total=channel_total,
+                channel_total=filtered_total,
+                sent=sent,
+                since=since_at,
+                until=until_at,
+                q=q,
+                search=search,
+                now=now,
                 trim_after=render.duration_words(86400 if retention is None else retention),
                 backend=render.backend_label(dash.channel.dialect.name),
                 top_page=top_page,
