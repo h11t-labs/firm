@@ -68,6 +68,13 @@ Notes:
 - **Offline dialect-compile** tests (`test_dialect_compile.py`) assert the DDL and `SKIP LOCKED` SQL
   render correctly for Postgres/MySQL with no live database.
 
+## S3 scale and recovery tests
+
+The default suite checks request budgets on 513 items per module. For the opt-in
+million-item runs and interpretation see [S3 performance](s3-performance.md).
+Run `uv run python -m pytest tests/test_s3_resilience.py` for concurrent publish,
+sweep races, lease loss, scheduler restart, CLI and mixed dashboard regressions.
+
 ## Running against S3 (RustFS)
 
 The S3 tests run against an in-memory fake by default. `tests/audit/test_s3_integration.py` adds

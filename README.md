@@ -34,7 +34,24 @@ package imports nothing heavy, so a queue-only process never loads the cache, pu
 Audit also offers [S3 primary storage and archives](docs/audit/s3-and-archives.md) through
 `firm-audit[s3]`, for deployments without an audit database or persistent volume.
 
-For low-volume workloads, see the experimental [S3 cache, channels and queues](docs/s3-backends.md).
+You can also run the [S3 adapters and dashboard](docs/s3-backends.md) without a database.
+Queue, cache and channels are experimental. Use low-rate workloads and idempotent handlers.
+
+### S3 at one million items
+
+[Reproduce the benchmarks](docs/s3-performance.md) with one million cache keys,
+queued jobs, messages on one topic and audit events per fixture. First dashboard pages
+took **26, 5, 3 and 37 S3 requests**, respectively. A fresh worker claiming one job
+read 7,816 objects, compared with 4 on the next claim. Both also made 8 LISTs and
+one PUT. Full cache expiry made 2,001,000 requests. Budget for restarts and cleanup.
+
+```bash
+FIRM_S3_SCALE=1 uv run python -m pytest -s tests/test_s3_workloads.py
+FIRM_AUDIT_SCALE=1 uv run python -m pytest -s tests/audit/test_s3_scale.py tests/audit/test_s3_lifecycle_scale.py
+```
+
+These offline workloads measure adapter behavior with simulated S3. Live RustFS tests
+check provider semantics separately. No production throughput is implied.
 
 ## Quickstart
 

@@ -338,3 +338,46 @@ def test_live_s3_backends(live):
         queue.enqueue(report, 42)
         assert sum(pool.map(lambda _: worker.run_once(), range(4))) == 1
         assert seen == [42]
+
+
+def test_live_queue_operations(live):
+    """Use actual conditional writes for scheduling, permits and completion."""
+    from firm.queue import S3Queue, job
+    from firm.queue.scheduler import RecurringTask
+    from firm.ui import build_dashboard
+    from firm.ui.app import DashboardApp, UIRequest
+
+    _, archive, client, bucket = live
+    options = {
+        "client": client,
+        "prefix": archive.store.prefix + "operations",
+        "keep_results": True,
+    }
+
+    @job(concurrency={"group": "reports", "to": 1})
+    async def report(n):
+        return n * 2
+
+    task = RecurringTask("daily", "0 0 * * *", report, args=(21,))
+    instant = now_utc()
+    with (
+        S3Queue(bucket, **options) as first,
+        S3Queue(bucket, **options) as second,
+        ThreadPoolExecutor(2) as pool,
+    ):
+        assert sum(pool.map(lambda q: q.tick([task], now=instant), [first, second])) == 1
+        assert first.enqueue_many([(report, (1,), {}), (report, (2,), {})]) == [2, 3]
+        first.set_paused(True)
+        assert not second.run_once()
+        second.set_paused(False)
+        claim = first.claim()
+        assert claim.id == 1 and second.claim() is None
+        first.renew(claim)
+        first.acknowledge(claim, 42)
+        assert second.run_once() and first.run_once()
+        assert [second.result(i) for i in (1, 2, 3)] == [42, 2, 4]
+        assert second.sweep_arguments() == 0 and not second.tick([task], now=instant)
+        app = DashboardApp(build_dashboard(queue_s3=second))
+        response = app.handle(UIRequest("GET", "/s3/queue"))
+        assert response.status == 200 and response.body.count(b"Forget result") == 3
+        assert first.forget(1) and not second.forget(1)
