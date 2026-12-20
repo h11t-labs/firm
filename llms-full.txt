@@ -6155,6 +6155,12 @@ queries.channel_messages(conn, b"room:1", limit=50, offset=0)  # the same rows f
 queries.channel_message_count(conn, b"room:1")  # -> int
 queries.channel_last_message_at(conn)             # -> datetime | None
 queries.channel_hourly(conn, now, hours=24)       # -> list[int]  (messages per hour, oldest first)
+# Filtered reads: an exact channel and/or a half-open sent-time range (naive UTC, since <= t < until)
+queries.channel_filter_messages(conn, channel=b"room:1", since=None, until=None, limit=50, offset=0)
+queries.channel_filter_count(conn, channel=None, since=None, until=None)  # -> int
+# Payload substring search (exact bytes), bounded: reads only the newest `scan` filtered messages
+queries.channel_search(conn, b"hello", channel=None, since=None, until=None, scan=1000)
+# -> {"messages": list[dict], "matches": int, "scanned": int, "complete": bool}
 # `channel` and `payload` are raw bytes (decode them yourself for display);
 # a negative limit/offset raises ValueError.
 ```

@@ -1,7 +1,8 @@
 """Read-only queries over the channel (pub/sub) buffer (SQLAlchemy only — no heavy deps).
 
 ``channel_stats`` / ``channel_top`` / ``channel_recent`` / ``channel_messages`` /
-``channel_message_count`` / ``channel_last_message_at`` / ``channel_hourly`` are a supported read
+``channel_message_count`` / ``channel_last_message_at`` / ``channel_hourly`` /
+``channel_filter_messages`` / ``channel_filter_count`` / ``channel_search`` are a supported read
 surface — the dashboard (firm-ui) builds on it, and so can your own dashboards, exporters, or
 health checks. Changing their signatures is a breaking change.
 
@@ -158,3 +159,142 @@ def channel_hourly(conn: Connection, now: datetime, hours: int = 24) -> list[int
 def channel_last_message_at(conn: Connection) -> datetime | None:
     """When the newest buffered message was written, or ``None`` when the buffer is empty."""
     return conn.execute(select(func.max(_messages.c.created_at))).scalar()
+
+
+# -- filtered reads: one channel and/or a sent-time range, plus a bounded payload search --------
+
+#: How many messages :func:`channel_search` looks at by default (newest first).
+SEARCH_SCAN_LIMIT = 1000
+
+
+def _matching(channel: bytes | None, since: datetime | None, until: datetime | None) -> list[Any]:
+    """WHERE clauses for the filtered reads. The time range is half-open on ``created_at``
+    (``since`` inclusive, ``until`` exclusive) so adjacent ranges never count a row twice."""
+    clauses: list[Any] = []
+    if channel is not None:
+        clauses.append(_on_channel(channel))
+    if since is not None:
+        clauses.append(_messages.c.created_at >= since)
+    if until is not None:
+        clauses.append(_messages.c.created_at < until)
+    return clauses
+
+
+def _message_dicts(rows: Any) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": r.id,
+            "channel": bytes(r.channel),
+            "payload": bytes(r.payload),
+            "created_at": r.created_at,
+        }
+        for r in rows
+    ]
+
+
+def channel_filter_messages(
+    conn: Connection,
+    *,
+    channel: bytes | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """A page of buffered messages, newest first, narrowed to ``channel`` (its exact name, as
+    ``bytes``) and/or sent at or after ``since`` and before ``until`` (naive UTC). With no
+    filter it is :func:`channel_recent`. The channel narrows on its hash index and the time range
+    on the ``created_at`` index."""
+    _check_window(limit, offset)
+    rows = conn.execute(
+        select(_messages.c.id, _messages.c.channel, _messages.c.payload, _messages.c.created_at)
+        .where(*_matching(channel, since, until))
+        .order_by(_messages.c.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return _message_dicts(rows)
+
+
+def channel_filter_count(
+    conn: Connection,
+    *,
+    channel: bytes | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> int:
+    """How many buffered messages :func:`channel_filter_messages` would page through."""
+    return (
+        conn.execute(
+            select(func.count()).select_from(_messages).where(*_matching(channel, since, until))
+        ).scalar()
+        or 0
+    )
+
+
+def channel_search(
+    conn: Connection,
+    needle: bytes,
+    *,
+    channel: bytes | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    scan: int = SEARCH_SCAN_LIMIT,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Messages whose payload contains ``needle`` (exact, case-sensitive bytes), newest first.
+
+    Payloads are binary and have no index a substring could use, so this is deliberately
+    bounded: it reads the payloads of only the newest ``scan`` messages that pass the
+    ``channel`` / ``since`` / ``until`` filters (as in :func:`channel_filter_messages`) and
+    matches them in Python, which behaves the same on every backend. The cost is at most
+    ``scan`` payloads read per call, however big the table is.
+
+    Returns ``messages`` (the requested page of matches), ``matches`` (how many of the scanned
+    messages matched), ``scanned`` (how many were read) and ``complete``: ``False`` when more
+    messages passed the filters than ``scan`` allowed, so older matches may exist."""
+    _check_window(limit, offset)
+    if not needle:
+        raise ValueError("needle must not be empty")
+    if scan < 1:
+        raise ValueError(f"scan must be >= 1, got {scan}")
+    candidates = (
+        select(_messages.c.id, _messages.c.payload)
+        .where(*_matching(channel, since, until))
+        .order_by(_messages.c.id.desc())
+        # One row past the bound tells "exactly scan" apart from "more than scan".
+        .limit(scan + 1)
+        .execution_options(yield_per=200)
+    )
+    hits: list[int] = []
+    scanned = 0
+    complete = True
+    result = conn.execute(candidates)
+    try:
+        for row in result:
+            if scanned == scan:
+                complete = False
+                break
+            scanned += 1
+            # bytes(...): MySQL hands binary columns back as memoryview.
+            if needle in bytes(row.payload):
+                hits.append(row.id)
+    finally:
+        result.close()  # a streamed cursor left half-read would hold the connection
+    page = hits[offset : offset + limit]
+    rows = (
+        conn.execute(
+            select(_messages.c.id, _messages.c.channel, _messages.c.payload, _messages.c.created_at)
+            .where(_messages.c.id.in_(page))
+            .order_by(_messages.c.id.desc())
+        ).all()
+        if page
+        else []
+    )
+    return {
+        "messages": _message_dicts(rows),
+        "matches": len(hits),
+        "scanned": scanned,
+        "complete": complete,
+    }
