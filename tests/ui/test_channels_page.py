@@ -251,4 +251,7 @@ def test_long_filter_values_cannot_widen_the_page() -> None:
     css = (Path(render.__file__).parent / "static" / "style.css").read_text()
     assert ".channel-filters .filter-chip { max-width: 100%;" in css
     assert ".channel-filters .fsearch { flex-basis: 100%; }" in css  # own row below 640px
-    assert "width: min(17rem, calc(100vw - 2rem))" in css  # facet menus fit a 390px screen
+    assert "width: min(17rem, calc(100vw - 2rem))" in css  # the Channel menu fits 390px
+    # the Sent menu sits right of Channel, so it is only as wide as its three labels
+    assert ".channel-filters .facet-menu.narrow { width: max-content; min-width: 10rem;" in css
+    assert '<div class="facet-menu narrow">' in body

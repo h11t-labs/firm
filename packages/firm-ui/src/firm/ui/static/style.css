@@ -545,6 +545,8 @@ tbody th.secondary { color: var(--text-2); }
   width: min(17rem, calc(100vw - 2rem)); box-sizing: border-box; padding: .25rem;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: 0 12px 28px -12px color-mix(in oklab, black 45%, transparent); }
+/* The Sent menu holds three short labels and sits right of Channel, so it stays narrow. */
+.channel-filters .facet-menu.narrow { width: max-content; min-width: 10rem; max-width: calc(100vw - 2rem); }
 .channel-filters .facet-menu .dropdown-opt { gap: 1rem; padding: .45rem .6rem; font-size: var(--fs-sm); }
 .channel-filters .facet-menu .dropdown-opt .cut { min-width: 0; }
 .channel-filters .facet-head { margin: .35rem .6rem .25rem; font-size: var(--fs-xs); color: var(--text-3); }

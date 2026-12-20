@@ -39,7 +39,7 @@
 </div>
 </details>
 <details class="facet"><summary class="btn">Sent{{ icons.chevron }}</summary>
-<div class="facet-menu">
+<div class="facet-menu narrow">
 {% for o in sent_options %}<a class="dropdown-opt{{ " active" if o.active else "" }}" href="{{ o.href }}"{% if o.active %} aria-current="true"{% endif %}>{{ o.label }}{% if o.active %}{{ icons.check }}{% endif %}</a>{% endfor %}
 </div>
 </details>
