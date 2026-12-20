@@ -141,7 +141,7 @@ def test_close_releases_every_log(tmp_path) -> None:
     assert s3.closed and disposed
 
 
-def test_queue_overview_shows_the_log_that_needs_attention(tmp_path, monkeypatch) -> None:
+def test_home_names_the_log_that_needs_attention(tmp_path, monkeypatch) -> None:
     url = f"sqlite:///{tmp_path / 'app.db'}"
     engine = create_engine_for(url)
     queue_schema.create_all(engine)
@@ -157,11 +157,16 @@ def test_queue_overview_shows_the_log_that_needs_attention(tmp_path, monkeypatch
     monkeypatch.setattr(audit_queries, "verify_status_row", status_row)
     dash = build_dashboard(queue_url=url, audit_url=main, audit_logs={"billing": billing})
     try:
-        _, body, _ = _get(DashboardApp(dash), "/")
+        app = DashboardApp(dash)
+        _, home, _ = _get(app, "/")
+        _, queue, _ = _get(app, "/queue")
     finally:
         dash.close()
-    assert "integrity danger banner" in body
-    assert '<span class="integrity-log">billing</span>' in body
+    assert "<b>Audit · billing: integrity tampered</b>" in home
+    assert 'href="/audit/log/billing/overview">Open log</a>' in home
+    assert 'href="/audit/overview">Audit · Database</a>' in home
+    # the queue page carries no audit alarm of its own
+    assert "integrity" not in queue.lower()
 
 
 def test_cli_takes_named_logs(tmp_path, monkeypatch, capsys) -> None:

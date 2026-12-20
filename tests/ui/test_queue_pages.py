@@ -335,7 +335,7 @@ def test_bulk_actions_refuse_other_states_cross_origin_and_open_redirects(
 def test_overview_charts_finished_and_failed_jobs_per_hour(dashboard, runtime, seed) -> None:
     _failures(runtime)
     seed.finished()
-    _, body = _app_get(dashboard, "/")
+    _, body = _app_get(dashboard, "/queue")
     assert "<h2>Last 24 hours</h2>" in body
     assert '1 finished · <span class="text-danger">3 failed</span>' in body
     assert body.count('<i style="--h:') == 24  # one finished bar per hour

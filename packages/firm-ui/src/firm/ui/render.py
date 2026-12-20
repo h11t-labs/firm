@@ -53,7 +53,7 @@ class Urls:
 ROOT_URLS = Urls()  # the dashboard at the root of its own origin — the stdlib server's case
 
 _PART_NAV = {
-    "queue": ("Queue", "/"),
+    "queue": ("Queue", "/queue"),
     "cache": ("Cache", "/cache"),
     "channel": ("Channels", "/channels"),
     "audit": ("Audit", "/audit/overview"),
@@ -457,6 +457,8 @@ def _pagesize_options(current: int, href_for: Any) -> list[dict[str, Any]]:
 
 # The queue sub-nav's first entry: the overview, ahead of the per-state job lists.
 OVERVIEW = "overview"
+# The dashboard overview's "active part", so its header tab lights up.
+HOME = "home"
 
 # Display names for the storage backend a page reads, keyed by the dialect seam's ``name``.
 _BACKEND_LABELS = {"sqlite": "SQLite", "postgresql": "PostgreSQL", "mysql": "MySQL"}
@@ -492,6 +494,144 @@ def _error_view(error: str | None) -> dict[str, str] | None:
             }
     last = lines[-1].strip()
     return {"name": "", "message": last, "title": last}
+
+
+def home_page(
+    parts: list[str],
+    *,
+    queue: dict[str, Any] | None = None,
+    cache: dict[str, Any] | None = None,
+    channel: dict[str, Any] | None = None,
+    audit: list[dict[str, Any]] | None = None,
+    archive: bool = False,
+    refresh: int = 10,
+    request_path: str = "/",
+    theme: str = "system",
+    urls: Urls = ROOT_URLS,
+) -> str:
+    """The dashboard overview: what needs attention across every part that is on, then one row
+    per part, and per audit log, with its headline figures and a link into it.
+
+    ``queue`` holds ``counts``, ``queue_rows`` and ``processes`` (the queue overview's inputs);
+    ``cache`` is ``cache_stats``; ``channel`` is ``channel_stats`` plus ``last_at``; ``audit``
+    has one entry per log with its ``label``, ``tag``, ``base``, ``stats`` (``audit_stats``) and
+    ``integrity`` state. An audit log only lands under *Needs attention* when its integrity state
+    escalates (tampered, or a verify or sealer that stopped), the same rule the audit pages use."""
+    attention: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
+    if queue is not None:
+        counts = queue["counts"]
+        for item in _attention(urls, counts, queue["queue_rows"], queue["processes"]):
+            if str(item.get("href", "")).startswith("#"):  # an anchor on the queue page
+                item["href"] = Markup(urls.path("/queue") + item["href"])
+            attention.append(item)
+        failed = counts.get("failed", 0)
+        stale = sum(1 for p in queue["processes"] if not p["alive"])
+        paused = sum(1 for q in queue["queue_rows"] if q["paused"])
+        open_total = sum(counts.get(state, 0) for state in STATES if state != "finished")
+        issues = [
+            f"{_num(failed)} failed" if failed else "",
+            f"{_num(paused)} paused" if paused else "",
+            f"{_num(stale)} not reporting" if stale else "",
+        ]
+        rows.append(
+            {
+                "name": "Queue",
+                "tag": None,
+                "href": Markup(urls.path("/queue")),
+                "tone": "danger" if failed else ("warn" if paused or stale else "ok"),
+                "status": ", ".join(i for i in issues if i) or "Running",
+                "summary": f"{_num(open_total)} open jobs · {_num(len(queue['queue_rows']))} "
+                f"{'queue' if len(queue['queue_rows']) == 1 else 'queues'} · "
+                f"{_num(len(queue['processes']))} "
+                f"{'process' if len(queue['processes']) == 1 else 'processes'}",
+            }
+        )
+    if cache is not None:
+        rows.append(
+            {
+                "name": "Cache",
+                "tag": None,
+                "href": Markup(urls.path("/cache")),
+                "tone": "ok",
+                "status": "In use" if cache["entries"] else "Empty",
+                "summary": f"{_num(cache['entries'])} "
+                f"{'entry' if cache['entries'] == 1 else 'entries'} · about "
+                f"{_bytes(cache['estimated_size'])}",
+            }
+        )
+    if channel is not None:
+        last = f" · last {_reltime(channel['last_at'])}" if channel.get("last_at") else ""
+        rows.append(
+            {
+                "name": "Channels",
+                "tag": None,
+                "href": Markup(urls.path("/channels")),
+                "tone": "ok",
+                "status": "In use" if channel["messages"] else "Empty",
+                "summary": f"{_num(channel['messages'])} "
+                f"{'message' if channel['messages'] == 1 else 'messages'} on "
+                f"{_num(channel['channels'])} "
+                f"{'channel' if channel['channels'] == 1 else 'channels'}{last}",
+            }
+        )
+    logs = audit or []
+    for log in logs:
+        view = _integrity_view(urls, log["integrity"], log["base"])
+        assert view is not None
+        state = log["integrity"]
+        name = f"Audit · {log['label']}" if len(logs) > 1 else "Audit"
+        if view["escalate"]:
+            attention.append(
+                {
+                    "tone": "danger" if state.tone == "danger" else "warn",
+                    "first": state.state == "tampered",
+                    "title": f"{name}: integrity {view['word'].lower()}",
+                    "detail": view["headline"] or view["detail"],
+                    "action": "Open log",
+                    "href": Markup(urls.path(log["base"] + "/overview")),
+                }
+            )
+        stats = log["stats"]
+        last = f" · last {_reltime(stats['last_event_at'])}" if stats["last_event_at"] else ""
+        rows.append(
+            {
+                "name": name,
+                "tag": log["tag"],
+                "href": Markup(urls.path(log["base"] + "/overview")),
+                "tone": {"danger": "danger", "warn": "warn", "ok": "ok"}.get(state.tone, ""),
+                "status": f"Integrity: {view['word']}",
+                "summary": f"{_num(stats['events'])} "
+                f"{'event' if stats['events'] == 1 else 'events'}{last}",
+            }
+        )
+    if archive:
+        rows.append(
+            {
+                "name": "Audit archive",
+                "tag": "S3",
+                "href": Markup(urls.path("/audit/archive")),
+                "tone": "",
+                "status": "",
+                "summary": "Batches of archived audit events",
+            }
+        )
+    # Proven tampering leads, then the other alarms, then warnings; otherwise the parts' order.
+    order = {"danger": 1, "warn": 2}
+    attention.sort(key=lambda a: 0 if a.get("first") else order.get(a["tone"], 3))
+    return _render(
+        "home.html",
+        title="Overview",
+        part_count=len(parts),
+        parts=parts,
+        active_part=HOME,
+        refresh=refresh,
+        request_path=request_path,
+        theme=theme,
+        urls=urls,
+        attention=attention,
+        rows=rows,
+    )
 
 
 def _attention(
@@ -560,7 +700,7 @@ def _statenav_items(
     overview = {
         "label": "Overview",
         "state": None,
-        "url": Markup(urls.path("/")),
+        "url": Markup(urls.path("/queue")),
         "count": None,
         "active": active_state == OVERVIEW,
     }
@@ -580,7 +720,8 @@ def _statenav_items(
 
 
 def _header_tabs(urls: Urls, parts: list[str], active_part: str) -> list[dict[str, Any]]:
-    return [
+    """One tab per part, led by the dashboard overview when there is more than one part."""
+    tabs = [
         {
             "label": _PART_NAV[part][0],
             "href": urls.path(_PART_NAV[part][1]),
@@ -588,6 +729,9 @@ def _header_tabs(urls: Urls, parts: list[str], active_part: str) -> list[dict[st
         }
         for part in parts
     ]
+    if len(parts) > 1:
+        tabs.insert(0, {"label": "Overview", "href": urls.path("/"), "active": active_part == HOME})
+    return tabs
 
 
 def _refresh_label(refresh: int) -> str:
@@ -681,9 +825,6 @@ def overview_page(
     recurring: list[dict[str, Any]],
     *,
     hourly: list[dict[str, int]] | None = None,
-    integrity: IntegrityState | None = None,
-    integrity_base: str = "/audit",
-    integrity_log: str | None = None,
     backend: str | None = None,
     refresh: int = 5,
     request_path: str = "/",
@@ -691,12 +832,7 @@ def overview_page(
     urls: Urls = ROOT_URLS,
 ) -> str:
     """The queue overview. ``hourly`` (``firm.queue.queries.jobs_per_hour``) adds the per-hour
-    chart of finished and failed jobs beside the state bar. ``integrity`` is the audit log most in
-    need of attention; with several logs, ``integrity_log`` names it and ``integrity_base`` is
-    where its pages live."""
-    integrity_view = _integrity_view(urls, integrity, integrity_base)
-    if integrity_view is not None:
-        integrity_view["log"] = integrity_log
+    chart of finished and failed jobs beside the state bar."""
     # Finished jobs are history, not queue contents: the bar shows the open states only.
     segments = [
         {
@@ -717,7 +853,7 @@ def overview_page(
         task["schedule_desc"] = _describe_cron(task["schedule"]) or ""
     return _render(
         "overview.html",
-        title="Overview",
+        title="Queue",
         parts=parts,
         active_part="queue",
         refresh=refresh,
@@ -727,7 +863,6 @@ def overview_page(
         substate=OVERVIEW,
         substate_counts=counts,
         backend=backend,
-        integrity_view=integrity_view,
         attention=_attention(urls, counts, queue_rows, processes),
         segments=segments,
         open_total=sum(counts.get(state, 0) for state in STATES if state != "finished"),
@@ -2200,7 +2335,6 @@ def _integrity_view(
         "meaning": "",
         "findings": [],
         "next_step": None,
-        "log": None,
     }
 
     if state.state == "not_configured":

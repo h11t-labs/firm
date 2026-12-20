@@ -199,35 +199,47 @@ def test_render_tampered_escapes_affected_label(runtime) -> None:
     assert "&lt;script&gt;" in body
 
 
-# -- overview escalation (D23) -----------------------------------------------------------------
+# -- the dashboard overview: integrity escalates there, never onto the queue page ---------------
 
 
-def _overview_html(state) -> str:
-    return render.overview_page(["queue", "audit"], {}, [], [], [], integrity=state)
+def _home_html(state) -> str:
+    log = {
+        "label": "Database",
+        "tag": "SQLite",
+        "base": "/audit",
+        "stats": {"events": 3, "actions": 1, "last_event_at": None},
+        "integrity": state,
+    }
+    return render.home_page(["queue", "audit"], audit=[log])
 
 
-def test_overview_shows_tampered_banner(runtime) -> None:
-    body = _overview_html(_state(_status(outcome="tampered", tampered_count=1)))
-    assert "TAMPERED" in body
-    assert "integrity danger" in body
+def _attention(body: str) -> str:
+    start = body.find('<ul class="attn">')
+    return body[start : body.index("</ul>", start)] if start >= 0 else ""
 
 
-def test_overview_shows_amber_liveness(runtime) -> None:
+def test_home_lists_a_tampered_log_first_under_attention(runtime) -> None:
+    body = _home_html(_state(_status(outcome="tampered", tampered_count=1)))
+    items = _attention(body)
+    assert '<span class="dot danger"></span><div><b>Audit: integrity tampered</b>' in items
+    assert 'href="/audit/overview">Open log</a>' in items
+    assert 'class="integrity' not in body  # the banner itself stays on the audit pages
+    assert "Integrity: TAMPERED" in body
+
+
+def test_home_lists_amber_liveness(runtime) -> None:
     state = _state(_status(ran_at=NOW - timedelta(hours=30)), verify_max_age=24 * 3600.0)
-    body = _overview_html(state)
-    assert 'class="integrity warn"' in body
+    assert '<span class="dot warn"></span><div><b>Audit: integrity warning</b>' in _attention(
+        _home_html(state)
+    )
 
 
-def test_overview_hides_ok_strip(runtime) -> None:
-    body = _overview_html(_state(_status()))
-    assert "integrity" not in body  # the calm OK strip stays audit-only
+def test_home_keeps_calm_states_out_of_attention(runtime) -> None:
+    body = _home_html(_state(_status()))
+    assert _attention(body) == "" and "Nothing needs attention in any part." in body
+    assert "Integrity: OK" in body
 
 
-def test_overview_hides_non_liveness_verifier_warning(runtime) -> None:
-    body = _overview_html(_state(_status(outcome="warning", warning_count=2)))
-    assert 'class="integrity' not in body
-
-
-def test_overview_no_audit_part_renders_nothing_integrity(runtime) -> None:
-    body = render.overview_page(["queue"], {}, [], [], [], integrity=None)
-    assert 'class="integrity' not in body
+def test_home_keeps_a_non_liveness_verifier_warning_out_of_attention(runtime) -> None:
+    body = _home_html(_state(_status(outcome="warning", warning_count=2)))
+    assert _attention(body) == "" and "Integrity: Warning" in body

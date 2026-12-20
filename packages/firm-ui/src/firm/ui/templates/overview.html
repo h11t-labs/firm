@@ -1,9 +1,6 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="titlebar"><h1>Overview{% if backend %}<Tag text={{ backend }} />{% endif %}</h1></div>
-{# Integrity escalation (design D23): a TAMPERED or amber-liveness state surfaces here too, so the
-   alarm can't hide behind the audit tab; the calm OK strip stays audit-only. #}
-{% if integrity_view and integrity_view.escalate %}<Integrity view={{ integrity_view }} />{% endif %}
 <section>
 <div class="sec" style="margin-top:0"><h2>Needs attention</h2>{% if attention %}<span class="note">{{ attention | length }} {{ "item" if attention | length == 1 else "items" }}</span>{% endif %}</div>
 {% if attention %}

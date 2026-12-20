@@ -157,14 +157,14 @@ def test_queue_overview_and_jobs_list_share_one_refresh_setting(base_url, seed) 
 
 def test_overview_queue_name_links_to_filtered_jobs(base_url, seed) -> None:
     seed.ready(queue="mailers")
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
     assert 'href="/jobs?state=ready&queue=mailers"' in body
 
 
 def test_overview_recurring_schedule_shows_readable_description(base_url, seed) -> None:
     seed.recurring_task(key="auto-sync", schedule="*/10 * * * *")
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
     assert ">Every 10 minutes<" in body  # the description leads
     assert ">*/10 * * * *<" in body  # the raw expression still shows beneath it
@@ -173,7 +173,7 @@ def test_overview_recurring_schedule_shows_readable_description(base_url, seed) 
 def test_overview_recurring_unrecognized_schedule_shows_only_the_expression(base_url, seed) -> None:
     # a weekday range isn't one of the summarized shapes -- must not guess a description
     seed.recurring_task(key="weekdays", schedule="0 9 * * 1-5")
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
     assert '<span class="mono">0 9 * * 1-5</span>' in body
 
@@ -691,7 +691,7 @@ def test_audit_only_database_lands_on_audit(tmp_path) -> None:
 
 
 def test_overview_shows_refresh_control_with_default_interval(base_url) -> None:
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
     assert "auto-refresh 5s" in body
     assert 'action="/settings/refresh"' in body
@@ -705,7 +705,7 @@ def test_set_refresh_updates_cookie_and_meta_tag(base_url) -> None:
     assert headers["Location"] == "/"
     cookie = headers["Set-Cookie"].split(";")[0]
     assert cookie == "firm_refresh_queue=30"
-    _, body = _get_with_cookie(base_url + "/", cookie)
+    _, body = _get_with_cookie(base_url + "/queue", cookie)
     assert '<meta http-equiv="refresh" content="30">' in body
     assert "auto-refresh 30s" in body
 
@@ -714,7 +714,7 @@ def test_set_refresh_off_omits_meta_tag(base_url) -> None:
     fields = {"part": "queue", "seconds": "0", "return": "/"}
     _, headers = _post_form(base_url + "/settings/refresh", fields)
     cookie = headers["Set-Cookie"].split(";")[0]
-    _, body = _get_with_cookie(base_url + "/", cookie)
+    _, body = _get_with_cookie(base_url + "/queue", cookie)
     assert "<meta http-equiv=" not in body
     assert "auto-refresh off" in body
 

@@ -44,14 +44,19 @@ firm-ui --audit-url postgresql://db/audit \
 
 `--audit-log` takes a database URL; `--audit-s3-log` a log id in the `--audit-s3-bucket`. From
 Python, pass `build_dashboard(audit_logs={"billing": url_or_engine, "exports": s3_log})`. The
-Queue overview's integrity warning names the log that needs attention, so a tampered second log
-is not hidden behind a healthy first one. Every log is checked against the one `FIRM_AUDIT_KEY` of
+dashboard overview lists every log with its integrity state, so a tampered second log is not
+hidden behind a healthy first one. Every log is checked against the one `FIRM_AUDIT_KEY` of
 the dashboard process.
 
 It points at existing databases and buckets — it never creates or migrates a schema.
 
 ## What you get
 
+- **Overview** — with more than one part on, the root page gathers what needs attention in any
+  part (failed jobs, paused queues, processes that stopped reporting, an audit log whose
+  integrity is tampered or whose verify stopped) and lists each part, and each audit log, with its
+  headline figures. The queue overview itself moves to `/queue`; with only one part on, the root
+  leads straight to that part, as before.
 - **Queue** — job counts per state (ready / scheduled / blocked / claimed / failed / finished),
   per-queue size + latency with **pause/resume**, live worker/dispatcher processes (with a
   stale-heartbeat badge), and recurring schedules; jobs-by-state lists; and a job detail page with

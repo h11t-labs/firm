@@ -40,7 +40,7 @@ from .render import Urls
 # Per-page auto-refresh preference: one cookie per part, holding a value from
 # render.REFRESH_OPTIONS (seconds, or 0 for off). Unset -> the page's historical default, so
 # existing behaviour is unchanged until someone opens the control.
-_REFRESH_DEFAULTS = {"queue": 5, "cache": 10, "channel": 10, "audit": 10}
+_REFRESH_DEFAULTS = {"home": 10, "queue": 5, "cache": 10, "channel": 10, "audit": 10}
 _REFRESH_VALID = frozenset(secs for secs, _ in render.REFRESH_OPTIONS)
 # Colour theme preference: a single cookie (system / light / dark). Unset -> "system", i.e. follow
 # the OS via prefers-color-scheme, so existing behaviour is unchanged until someone picks a theme.
@@ -321,6 +321,14 @@ class _Handler:
             return self.urls.path("/")
         return return_to
 
+    def _queue_return(self, body: bytes) -> str:
+        """Where a pause/resume POST goes back to: the page that sent it when it says so (the
+        dashboard overview does), else the queue overview."""
+        fields = parse_qs(body.decode("utf-8"))
+        if fields.get("return"):
+            return self._return_to(fields)
+        return self.urls.path("/queue")
+
     def _set_refresh(self, fields: dict[str, list[str]]) -> UIResponse:
         """Handle a refresh-control POST: validate, set the cookie, and redirect back to the page
         the visitor was on."""
@@ -358,6 +366,8 @@ class _Handler:
         try:
             if path == "/":
                 return self._landing()
+            if path == "/queue" and dash.queue is not None:
+                return self._overview()
             if path == _STATIC_PATH:
                 return self._static_css()
             if path == "/jobs" and dash.queue is not None:
@@ -436,10 +446,10 @@ class _Handler:
                 return self._set_theme(parse_qs(body.decode("utf-8")))
             if (m := re.fullmatch(r"/queue/(.+)/pause", path)) and dash.queue is not None:
                 actions.pause(dash.queue, m.group(1))
-                return _redirect(self.urls.path("/"))
+                return _redirect(self._queue_return(body))
             if (m := re.fullmatch(r"/queue/(.+)/resume", path)) and dash.queue is not None:
                 actions.resume(dash.queue, m.group(1))
-                return _redirect(self.urls.path("/"))
+                return _redirect(self._queue_return(body))
             if (m := re.fullmatch(r"/job/(\d+)/retry", path)) and dash.queue is not None:
                 job_id = _parse_id(m.group(1))
                 if job_id is None:
@@ -466,22 +476,6 @@ class _Handler:
             return self._not_found()
         except Exception as exc:
             return self._server_error(exc)
-
-    def _worst_integrity(
-        self,
-    ) -> tuple[audit_queries.IntegrityState | None, AuditSource | None]:
-        """The integrity state the queue overview reports, with the log it belongs to: with
-        several logs, the one most in need of attention (tampered before a warning that
-        escalates), so a bad second log is never hidden behind a healthy first one."""
-        worst: tuple[audit_queries.IntegrityState | None, AuditSource | None] = (None, None)
-        rank = -1
-        for source in self.dash.audit_sources():
-            with self._audit_source(source) as (conn, queries):
-                state = self._integrity(conn, queries)
-            score = 2 if state.tone == "danger" else int(state.escalate)
-            if score > rank:
-                worst, rank = (state, source), score
-        return worst
 
     def _integrity(self, conn: Any, queries: Any = audit_queries) -> audit_queries.IntegrityState:
         """Derive the tamper-evidence panel's state from an audit source — a SQL connection with
@@ -563,7 +557,11 @@ class _Handler:
     # -- pages ---------------------------------------------------------------------------------
 
     def _landing(self) -> UIResponse:
+        """The root page: the dashboard overview when more than one part is on; with one part,
+        that part's own first page (the queue overview is served here as well as at /queue)."""
         dash = self.dash
+        if len(dash.parts) > 1:
+            return self._home()
         if dash.queue is not None:
             return self._overview()
         if dash.cache is not None:
@@ -574,13 +572,56 @@ class _Handler:
             return _redirect(self.urls.path("/audit/overview"))
         return _html(render.empty_page(dash.parts, theme=self._theme(), urls=self.urls))
 
+    def _home(self) -> UIResponse:
+        dash = self.dash
+        now = now_utc()
+        queue = cache = channel = None
+        if dash.queue is not None:
+            with dash.queue.engine.connect() as conn:
+                queue = {
+                    "counts": queue_queries.state_counts(conn),
+                    "queue_rows": queue_queries.queue_rows(conn, now),
+                    "processes": queue_queries.processes(conn, now),
+                }
+        if dash.cache is not None:
+            with dash.cache.connect() as conn:
+                cache = cache_queries.cache_stats(conn)
+        if dash.channel is not None:
+            with dash.channel.connect() as conn:
+                channel = {
+                    **channel_queries.channel_stats(conn),
+                    "last_at": channel_queries.channel_last_message_at(conn),
+                }
+        logs = []
+        for source in dash.audit_sources():
+            with self._audit_source(source) as (conn, queries):
+                logs.append(
+                    {
+                        "label": source.label,
+                        "tag": render.audit_source_tag(source),
+                        "base": source.base,
+                        "stats": queries.audit_stats(conn),
+                        "integrity": self._integrity(conn, queries),
+                    }
+                )
+        body = render.home_page(
+            dash.parts,
+            queue=queue,
+            cache=cache,
+            channel=channel,
+            audit=logs,
+            archive=dash.audit_archive is not None,
+            refresh=self._refresh_seconds("home"),
+            request_path=self.request.full_path,
+            theme=self._theme(),
+            urls=self.urls,
+        )
+        return _html(body)
+
     def _overview(self) -> UIResponse:
         dash = self.dash
         assert dash.queue is not None  # guarded by the route check before this is called
         now = now_utc()
-        # The integrity strip escalates onto the overview (D23) only when the audit part is
-        # present; its data lives in the audit database, so it needs its own connection.
-        integrity, integrity_source = self._worst_integrity()
         with dash.queue.engine.connect() as conn:
             body = render.overview_page(
                 dash.parts,
@@ -589,13 +630,6 @@ class _Handler:
                 queue_queries.processes(conn, now),
                 queue_queries.recurring(conn),
                 hourly=queue_queries.jobs_per_hour(conn, now),
-                integrity=integrity,
-                integrity_base=integrity_source.base if integrity_source else "/audit",
-                integrity_log=(
-                    integrity_source.label
-                    if integrity_source and len(dash.audit_sources()) > 1
-                    else None
-                ),
                 backend=render.backend_label(dash.queue.dialect.name),
                 refresh=self._refresh_seconds("queue"),
                 request_path=self.request.full_path,

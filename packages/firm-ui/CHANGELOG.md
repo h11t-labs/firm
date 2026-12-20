@@ -17,9 +17,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   ones tagged with their storage) plus the archive. A log URL without an audit table is an error.
   The Queue overview's integrity warning reports the log most in need of attention and names it.
   `Dashboard.audit_sources()` lists the logs.
+- A dashboard overview at `/` when more than one part is on: one *Needs attention* list across
+  all parts and a row per part and per audit log, with an Overview tab in the header.
 
 ### Changed
 
+- The queue overview moves from `/` to `/queue` (with one part on, `/` still shows it). It no
+  longer carries the audit integrity banner: an audit log that needs attention is listed on the
+  dashboard overview and keeps its banner on its own audit pages. Pause and resume now return to
+  `/queue`.
 - The queue tab is redesigned. The overview opens with **Needs attention** — failed jobs, paused
   queues and processes that stopped reporting, each with its action — and shows the open jobs as
   one proportional bar instead of a row of counters. Queues show how long their oldest job has

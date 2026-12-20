@@ -1,0 +1,25 @@
+{% extends "layout.html" %}
+{% block content %}
+{# The dashboard overview: every part that is on, at a glance. Alarms from any part, the audit
+   logs' integrity included, gather under "Needs attention"; each part's own page keeps its own. #}
+<div class="titlebar"><div><h1>Overview</h1><p class="lede">{{ part_count }} {{ "part" if part_count == 1 else "parts" }} on{% if attention %}, {{ attention | length }} {{ "item needs" if attention | length == 1 else "items need" }} attention{% else %}, nothing needs attention{% endif %}.</p></div></div>
+<section>
+<div class="sec" style="margin-top:0"><h2>Needs attention</h2>{% if attention %}<span class="note">{{ attention | length }} {{ "item" if attention | length == 1 else "items" }}</span>{% endif %}</div>
+{% if attention %}
+<ul class="attn">
+{% for a in attention %}
+<li><div class="what"><span class="dot {{ a.tone }}"></span><div><b>{{ a.title }}</b>{% if a.detail %} <span>· {{ a.detail }}</span>{% endif %}</div></div>
+{% if a.post %}<form class="inline" method="post" action="{{ a.post }}"><input type="hidden" name="return" value="{{ request_path }}"><button>{{ icons.play }}{{ a.action }}</button></form>{% else %}<a class="btn" href="{{ a.href }}">{{ a.action }}</a>{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p class="calm">Nothing needs attention in any part.</p>
+{% endif %}
+</section>
+<Section title="Parts" />
+<div class="tw"><table class="fixed parts"><thead><tr><th scope="col" style="width:28%">Part</th><th scope="col" style="width:26%">Status</th><th scope="col">Contents</th></tr></thead>
+<tbody>
+{% for r in rows %}<tr><th scope="row"><a href="{{ r.href }}">{{ r.name }}</a>{% if r.tag %}<Tag text={{ r.tag }} />{% endif %}</th><td><span class="status"><span class="dot {{ r.tone }}"></span>{{ r.status or "—" }}</span></td><td class="muted">{{ r.summary }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endblock %}
