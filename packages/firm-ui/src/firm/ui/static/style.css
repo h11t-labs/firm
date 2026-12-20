@@ -136,6 +136,17 @@ th { text-align: left; font-weight: 500; font-size: var(--fs-xs); color: var(--t
      padding: .45rem .6rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
 td, tbody th { padding: .6rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
 tr:hover td, tr:hover th[scope="row"] { background: var(--surface-2); }
+/* Edge cells have no side padding (text lines up with the page), so the hover tint is extended
+   into the wrapper's gutter instead of ending flush against the text. */
+tr:hover > td:first-child, tr:hover > th[scope="row"]:first-child {
+  box-shadow: calc(-1 * var(--row-bleed)) 0 0 var(--surface-2);
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+tr:hover > td:last-child {
+  box-shadow: var(--row-bleed) 0 0 var(--surface-2);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+tr:hover > td:only-child {
+  box-shadow: calc(-1 * var(--row-bleed)) 0 0 var(--surface-2), var(--row-bleed) 0 0 var(--surface-2);
+  border-radius: var(--radius-sm); }
 tbody th { font-weight: 400; font-size: var(--fs-md); color: var(--text); white-space: normal; }
 /* Rows sit flush with the page column: no boxes, only hairlines between rows. */
 th:first-child, td:first-child { padding-left: 0; } th:last-child, td:last-child { padding-right: 0; }
@@ -144,7 +155,8 @@ table.fixed { table-layout: fixed; }
 .cut { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* `position` makes .tw the containing block, so visually-hidden labels inside a wide table scroll
    with it instead of widening the page. */
-.tw { overflow-x: auto; position: relative; }
+.tw { overflow-x: auto; position: relative; --row-bleed: .75rem;
+      padding-inline: var(--row-bleed); margin-inline: calc(-1 * var(--row-bleed)); }
 .muted { color: var(--text-3); } .secondary { color: var(--text-2); }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-sm); }
 .tnum { font-variant-numeric: tabular-nums; }
@@ -505,6 +517,7 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
   /* A job becomes a block: class and error on top, meta on the left, 44px actions on the right. */
   table.jobs, table.jobs tbody, table.jobs td, table.jobs tbody th { display: block; }
   table.jobs thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.jobs tr:hover > * { background: none; box-shadow: none; }  /* stacked blocks: no row tint */
   table.jobs tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .75rem; align-items: center;
                   padding: .8rem 0; border-bottom: 1px solid var(--border); }
   table.jobs td, table.jobs tbody th { padding: 0; border: 0; }
