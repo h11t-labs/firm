@@ -3,18 +3,53 @@
 <div class="titlebar">
 <div>
 <h1>{{ state | capitalize }} jobs{% if backend %}<Tag text={{ backend }} />{% endif %}</h1>
-<p class="lede">{{ summary }}{% if queue %} <a class="filter-chip" href="{{ jobs_href(state) }}" title="Remove the queue filter">queue: {{ queue }}{{ icons.x }}</a>{% endif %}</p>
+<p class="lede">{{ summary }}</p>
 </div>
-{%- if state == "failed" and jobs %}
+{%- if bulk %}
+{# The checkboxes live in the table, whose rows hold their own forms; forms cannot nest, so the
+   rows and these buttons join the empty #bulk form through the form attribute. #}
+<div class="bulk-actions">
+<button class="danger" form="bulk" formaction="{{ bulk.discard }}" name="scope" value="selected"{{ confirm_click("Discard the selected failed jobs? This cannot be undone.") }}>Discard selected</button>
+<button form="bulk" formaction="{{ bulk.retry }}" name="scope" value="selected">Retry selected</button>
+{%- if filtered %}
+<button class="danger" form="bulk" formaction="{{ bulk.discard }}" name="scope" value="matching"{{ confirm_click("Discard all " ~ (total | num) ~ " matching failed jobs? This cannot be undone.") }}>Discard all {{ total | num }} matching</button>
+<button class="primary" form="bulk" formaction="{{ bulk.retry }}" name="scope" value="matching"{{ confirm_click("Retry all " ~ (total | num) ~ " matching failed jobs?") }}>{{ icons.retry }}Retry all {{ total | num }} matching</button>
+{%- else %}
 <form class="inline" method="post" action="{{ urls.prefix }}/failed/retry-all"{{ confirm("Retry all failed jobs?") }}><button class="primary">{{ icons.retry }}Retry all {{ counts.get("failed", 0) | num }}</button></form>
 {%- endif %}
 </div>
+{%- endif %}
+</div>
+{% if all_total %}
+<div class="fbar jobs-fbar">
+<form class="search" method="get" action="{{ search_action }}" role="search">
+{% for name, value in search_hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+<label><span class="sr">Search job class</span><input type="search" name="q" value="{{ filters.search or "" }}" placeholder="Search job class"></label>
+<button type="submit" class="sr">Search</button>
+</form>
+{% for f in facets %}
+<details class="facet"><summary class="btn">{{ f.label }}{{ icons.chevron }}</summary>
+<div class="facet-menu" role="list">
+<a role="listitem" href="{{ f.all_href }}"{% if not f.active %} aria-current="true"{% endif %}><span class="ck">{% if not f.active %}{{ icons.check }}{% endif %}</span><span class="name">All</span></a>
+{% for item in f["items"] %}
+{% if item.href %}<a role="listitem" href="{{ item.href }}"{% if item.active %} aria-current="true"{% endif %}>{% else %}<span role="listitem" aria-current="true">{% endif %}<span class="ck">{% if item.active %}{{ icons.check }}{% endif %}</span><span class="name{{ " mono" if f.key == "class_name" else "" }}" title="{{ item.name }}">{{ item.name }}</span>{% if item.count is not none %}<span class="n">{{ item.count | num }}</span>{% endif %}{% if item.href %}</a>{% else %}</span>{% endif %}
+{% endfor %}
+</div>
+</details>
+{% endfor %}
+{% for c in chips %}<a class="filter-chip" href="{{ c.href }}" title="Remove this filter"><span class="k">{{ c.label }}</span> {{ c.value }}{{ icons.x }}</a>{% endfor %}
+<span class="fbar-count">{% if filtered %}<b>{{ total | num }}</b> of {{ all_total | num }} {{ "job" if all_total == 1 else "jobs" }} · <a href="{{ clear_href }}">Clear filters</a>{% else %}<b>{{ total | num }}</b> {{ noun }}{% endif %}</span>
+</div>
+{% endif %}
 {% if jobs %}
-<div class="tw"><table class="fixed jobs"><thead><tr><th scope="col" style="width:{{ "46%" if state == "failed" else "44%" }}">{{ "Job and error" if state == "failed" else "Job" }}</th><th scope="col" style="width:18%">Queue</th>{% if state != "failed" %}<th scope="col" style="width:10%">Priority</th>{% endif %}<th scope="col" style="width:{{ "9%" if state == "failed" else "10%" }}">Attempts</th><th scope="col" style="width:{{ "11%" if state == "failed" else "18%" }}">{{ when_label }}</th>{% if state == "failed" %}<th scope="col" style="width:16%"><span class="sr">Actions</span></th>{% endif %}</tr></thead>
+{% if bulk %}
+<form id="bulk" method="post" action="{{ bulk.retry }}">{% for name, value in bulk.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}</form>
+{% endif %}
+<div class="tw"><table class="fixed jobs{{ " selectable" if bulk else "" }}"><thead><tr>{% if bulk %}<th scope="col" class="c-sel" style="width:4%"><span class="sr">Select</span></th>{% endif %}<th scope="col" style="width:{{ "45%" if state == "failed" else "44%" }}">{{ "Job and error" if state == "failed" else "Job" }}</th><th scope="col" style="width:{{ "16%" if state == "failed" else "18%" }}">Queue</th>{% if state != "failed" %}<th scope="col" style="width:10%">Priority</th>{% endif %}<th scope="col" style="width:{{ "9%" if state == "failed" else "10%" }}">Attempts</th><th scope="col" style="width:{{ "11%" if state == "failed" else "18%" }}">{{ when_label }}</th>{% if state == "failed" %}<th scope="col" style="width:15%"><span class="sr">Actions</span></th>{% endif %}</tr></thead>
 <tbody>
 {% for j in jobs %}
 {% set attempts = j.attempts or 0 %}
-<tr><th scope="row" class="c-main"><a class="mono cut" href="{{ urls.prefix }}/job/{{ j.id }}{% if queue %}?queue={{ queue | urlquote }}{% endif %}" title="{{ j.class_name }}">{{ j.class_name }}</a>{% if j.error_view %}<div class="err cut" title="{{ j.error_view.title }}">{% if j.error_view.name %}<b>{{ j.error_view.name }}</b> {% endif %}{{ j.error_view.message }}</div>{% endif %}</th>
+<tr>{% if bulk %}<td class="c-sel"><label class="sel"><input type="checkbox" name="job" value="{{ j.id }}" form="bulk"><span class="sr">Select job {{ j.id }}</span></label></td>{% endif %}<th scope="row" class="c-main"><a class="mono cut" href="{{ urls.prefix }}/job/{{ j.id }}{% if queue %}?queue={{ queue | urlquote }}{% endif %}" title="{{ j.class_name }}">{{ j.class_name }}</a>{% if j.error_view %}<div class="err cut" title="{{ j.error_view.title }}">{% if j.error_view.name %}<b>{{ j.error_view.name }}</b> {% endif %}{{ j.error_view.message }}</div>{% endif %}</th>
 <td class="c-meta"><a class="secondary cut" href="{{ jobs_href(state, j.queue_name) }}" title="{{ j.queue_name }}">{{ j.queue_name }}</a></td>
 {% if state != "failed" %}<td class="c-meta secondary tnum"><span class="lbl">priority </span>{{ j.priority }}</td>{% endif %}
 <td class="c-meta tnum">{% if attempts > 1 %}<span class="text-warn">{{ attempts }}</span>{% else %}{{ attempts }}{% endif %}<span class="lbl"> {{ "attempt" if attempts == 1 else "attempts" }}</span></td>
@@ -23,6 +58,8 @@
 {% endfor %}
 </tbody></table></div>
 <Pagination nav={{ pagination }} noun={{ noun }} sizes={{ pagesize }} per_page={{ per_page }} />
+{% elif filtered %}
+<Empty text="No jobs match these filters." />
 {% else %}
 <Empty text="No jobs in this state." />
 {% endif %}

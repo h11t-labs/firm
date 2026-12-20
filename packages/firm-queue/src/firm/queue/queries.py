@@ -12,10 +12,13 @@ rather than reaching the database.
 
 from __future__ import annotations
 
-from datetime import datetime
+import itertools
+import re
+from collections.abc import Collection
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, Select, case, func, or_, select, true
 from sqlalchemy.engine import Connection
 
 from . import schema
@@ -152,29 +155,95 @@ def jobs_by_state(
     """A page of jobs in one of :data:`STATES`, newest first (``scheduled`` runs due-first). Each
     dict carries the job columns plus ``ts``, that state's own timestamp; ``failed`` jobs also carry
     ``error``, the recorded traceback text. An unknown ``state`` is a ``ValueError``."""
-    _check_window(limit, offset)
+    return filtered_jobs(conn, state, queue=queue, limit=limit, offset=offset)
+
+
+def _check_state(state: str) -> None:
     if state not in STATES:
         raise ValueError(f"unknown state {state!r}; expected one of {', '.join(STATES)}")
-    cols = [_jobs.c.id, _jobs.c.queue_name, _jobs.c.class_name, _jobs.c.priority, _jobs.c.attempts]
+
+
+def _state_select(state: str, *cols: Any) -> Select[Any]:
+    """``SELECT cols`` over the jobs in ``state``: the jobs table alone for ``finished``, the
+    state's execution table joined to its jobs otherwise."""
     if state == "finished":
-        stmt = (
-            select(*cols, _jobs.c.finished_at.label("ts"))
-            .where(_jobs.c.finished_at.is_not(None))
-            .order_by(_jobs.c.finished_at.desc())
-        )
-    else:
-        table = _EXEC_TABLES[state]
-        ts = _STATE_TS[state]
-        order = ts.asc() if state == "scheduled" else _jobs.c.id.desc()
-        if state == "failed":
-            cols = [*cols, _failed.c.error.label("error")]
-        stmt = (
-            select(*cols, ts.label("ts"))
-            .select_from(table.join(_jobs, table.c.job_id == _jobs.c.id))
-            .order_by(order)
-        )
+        return select(*cols).select_from(_jobs).where(_jobs.c.finished_at.is_not(None))
+    table = _EXEC_TABLES[state]
+    return select(*cols).select_from(table.join(_jobs, table.c.job_id == _jobs.c.id))
+
+
+def exception_matches(name: str) -> ColumnElement[bool]:
+    """Whether a failed job's recorded traceback names the exception class ``name`` (the bare
+    class name, as :func:`failed_exceptions` reports it) at the start of a line, qualified or not.
+
+    A substring test, so it runs on every backend and keeps a filtered list, its count and its
+    pages consistent. It is an approximation in one direction: a chained traceback ("During
+    handling of the above exception...") also matches the class of an earlier exception in the
+    chain, not only the final one shown for the job."""
+    col = _failed.c.error
+    clauses: list[ColumnElement[bool]] = []
+    for end in (":", "\n"):
+        clauses.append(col.startswith(f"{name}{end}", autoescape=True))
+        for lead in ("\n", "."):
+            clauses.append(col.contains(f"{lead}{name}{end}", autoescape=True))
+    clauses.append(col == name)
+    return or_(*clauses)
+
+
+def _filtered(
+    stmt: Select[Any],
+    state: str,
+    *,
+    queue: str | None,
+    class_name: str | None,
+    exception: str | None,
+    search: str | None,
+) -> Select[Any]:
+    if exception is not None and state != "failed":
+        raise ValueError("the exception filter applies to failed jobs only")
     if queue is not None:
         stmt = stmt.where(_jobs.c.queue_name == queue)
+    if class_name is not None:
+        stmt = stmt.where(_jobs.c.class_name == class_name)
+    if exception is not None:
+        stmt = stmt.where(exception_matches(exception))
+    if search:
+        # Lower-cased on both sides so every backend agrees on case-insensitivity.
+        stmt = stmt.where(func.lower(_jobs.c.class_name).contains(search.lower(), autoescape=True))
+    return stmt
+
+
+def filtered_jobs(
+    conn: Connection,
+    state: str,
+    *,
+    queue: str | None = None,
+    class_name: str | None = None,
+    exception: str | None = None,
+    search: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Like :func:`jobs_by_state`, narrowed by any of: ``queue`` (exact name), ``class_name``
+    (exact job class), ``exception`` (failed jobs only: the exception class named in the
+    traceback, see :func:`exception_matches`) and ``search`` (a case-insensitive substring of the
+    job class). Rows come in the same order and shape as :func:`jobs_by_state`."""
+    _check_window(limit, offset)
+    _check_state(state)
+    cols = [_jobs.c.id, _jobs.c.queue_name, _jobs.c.class_name, _jobs.c.priority, _jobs.c.attempts]
+    if state == "finished":
+        stmt = _state_select(state, *cols, _jobs.c.finished_at.label("ts")).order_by(
+            _jobs.c.finished_at.desc()
+        )
+    else:
+        ts = _STATE_TS[state]
+        if state == "failed":
+            cols = [*cols, _failed.c.error.label("error")]
+        order = ts.asc() if state == "scheduled" else _jobs.c.id.desc()
+        stmt = _state_select(state, *cols, ts.label("ts")).order_by(order)
+    stmt = _filtered(
+        stmt, state, queue=queue, class_name=class_name, exception=exception, search=search
+    )
     rows = conn.execute(stmt.limit(limit).offset(offset)).all()
     jobs = [
         {
@@ -191,6 +260,176 @@ def jobs_by_state(
         for job, r in zip(jobs, rows, strict=True):
             job["error"] = r.error
     return jobs
+
+
+def count_jobs(
+    conn: Connection,
+    state: str,
+    *,
+    queue: str | None = None,
+    class_name: str | None = None,
+    exception: str | None = None,
+    search: str | None = None,
+) -> int:
+    """How many jobs :func:`filtered_jobs` would page through with the same filters."""
+    _check_state(state)
+    stmt = _filtered(
+        _state_select(state, func.count()),
+        state,
+        queue=queue,
+        class_name=class_name,
+        exception=exception,
+        search=search,
+    )
+    return conn.execute(stmt).scalar() or 0
+
+
+def job_ids(
+    conn: Connection,
+    state: str,
+    *,
+    queue: str | None = None,
+    class_name: str | None = None,
+    exception: str | None = None,
+    search: str | None = None,
+    among: Collection[int] | None = None,
+    after: int = 0,
+    limit: int = 500,
+) -> list[int]:
+    """Ids of jobs in ``state`` matching the :func:`filtered_jobs` filters, ascending and above
+    ``after``, at most ``limit`` of them; ``among`` further restricts them to the given ids.
+
+    Built for bulk actions: walk the matches by passing the last id back as ``after``, so jobs
+    an action leaves in place (a discard refused for a running job) are never revisited."""
+    _check_window(limit, 0)
+    _check_state(state)
+    stmt = _filtered(
+        _state_select(state, _jobs.c.id),
+        state,
+        queue=queue,
+        class_name=class_name,
+        exception=exception,
+        search=search,
+    ).where(_jobs.c.id > after)
+    if among is not None:
+        stmt = stmt.where(_jobs.c.id.in_(list(among)))
+    return [row[0] for row in conn.execute(stmt.order_by(_jobs.c.id).limit(limit))]
+
+
+def job_groups(
+    conn: Connection,
+    state: str,
+    by: str,
+    *,
+    queue: str | None = None,
+    class_name: str | None = None,
+    exception: str | None = None,
+    search: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """The jobs in ``state`` counted per ``by`` (``"queue"`` or ``"class"``), largest group first,
+    at most ``limit`` groups: ``[{"name": ..., "count": ...}]``. The :func:`filtered_jobs` filters
+    narrow the jobs counted, so a filter menu can show what each choice would leave."""
+    _check_window(limit, 0)
+    _check_state(state)
+    columns = {"queue": _jobs.c.queue_name, "class": _jobs.c.class_name}
+    if by not in columns:
+        raise ValueError(f"unknown grouping {by!r}; expected 'queue' or 'class'")
+    col = columns[by]
+    n = func.count().label("n")
+    stmt = _filtered(
+        _state_select(state, col.label("name"), n),
+        state,
+        queue=queue,
+        class_name=class_name,
+        exception=exception,
+        search=search,
+    )
+    rows = conn.execute(stmt.group_by(col).order_by(n.desc(), col).limit(limit))
+    return [{"name": r.name, "count": r.n} for r in rows]
+
+
+# The line a Python traceback ends on: ``module.Error: message`` or a bare ``Error``.
+_EXCEPTION_LINE = re.compile(r"(?P<name>(?:[A-Za-z_]\w*\.)*[A-Z]\w*)(?:: (?P<message>.*))?")
+
+
+def exception_name(error: str | None) -> str | None:
+    """The bare class name of the exception a recorded traceback ends with (``GatewayTimeout``
+    for ``app.errors.GatewayTimeout: ...``), or ``None`` when no unindented line looks like one."""
+    for line in reversed((error or "").splitlines()):
+        match = _EXCEPTION_LINE.fullmatch(line.rstrip())
+        if match is not None:
+            return match["name"].rsplit(".", 1)[-1]
+    return None
+
+
+def failed_exceptions(
+    conn: Connection,
+    *,
+    queue: str | None = None,
+    class_name: str | None = None,
+    search: str | None = None,
+    sample: int = 200,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """The exception classes failed jobs ended with, most frequent first:
+    ``[{"name": ..., "count": ...}]``.
+
+    The names come from the ``sample`` newest failed jobs (tracebacks are read and parsed with
+    :func:`exception_name`, so older, rarer errors may be missing); at most ``limit`` are kept.
+    Each count is then exact: one pass counts every failed job :func:`exception_matches` the
+    name, i.e. what filtering by it yields. The other filters narrow both steps."""
+    _check_window(sample, 0)
+    _check_window(limit, 0)
+    filters = {"queue": queue, "class_name": class_name, "exception": None, "search": search}
+    recent = _filtered(_state_select("failed", _failed.c.error), "failed", **filters).order_by(
+        _failed.c.job_id.desc()
+    )
+    seen: dict[str, int] = {}
+    for (error,) in conn.execute(recent.limit(sample)):
+        if (name := exception_name(error)) is not None:
+            seen[name] = seen.get(name, 0) + 1
+    names = sorted(seen, key=lambda name: (-seen[name], name))[:limit]
+    if not names:
+        return []
+    counts = [
+        func.coalesce(func.sum(case((exception_matches(name), 1), else_=0)), 0) for name in names
+    ]
+    row = conn.execute(_filtered(_state_select("failed", *counts), "failed", **filters)).one()
+    out = [{"name": name, "count": int(n)} for name, n in zip(names, row, strict=True)]
+    return sorted(out, key=lambda item: (-item["count"], item["name"]))
+
+
+def jobs_per_hour(conn: Connection, now: datetime, hours: int = 24) -> list[dict[str, int]]:
+    """Jobs that finished and jobs that failed in each of the last ``hours`` hours ending at
+    ``now``, oldest hour first: ``[{"finished": ..., "failed": ...}]``.
+
+    Counts what the tables hold now: finished jobs since cleared by retention, and failed jobs
+    since retried or discarded, are not counted. One query per table, each a range scan."""
+    if hours < 1:
+        raise ValueError(f"hours must be >= 1, got {hours}")
+    edges = [now - timedelta(hours=hours - i) for i in range(hours + 1)]
+
+    def buckets(col: Any) -> list[Any]:
+        return [
+            func.coalesce(
+                func.sum(
+                    case(
+                        # The newest hour takes everything up to "now" and the odd row past it.
+                        ((col >= lo) & ((col < hi) if i < hours - 1 else true()), 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            )
+            for i, (lo, hi) in enumerate(itertools.pairwise(edges))
+        ]
+
+    finished_at = _jobs.c.finished_at
+    finished = conn.execute(select(*buckets(finished_at)).where(finished_at >= edges[0])).one()
+    failed_at = _failed.c.created_at
+    failed = conn.execute(select(*buckets(failed_at)).where(failed_at >= edges[0])).one()
+    return [{"finished": int(f), "failed": int(x)} for f, x in zip(finished, failed, strict=True)]
 
 
 def job_detail(conn: Connection, job_id: int) -> dict[str, Any] | None:

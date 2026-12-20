@@ -17,6 +17,7 @@
 <p class="calm">Nothing needs attention: no failed jobs, no paused queues, every process is reporting.</p>
 {% endif %}
 </section>
+<div class="split overview-split">
 <section>
 <div class="sec"><h2>Jobs in the queue</h2><span class="note">{{ open_total | num }} open · <a href="{{ jobs_href("finished") }}">{{ counts.get("finished", 0) | num }} finished</a></span></div>
 <div class="statebar" aria-hidden="true">{% for s in segments %}{% if s.count %}<i class="{{ s.state }}" style="--n:{{ s.count }}"></i>{% endif %}{% endfor %}</div>
@@ -25,6 +26,14 @@
 {% endfor %}
 </div>
 </section>
+{% if hours %}
+<section>
+<div class="sec"><h2>Last {{ hours_span }} hours</h2><span class="note">{{ hours_finished | num }} finished · <span class="{{ "text-danger" if hours_failed else "" }}">{{ hours_failed | num }} failed</span></span></div>
+<div class="cols jobs-hours" role="img" aria-label="Jobs finished and failed per hour over the last {{ hours_span }} hours: {{ hours_finished | num }} finished, {{ hours_failed | num }} failed">{% for h in hours %}<span title="{{ h.title }}">{% if h.failed %}<i class="fail" style="--h:{{ h.fail }}%"></i>{% endif %}<i style="--h:{{ h.ok }}%"></i></span>{% endfor %}</div>
+<div class="cols-axis" aria-hidden="true"><span>{{ hours_span }}h ago</span><span>{{ hours_span // 2 }}h</span><span>now</span></div>
+</section>
+{% endif %}
+</div>
 <Section title="Queues" />
 {% if queue_rows %}
 <div class="tw"><table class="fixed" style="min-width:680px"><thead><tr><th scope="col" style="width:34%">Queue</th><th scope="col" style="width:28%">Ready</th><th scope="col" style="width:13%">Oldest waiting</th><th scope="col" style="width:11%">Status</th><th scope="col" style="width:14%"><span class="sr">Actions</span></th></tr></thead>

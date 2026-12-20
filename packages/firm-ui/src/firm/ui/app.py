@@ -362,7 +362,10 @@ class _Handler:
                 state = params.get("state", ["ready"])[0]
                 page = max(1, _to_int(params.get("page", ["1"])[0], 1))
                 return self._jobs(
-                    state, page, params.get("queue", [None])[0], params.get("per_page", [None])[0]
+                    state,
+                    page,
+                    params.get("per_page", [None])[0],
+                    self._job_filters(params, state),
                 )
             if (match := re.fullmatch(r"/job/(\d+)", path)) and dash.queue is not None:
                 job_id = _parse_id(match.group(1))
@@ -468,6 +471,8 @@ class _Handler:
                     return self._not_found()
                 actions.discard(dash.queue, job_id)
                 return _redirect(self.urls.path("/jobs?state=failed"))
+            if path in ("/jobs/retry", "/jobs/discard") and dash.queue is not None:
+                return self._bulk_jobs(path.rsplit("/", 1)[1], parse_qs(body.decode("utf-8")))
             if path == "/failed/retry-all" and dash.queue is not None:
                 actions.retry_all(dash.queue)
                 return _redirect(self.urls.path("/jobs?state=failed"))
@@ -557,6 +562,7 @@ class _Handler:
                 queue_queries.queue_rows(conn, now),
                 queue_queries.processes(conn, now),
                 queue_queries.recurring(conn),
+                hourly=queue_queries.jobs_per_hour(conn, now),
                 integrity=integrity,
                 backend=render.backend_label(dash.queue.dialect.name),
                 refresh=self._refresh_seconds("queue"),
@@ -566,18 +572,72 @@ class _Handler:
             )
         return _html(body)
 
-    def _jobs(self, state: str, page: int, queue: str | None, per_page: str | None) -> UIResponse:
+    @staticmethod
+    def _job_filters(params: dict[str, list[str]], state: str) -> dict[str, str | None]:
+        """A job list's filters from its query (or a bulk form's fields), keyed as the queue's
+        query functions take them; blank values are no filter, and the exception filter only
+        exists for failed jobs."""
+        filters: dict[str, str | None] = {
+            key: (params.get(param, [""])[0].strip() or None) for key, param in render.JOB_FILTERS
+        }
+        if state != "failed":
+            filters["exception"] = None
+        return filters
+
+    def _jobs(
+        self, state: str, page: int, per_page: str | None, filters: dict[str, str | None]
+    ) -> UIResponse:
         dash = self.dash
         assert dash.queue is not None
         if state not in queue_queries.STATES:
             state = "ready"
+            filters = {**filters, "exception": None}
         per_page_n = self._per_page(per_page, render.JOBS_DEFAULT_PER_PAGE)
+        queue = filters["queue"]
+        narrowed = any(value for key, value in filters.items() if key != "queue")
         with dash.queue.engine.connect() as conn:
+            # The state sub-nav keeps counting within the queue, as it always has.
             counts = queue_queries.state_counts(conn, queue=queue)
-            page = _clamp_page(page, counts.get(state, 0), per_page_n)
+            all_total = counts.get(state, 0)
+            if queue is not None:
+                all_total = queue_queries.count_jobs(conn, state)
+            total = (
+                queue_queries.count_jobs(conn, state, **filters)
+                if narrowed
+                else counts.get(state, 0)
+            )
+            page = _clamp_page(page, total, per_page_n)
             offset = (page - 1) * per_page_n
-            jobs = queue_queries.jobs_by_state(
-                conn, state, limit=per_page_n, offset=offset, queue=queue
+            jobs = queue_queries.filtered_jobs(
+                conn, state, limit=per_page_n, offset=offset, **filters
+            )
+            # Each menu counts within the other filters, so a choice shows what it would leave.
+            queue_menu = queue_queries.job_groups(
+                conn,
+                state,
+                "queue",
+                class_name=filters["class_name"],
+                exception=filters["exception"],
+                search=filters["search"],
+            )
+            class_menu = queue_queries.job_groups(
+                conn,
+                state,
+                "class",
+                queue=queue,
+                exception=filters["exception"],
+                search=filters["search"],
+                limit=25,
+            )
+            error_menu = (
+                queue_queries.failed_exceptions(
+                    conn,
+                    queue=filters["queue"],
+                    class_name=filters["class_name"],
+                    search=filters["search"],
+                )
+                if state == "failed"
+                else None
             )
         return _html(
             render.jobs_page(
@@ -587,7 +647,12 @@ class _Handler:
                 page,
                 per_page_n,
                 counts,
-                queue=queue,
+                filters=filters,
+                filtered_total=total,
+                all_total=all_total,
+                queue_menu=queue_menu,
+                class_menu=class_menu,
+                error_menu=error_menu,
                 backend=render.backend_label(dash.queue.dialect.name),
                 refresh=self._refresh_seconds("queue"),
                 request_path=self.request.full_path,
@@ -595,6 +660,55 @@ class _Handler:
                 urls=self.urls,
             )
         )
+
+    def _bulk_jobs(self, action: str, fields: dict[str, list[str]]) -> UIResponse:
+        """Retry or discard failed jobs from a list's bulk form: the ticked rows (``scope``
+        ``selected``) or every job the list's filters match (``matching``). Every write goes
+        through the queue's own one-job functions; the ids come from the queue's read queries,
+        so only jobs that are failed right now are touched."""
+        runtime = self.dash.queue
+        assert runtime is not None
+        if fields.get("state", [""])[0] != "failed":
+            return self.error("Bulk actions apply to failed jobs only.", 400)
+        act = actions.retry if action == "retry" else actions.discard
+        scope = fields.get("scope", ["selected"])[0]
+        if scope == "selected":
+            selected = {
+                job_id
+                for raw in fields.get("job", [])
+                if re.fullmatch(r"[0-9]+", raw) and (job_id := _parse_id(raw))
+            }
+            if selected:
+                with runtime.engine.connect() as conn:
+                    ids = queue_queries.job_ids(conn, "failed", among=selected, limit=len(selected))
+                for job_id in ids:
+                    act(runtime, job_id)
+        elif scope == "matching":
+            filters = self._job_filters(fields, "failed")
+            # Never let a lost filter widen "all matching" into every failed job.
+            if not any(filters.values()):
+                return self.error("Choose a filter before acting on all matching jobs.", 400)
+            after = 0
+            while True:
+                with runtime.engine.connect() as conn:
+                    ids = queue_queries.job_ids(
+                        conn,
+                        "failed",
+                        queue=filters["queue"],
+                        class_name=filters["class_name"],
+                        exception=filters["exception"],
+                        search=filters["search"],
+                        after=after,
+                    )
+                if not ids:
+                    break
+                for job_id in ids:
+                    act(runtime, job_id)
+                after = ids[-1]
+        else:
+            return self.error("Unknown bulk scope.", 400)
+        fallback = {"return": [self.urls.path("/jobs?state=failed")]}
+        return _redirect(self._return_to(fields if "return" in fields else fallback))
 
     def _job(self, job_id: int, queue: str | None) -> UIResponse:
         dash = self.dash
@@ -608,6 +722,7 @@ class _Handler:
                 dash.parts,
                 job,
                 queue=queue,
+                backend=render.backend_label(dash.queue.dialect.name),
                 theme=self._theme(),
                 request_path=self.request.full_path,
                 urls=self.urls,

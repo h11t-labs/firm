@@ -120,6 +120,12 @@ def _confirm(message: str) -> str:
     return f" onsubmit=\"return confirm('{message}')\""
 
 
+def _confirm_click(message: str) -> str:
+    """Like :func:`_confirm`, for one submit button of a form whose other buttons need no prompt
+    (the bulk form on a job list carries retry and discard). Same rule for ``message``."""
+    return f" onclick=\"return confirm('{message}')\""
+
+
 def _num(value: Any) -> str:
     # Plain (unescaped) text -- Jinja autoescapes it at the `{{ }}` call site.
     return f"{value:,}" if isinstance(value, int) else str(value)
@@ -253,6 +259,11 @@ def _jobs_href(urls: Urls, state: str, queue: str | None = None) -> str:
 JOBS_DEFAULT_PER_PAGE = 50
 
 
+# A job list's filters: the keyword each query function takes, and its URL parameter. ``queue``
+# keeps the parameter the dashboard has always linked with.
+JOB_FILTERS = (("queue", "queue"), ("class_name", "class"), ("exception", "error"), ("search", "q"))
+
+
 def _jobs_list_href(
     urls: Urls,
     state: str,
@@ -260,12 +271,16 @@ def _jobs_list_href(
     *,
     page: int = 1,
     per_page: int = JOBS_DEFAULT_PER_PAGE,
+    filters: dict[str, str | None] | None = None,
 ) -> str:
-    """Like :func:`_jobs_href`, but also carries this list's own page/page-size — kept separate
-    since switching state or queue is meant to land back on page 1 at the default size."""
+    """Like :func:`_jobs_href`, but also carries this list's own page/page-size and filters — kept
+    separate since switching state or queue is meant to land back on page 1 at the default size.
+    ``filters`` (keyed as in :data:`JOB_FILTERS`) wins over ``queue`` when both are given."""
     params = {"state": state}
-    if queue:
-        params["queue"] = queue
+    values = {"queue": queue, **(filters or {})}
+    for key, param in JOB_FILTERS:
+        if value := values.get(key):
+            params[param] = value
     if page > 1:
         params["page"] = str(page)
     if per_page != JOBS_DEFAULT_PER_PAGE:
@@ -308,6 +323,7 @@ _GLOBALS: dict[str, Any] = {
     "icons": {name: Markup(svg) for name, svg in _ICONS.items()},
     "favicon": _FAVICON,
     "confirm": lambda message: Markup(_confirm(message)),
+    "confirm_click": lambda message: Markup(_confirm_click(message)),
 }
 _ENV.globals.update(_GLOBALS)
 
@@ -664,6 +680,7 @@ def overview_page(
     processes: list[dict[str, Any]],
     recurring: list[dict[str, Any]],
     *,
+    hourly: list[dict[str, int]] | None = None,
     integrity: IntegrityState | None = None,
     backend: str | None = None,
     refresh: int = 5,
@@ -671,6 +688,8 @@ def overview_page(
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
+    """The queue overview. ``hourly`` (``firm.queue.queries.jobs_per_hour``) adds the per-hour
+    chart of finished and failed jobs beside the state bar."""
     # Finished jobs are history, not queue contents: the bar shows the open states only.
     segments = [
         {
@@ -711,7 +730,31 @@ def overview_page(
         queue_rows=queue_rows,
         processes=processes,
         recurring=recurring,
+        hours=_job_hour_columns(hourly) if hourly else None,
+        hours_span=len(hourly or ()),
+        hours_finished=sum(h["finished"] for h in hourly or ()),
+        hours_failed=sum(h["failed"] for h in hourly or ()),
     )
+
+
+def _job_hour_columns(hourly: list[dict[str, int]]) -> list[dict[str, Any]]:
+    """The overview's per-hour chart as data: each column's finished and failed heights as shares
+    of the busiest hour (both together), and the words its tooltip shows."""
+    peak = max((h["finished"] + h["failed"] for h in hourly), default=0) or 1
+    last = len(hourly) - 1
+    columns = []
+    for i, h in enumerate(hourly):
+        ago = last - i
+        when = "the last hour" if ago == 0 else f"{ago}h ago"
+        columns.append(
+            {
+                "ok": round(100 * h["finished"] / peak),
+                "fail": round(100 * h["failed"] / peak),
+                "failed": h["failed"],
+                "title": f"{when}: {_num(h['finished'])} finished, {_num(h['failed'])} failed",
+            }
+        )
+    return columns
 
 
 # What a job list's timestamp column means in each state.
@@ -725,6 +768,47 @@ _WHEN_LABELS = {
 }
 
 
+_FACET_LABELS = {"exception": "Error", "queue": "Queue", "class_name": "Class"}
+_CHIP_LABELS = {"queue": "queue", "class_name": "class", "exception": "error", "search": "search"}
+
+
+def _job_facets(
+    href_for: Any,
+    filters: dict[str, str | None],
+    menus: dict[str, list[dict[str, Any]] | None],
+) -> list[dict[str, Any]]:
+    """The filter menus above a job list, each a list of links that set that one filter (keeping
+    the others) with the count it would leave. The active value always appears, even when its
+    group fell outside the menu's top entries."""
+    facets = []
+    for key in ("exception", "queue", "class_name"):
+        groups = menus.get(key)
+        if groups is None:
+            continue
+        active = filters.get(key)
+        items = [
+            {
+                "name": g["name"],
+                "count": g["count"],
+                "active": g["name"] == active,
+                "href": Markup(href_for({**filters, key: g["name"]})),
+            }
+            for g in groups
+        ]
+        if active and not any(item["active"] for item in items):
+            items.insert(0, {"name": active, "count": None, "active": True, "href": None})
+        facets.append(
+            {
+                "key": key,
+                "label": _FACET_LABELS[key],
+                "items": items,
+                "all_href": Markup(href_for({**filters, key: None})),
+                "active": bool(active),
+            }
+        )
+    return facets
+
+
 def jobs_page(
     parts: list[str],
     state: str,
@@ -734,17 +818,67 @@ def jobs_page(
     counts: dict[str, int],
     *,
     queue: str | None = None,
+    filters: dict[str, str | None] | None = None,
+    filtered_total: int | None = None,
+    all_total: int | None = None,
+    queue_menu: list[dict[str, Any]] | None = None,
+    class_menu: list[dict[str, Any]] | None = None,
+    error_menu: list[dict[str, Any]] | None = None,
     backend: str | None = None,
     refresh: int = 5,
     request_path: str = "/jobs",
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
-    total = counts.get(state, 0)
+    """One state's job list. ``filters`` (keyed as in :data:`JOB_FILTERS`) narrow it to
+    ``filtered_total`` of ``all_total`` jobs; the ``*_menu`` groups (``{"name", "count"}``) fill
+    the filter bar's menus. Without them the page falls back to ``counts`` and the queue alone."""
+    filters = {key: None for key, _ in JOB_FILTERS} | {"queue": queue} | (filters or {})
+    if state != "failed":
+        filters["exception"] = None
+    queue = filters["queue"]
+    total = counts.get(state, 0) if filtered_total is None else filtered_total
+    if all_total is None:
+        all_total = total
+    filtered = any(filters.values())
     for job in jobs:
         job["error_view"] = _error_view(job.get("error"))
+
+    def href_for(new: dict[str, str | None], page: int = 1) -> str:
+        return _jobs_list_href(urls, state, None, page=page, per_page=per_page, filters=new)
+
     noun = f"{state} {'job' if total == 1 else 'jobs'}"
-    summary = f"{_num(total)} {noun}" + (" in this queue." if queue else ".")
+    summary = f"{_num(all_total)} {state} {'job' if all_total == 1 else 'jobs'}."
+    chips = [
+        {
+            "label": _CHIP_LABELS[key],
+            "value": value,
+            "href": Markup(href_for({**filters, key: None})),
+        }
+        for key, _ in JOB_FILTERS
+        if (value := filters.get(key))
+    ]
+    hidden = [
+        (param, value) for key, param in JOB_FILTERS if key != "search" and (value := filters[key])
+    ]
+    if per_page != JOBS_DEFAULT_PER_PAGE:
+        hidden.append(("per_page", str(per_page)))
+    menus = {
+        "queue": queue_menu,
+        "class_name": class_menu,
+        "exception": error_menu if state == "failed" else None,
+    }
+    bulk = None
+    if state == "failed" and jobs:
+        bulk = {
+            "retry": urls.path("/jobs/retry"),
+            "discard": urls.path("/jobs/discard"),
+            "fields": [
+                ("state", state),
+                *((param, value) for key, param in JOB_FILTERS if (value := filters[key])),
+                ("return", request_path),
+            ],
+        }
     return _render(
         "jobs.html",
         title=f"{state} jobs",
@@ -765,14 +899,20 @@ def jobs_page(
         summary=summary,
         when_label=_WHEN_LABELS.get(state, "When"),
         per_page=per_page,
-        pagination=_pagination(
-            page,
-            per_page,
-            total,
-            lambda n: _jobs_list_href(urls, state, queue, page=n, per_page=per_page),
-        ),
+        filters=filters,
+        filtered=filtered,
+        total=total,
+        all_total=all_total,
+        chips=chips,
+        facets=_job_facets(href_for, filters, menus),
+        search_action=urls.path("/jobs"),
+        search_hidden=[("state", state), *hidden],
+        clear_href=Markup(href_for({})),
+        bulk=bulk,
+        pagination=_pagination(page, per_page, total, lambda n: href_for(filters, page=n)),
         pagesize=_pagesize_options(
-            per_page, lambda n: _jobs_list_href(urls, state, queue, per_page=n)
+            per_page,
+            lambda n: _jobs_list_href(urls, state, None, per_page=n, filters=filters),
         ),
     )
 
@@ -782,6 +922,7 @@ def job_page(
     job: dict[str, Any],
     *,
     queue: str | None = None,
+    backend: str | None = None,
     theme: str = "system",
     request_path: str = "",
     urls: Urls = ROOT_URLS,
@@ -806,6 +947,8 @@ def job_page(
         queue=queue,
         job=job,
         cells=cells,
+        error_view=_error_view(job.get("error")),
+        backend=backend,
         theme=theme,
         request_path=request_path,
         urls=urls,
