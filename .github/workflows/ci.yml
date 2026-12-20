@@ -124,7 +124,7 @@ jobs:
     services:
       rustfs:
         # Pin the official multi-platform image; the entrypoint uses RUSTFS_VOLUMES.
-        image: rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+        image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
         env:
           RUSTFS_ACCESS_KEY: firm
           RUSTFS_SECRET_KEY: firm-test-secret

@@ -114,7 +114,7 @@ docker run -d --rm --name bb_rustfs \
   -e RUSTFS_ACCESS_KEY=firm -e RUSTFS_SECRET_KEY=firm-test-secret \
   -e RUSTFS_VOLUMES=/data -e RUSTFS_CONSOLE_ENABLE=false \
   -p 127.0.0.1:9000:9000 \
-  rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+  rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
 curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
   --max-time 2 --retry-max-time 60 http://localhost:9000/health/ready
 
