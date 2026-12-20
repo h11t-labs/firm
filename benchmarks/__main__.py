@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from time import perf_counter
 
 from . import workloads as work
 from .backend import open_backend
+from .pressure import boundaries, pressure
 
 
 def main() -> None:
@@ -36,7 +38,15 @@ def main() -> None:
         help="Run a tenfold concurrency burst on mixed cache traffic",
     )
     parser.add_argument("--soak", choices=("cache", "audit"), default="cache")
+    parser.add_argument("--audit-pressure", type=float, metavar="EVENTS_PER_SECOND")
+    parser.add_argument("--capacity", type=int, default=64)
+    parser.add_argument("--boundaries", action="store_true")
     args = parser.parse_args()
+    if args.capacity < 1 or (
+        args.audit_pressure is not None
+        and (not math.isfinite(args.audit_pressure) or args.audit_pressure <= 0)
+    ):
+        parser.error("positive finite rate and positive capacity required")
     if not (
         args.items > 0
         and args.preload >= 0
@@ -52,6 +62,14 @@ def main() -> None:
         m = b.metrics
         n = args.items
         payload = "x" * args.payload
+        if args.boundaries or args.audit_pressure:
+            m.labels = {"payload": args.payload}
+            if args.boundaries:
+                boundaries(b, payload)
+            if args.audit_pressure:
+                for workers in args.workers:
+                    pressure(b, payload, workers, n, args.audit_pressure, args.capacity)
+            return
         events = args.preload
         initial = b.storage()
         if events:

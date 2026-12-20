@@ -136,3 +136,18 @@ batch size 10. Run with the first command above. Each row is a separate phase.
 
 These values are a smoke sample on one host. Use the same starting size,
 hardware and sustained duration before comparing deployments.
+
+## Audit page closure and overload
+
+Run `python -m benchmarks --backend memory --boundaries --audit-pressure 500 --items 2000 --workers 1 4 16 --capacity 64`
+on a fresh fixture. The boundary phase isolates writes 255–257 and 511–513 with unique
+subjects, actors and correlations. The pressure phase schedules arrivals independently
+of completion. A full **generator** window rejects an arrival without calling Firm.
+Compare the requested rate against committed items/s, rejected arrivals, peak occupied
+slots and final drain seconds. Latency starts at the planned arrival. A new reader
+reconciles every acknowledged identity outside the timed interval. Each worker setting
+uses the same growing log. These are client-side admission measurements.
+
+Nightly and longer profiles include this workload. Weekly runs also exercise a separate
+30-minute audit soak. For overload tests repeat at twice and five times the measured
+sustainable rate. Keep a fixed payload and comparable hosts when comparing providers.

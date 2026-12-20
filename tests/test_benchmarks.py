@@ -60,3 +60,33 @@ def test_incomplete_prices_never_look_free():
     row = {"items": 100, "io": {"put_object": 100, "get_object": 50, "bytes_read": 2000}}
     assert cost(row, {"put_object": 0.01}) is None
     assert cost(row, {"put_object": 0.01, "get_object": 0.002}) == pytest.approx(11)
+
+
+def test_boundary_and_pressure(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmarks",
+            "--backend",
+            "memory",
+            "--boundaries",
+            "--audit-pressure",
+            "100000",
+            "--capacity",
+            "1",
+            "--workers",
+            "1",
+            "--items",
+            "20",
+        ],
+    )
+    main()
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["last"] for r in rows[:-1]] == [254, 255, 256, 257, 510, 511, 512, 513]
+    assert rows[2]["io"]["put_object"] > rows[1]["io"]["put_object"]
+    p = rows[-1]
+    assert p["peak_slots"] == 1
+    assert p["items"] == p["committed"] == p["ms"]["operation"]["samples"]
+    assert p["rejected"] + p["items"] == 20
+    assert "rejected" in table(rows, {})

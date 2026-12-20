@@ -51,6 +51,10 @@ def table(rows: list[dict[str, Any]], prices: dict[str, float]) -> str:
         estimate = cost(row, prices)
         speed = row["items_s"]
         phase = row["phase"]
+        if "first" in row:
+            phase += f" {row['first']}-{row['last']}"
+        if "rejected" in row:
+            phase += f" {row['target_rate']:g}/s ({row['rejected']} rejected)"
         if "read_pct" in row:
             phase += f" {row['read_pct']}% reads"
         if row.get("batch", 1) > 1:

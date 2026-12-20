@@ -23,6 +23,7 @@ run_case() {
 case "$profile" in
   smoke) run_case smoke --items 20 --workers 1 4 --maintenance --max-p99-ms 30000 ;;
   nightly|weekly|release)
+    run_case pressure --boundaries --audit-pressure 500 --capacity 64 --items 2000 --workers 1 4 16
     run_case baseline --items 200 --workers 1 4 16 64 --reads 100 90 50 0 --burst --maintenance
     if [[ $profile != nightly ]]; then
       run_case small --items 100 --workers 1 4 --payload 100 --batch 1
@@ -30,6 +31,7 @@ case "$profile" in
       run_case large --items 100 --workers 1 4 --payload 102400 --batch 10
       run_case backlog --items 100 --workers 1 4 --preload 10000
       if [[ $profile == weekly ]]; then
+        run_case auditsoak --soak audit --workers 4 --items 200 --duration 1800
         run_case soak --workers 4 --items 200 --duration 1800
       fi
     fi ;;

@@ -38,14 +38,14 @@ class Metrics:
             self.samples.setdefault(key, []).append(seconds * 1000)
 
     @contextmanager
-    def phase(self, name: str, items: int, **extra: Any) -> Generator[None]:
+    def phase(self, name: str, items: int, **extra: Any) -> Generator[dict[str, Any]]:
         self.samples = {}
         with self.lock:
             before = self.io.copy()
         cpu = process_time()
         start = perf_counter()
         try:
-            yield
+            yield extra
         except BaseException as exc:
             self.error(exc)
             raise
@@ -65,6 +65,7 @@ class Metrics:
                     for p in (50, 95, 99)
                 }
                 latency[key]["samples"] = len(ordered)
+            items = extra.get("committed", items)
             row = {
                 "backend": self.backend,
                 **self.labels,
