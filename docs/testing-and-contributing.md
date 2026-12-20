@@ -68,6 +68,32 @@ Notes:
 - **Offline dialect-compile** tests (`test_dialect_compile.py`) assert the DDL and `SKIP LOCKED` SQL
   render correctly for Postgres/MySQL with no live database.
 
+## Shared functional contracts
+
+The same 60 cases exercise SQLite and MemoryS3 by default. Set
+`FIRM_TEST_PG_URL`, `FIRM_TEST_MYSQL_URL` or `FIRM_TEST_S3_BUCKET` to add
+PostgreSQL, MySQL or an S3 provider. Use isolated test databases only.
+The fixtures recreate the tested module's tables and remove versions under a
+unique test prefix. Follow the RustFS setup below before using a live bucket.
+
+| Area | Shared cases | Coverage |
+|---|---:|---|
+| Cache | 24 | Reads, writes, misses, counters, multi-key operations |
+| Channels | 13 | Delivery, ordering, subscription boundaries, binary messages |
+| Audit | 17 | History, lookups, filters and argument validation |
+| Queue | 6 | Priority, pause, scheduling, retries, cron and group release |
+
+```bash
+uv run python -m pytest tests -m backend_contract
+uv run python -m pytest tests -m backend_contract -k live_s3
+```
+
+Select `-m backend_contract -k postgres` for the PostgreSQL suite with a configured database.
+The queue fixture adapts SQL enqueue, dispatch and worker entry points to
+the same test interface as S3. Assertions are shared. Migrations, SQL
+transactions, ETags, page rollover and provider failures have dedicated tests.
+Passing these contracts does not imply identical feature sets or costs.
+
 ## S3 scale and recovery tests
 
 The default suite checks request budgets on 513 items per module. For the opt-in

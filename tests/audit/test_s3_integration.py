@@ -23,25 +23,8 @@ STREAM = str(UUID(int=1))
 
 
 @pytest.fixture
-def live():
-    bucket = os.getenv("FIRM_TEST_S3_BUCKET")
-    # CI's live job sets this so a misconfiguration fails the run instead of skipping it green.
-    required = bool(os.getenv("FIRM_TEST_S3_REQUIRED"))
-    if not bucket:
-        message = "set FIRM_TEST_S3_BUCKET and SDK credentials for real provider tests"
-        if required:
-            pytest.fail(message)
-        pytest.skip(message)
-    if required:
-        import boto3
-    else:
-        boto3 = pytest.importorskip("boto3")
-    client = boto3.client(
-        "s3",
-        endpoint_url=os.getenv("FIRM_TEST_S3_ENDPOINT"),
-        region_name=os.getenv("AWS_REGION", "us-east-1"),
-    )
-    prefix = "firm-integration/" + str(uuid4())
+def live(live_s3):
+    client, bucket, prefix = live_s3
     logs: list[AuditLog] = []
 
     def make(**kwargs) -> AuditLog:
@@ -66,17 +49,6 @@ def live():
         for log in logs:
             log._stop_maintenance()
             log.storage.close()
-        # Delete only this fixture's objects/versions, never the supplied bucket.
-        for page in client.get_paginator("list_object_versions").paginate(
-            Bucket=bucket, Prefix=prefix
-        ):
-            objects = [
-                {"Key": obj["Key"], "VersionId": obj["VersionId"]}
-                for obj in page.get("Versions", []) + page.get("DeleteMarkers", [])
-            ]
-            if objects:
-                client.delete_objects(Bucket=bucket, Delete={"Objects": objects})
-        client.close()
 
 
 def test_live_concurrent_writers_and_retries(live):
