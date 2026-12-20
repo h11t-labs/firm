@@ -52,6 +52,7 @@ class Urls:
 ROOT_URLS = Urls()  # the dashboard at the root of its own origin — the stdlib server's case
 
 _PART_NAV = {
+    "s3": ("S3", "/s3"),
     "queue": ("Queue", "/"),
     "cache": ("Cache", "/cache"),
     "channel": ("Channels", "/channels"),
@@ -1489,4 +1490,23 @@ def error_page(
         message=message,
         theme=theme,
         urls=urls,
+    )
+
+
+def s3_page(
+    *, kind: str, sources: list[str], urls: Urls, page: dict[str, Any], **context: Any
+) -> str:
+    views = [
+        {"label": k.title(), "url": urls.path("/s3/" + k), "active": k == kind} for k in sources
+    ]
+    return _render(
+        "s3.html",
+        title="S3 · " + kind.title(),
+        active_part="s3",
+        subnav_items=views,
+        kind=kind,
+        urls=urls,
+        rows=page["rows"],
+        following=page["next"],
+        **context,
     )

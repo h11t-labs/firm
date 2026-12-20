@@ -261,3 +261,251 @@ def test_incompatible_jobs_are_rejected(client):
     ):
         queue.enqueue(task)
     assert not queue.run_once()
+
+
+def test_async_completion_and_failure(client):
+    seen, errors = [], []
+
+    @job(attempts=1)
+    async def perform(value):
+        import asyncio
+
+        await asyncio.sleep(0)
+        if not value:
+            raise ValueError("failed")
+        seen.append(value)
+
+    queue = S3Queue("b", client=client, on_error=errors.append)
+    queue.enqueue(perform, 1)
+    ident = queue.enqueue(perform, 0)
+    assert queue.run_once() and seen == [1]
+    assert queue.run_once() and isinstance(errors[0], ValueError)
+    assert ident in queue.failed()
+
+
+def test_expired_put_response_never_starts_handler(client):
+    seen = []
+    first, second = [S3Queue("b", client=client, lease_seconds=1) for _ in range(2)]
+    first.enqueue(job()(lambda: seen.append(1)))
+    swap = first.store.swap
+    with patch("firm.queue.s3.now_utc", return_value=now_utc()) as clock:
+
+        def delayed(*args, **kwargs):
+            result = swap(*args, **kwargs)
+            clock.return_value += timedelta(seconds=2)
+            assert second.run_once()
+            return result
+
+        with (
+            patch.object(first.store, "swap", delayed),
+            pytest.raises(ObjectConflict, match="expired"),
+        ):
+            first.run_once()
+    assert seen == [1] and first.claim() is None
+
+
+def test_bad_message_does_not_stall_topics(client):
+    import json
+
+    errors, seen = [], []
+    with (
+        S3Channel("b", client=client, on_error=errors.append) as channel,
+        patch.object(channel._listener, "start"),
+    ):
+        for topic in ("bad", "good"):
+            channel.subscribe(topic, seen.append)
+            channel.broadcast(topic, topic)
+        versions = client.objects["b", channel._topic("bad")]
+        doc = json.loads(versions[-1])
+        doc["messages"][0][2] = "!!!"
+        versions[-1] = json.dumps(doc).encode()
+        channel.broadcast("bad", "later")
+        assert channel._dispatch_new() == 2
+        assert channel._dispatch_new() == 0
+        assert sorted(seen) == [b"good", b"later"] and len(errors) == 1
+
+
+def test_unreadable_counter_never_reset(client):
+    original = S3Cache("b", client=client, encrypt_key=generate_key())
+    wrong = S3Cache("b", client=client, encrypt_key=generate_key())
+    original.set("counter", 77)
+    with pytest.raises(ValueError):
+        wrong.increment("counter")
+    assert original.get("counter") == 77
+
+
+def test_hidden_sdk_retry_is_not_replayed(client):
+    put = client.put_object
+
+    def retry(**kwargs):
+        try:
+            return put(**kwargs)
+        except TimeoutError:
+            return put(**kwargs)
+
+    with patch.object(client, "put_object", retry):
+        client.fail_after_put = True
+        cache = S3Cache("b", client=client)
+        assert cache.increment("a") == cache.get("a") == 1
+        client.fail_after_put = True
+        channel = S3Channel("b", client=client)
+        channel.broadcast("x", "once")
+        assert channel.inspect_page()["rows"][0]["sequence"] == 1
+        queue = S3Queue("b", client=client)
+
+        def replay(**kwargs):
+            client.fail_after_put = kwargs["Key"] == queue.key
+            return retry(**kwargs)
+
+        with patch.object(client, "put_object", replay):
+            assert queue.enqueue(job()(lambda: None)) == 1
+        assert len(queue.inspect_page()["rows"]) == 1
+
+
+def test_queue_rollover_and_restart(client):
+    queue = S3Queue("b", client=client)
+    task = job()(lambda data: None)
+    for i in range(130):
+        queue.enqueue(task, i)
+    urgent = job(priority=-1)(lambda data: None)
+    queue.enqueue(urgent, "important")
+    restarted = S3Queue("b", client=client)
+    with patch.object(restarted.store, "read", side_effect=AssertionError):
+        first = restarted.inspect_page(limit=3)
+        assert first["next"] == "129"
+        assert restarted.inspect_page(first["next"])["rows"][0]["id"] == 128
+    claim = restarted.claim()
+    assert claim.id == 131
+    restarted.acknowledge(claim)
+    assert restarted.claim().id == 1
+    assert b"important" not in client.objects["b", queue._page(queue.key, 1)][-1]
+
+
+def test_channel_rollover_trim_restart(client):
+    seen = []
+    with S3Channel("b", client=client) as channel, patch.object(channel._listener, "start"):
+        channel.subscribe("x", seen.append)
+        for i in range(130):
+            channel.broadcast("x", str(i))
+        assert channel._dispatch_new() == 130
+        assert list(map(int, seen)) == list(range(130))
+        with patch("firm.channel.s3.now_utc", return_value=now_utc() + timedelta(days=2)):
+            assert channel.trim() == 130
+        S3Channel("b", client=client).broadcast("x", "later")
+        assert channel._dispatch_new() == 1 and seen[-1] == b"later"
+
+
+def test_s3_dashboard_and_actions(client):
+    from firm.ui import build_dashboard
+    from firm.ui.app import DashboardApp, Headers, UIRequest
+
+    cache = S3Cache("b", client=client)
+    queue = S3Queue("b", client=client)
+    channel = S3Channel("b", client=client)
+    cache.set("a", "sensitive")
+    channel.broadcast("t", "sensitive")
+    queue.enqueue(job()(lambda value: None), "sensitive")
+    queue.fail(queue.claim())
+    dash = build_dashboard(queue_s3=queue, cache_s3=cache, channel_s3=channel)
+    app = DashboardApp(dash)
+
+    def request(method, path, **kwargs):
+        return app.handle(UIRequest(method, path, prefix="/ops", **kwargs))
+
+    assert dict(request("GET", "/").headers)["Location"] == "/ops/s3/queue"
+    for part in ("queue", "cache", "channels"):
+        response = request("GET", "/s3/" + part)
+        assert response.status == 200
+        assert b"/ops/s3/" in response.body and b"sensitive" not in response.body
+        assert request("GET", "/s3/" + part, query="cursor=../").status == 400
+    assert (
+        request(
+            "POST",
+            "/s3/cache/clear",
+            headers=Headers([("Host", "localhost"), ("Origin", "https://other.example")]),
+        ).status
+        == 403
+    )
+    assert cache.get("a") == "sensitive"
+    assert request("POST", "/s3/queue/1/retry").status == 303
+    assert request("POST", "/s3/queue/1/discard").status == 409
+    queue.fail(queue.claim())
+    assert request("POST", "/s3/queue/1/discard").status == 303 and not queue.failed()
+    assert request("POST", "/s3/cache/clear").status == 303 and not cache.exist("a")
+    with patch("firm.channel.s3.now_utc", return_value=now_utc() + timedelta(days=2)):
+        assert request("POST", "/s3/channels/trim").status == 303
+    assert channel.inspect_page()["rows"][0]["latest_page_messages"] == 0
+    dash.close()
+
+
+def test_s3_cli(client):
+    import json
+
+    from click.testing import CliRunner
+
+    from firm.cache.cli import main as cache
+    from firm.channel.cli import main as channel
+    from firm.queue.cli import main as queue
+    from firm.ui.cli import main as ui
+
+    with patch("boto3.client", return_value=client), patch.object(client, "close", create=True):
+        for command in (cache, channel, queue):
+            result = CliRunner().invoke(command, ["s3", "--bucket", "b", "stats"])
+            assert result.exit_code == 0, result.exception
+            assert json.loads(result.output) == {"rows": [], "next": ""}
+        with patch("firm.ui.cli.create_server") as server:
+            ui(["--queue-s3-bucket", "b", "--cache-s3-bucket", "b", "--channel-s3-bucket", "b"])
+            assert set(server.call_args.args[0].s3_sources) == {"queue", "cache", "channels"}
+
+
+def test_backlogs_larger_than_one_object(client):
+    data = "a" * (1024 * 1024)
+    task = job()(lambda _: None)
+    queue = S3Queue("b", client=client)
+    with (
+        S3Channel("b", client=client, auto_trim=False) as channel,
+        patch.object(channel._listener, "start"),
+    ):
+        received = []
+        channel.subscribe("x", lambda payload: received.append(len(payload)))
+        for _ in range(17):
+            queue.enqueue(task, data)
+            channel.broadcast("x", data)
+        assert len(queue.inspect_page()["rows"]) == 17
+        assert channel._dispatch_new() == 17
+        assert received == [len(data)] * 17
+        claim = queue.claim()
+        queue.renew(claim)
+        assert len(client.objects["b", queue.key][-1]) < 8192
+        queue.acknowledge(claim)
+
+
+def test_sdk_retry_after_intervening_writer_is_ambiguous(client):
+    from firm._core.s3.objects import UnknownWriteOutcome
+
+    cache = S3Cache("b", client=client)
+    put = client.put_object
+
+    def race(**kwargs):
+        put(**kwargs)
+        with patch.object(client, "put_object", put):
+            cache.increment("a")
+        exc = S3Error("PreconditionFailed")
+        exc.response["ResponseMetadata"] = {"RetryAttempts": 1}
+        raise exc
+
+    with patch.object(client, "put_object", race), pytest.raises(UnknownWriteOutcome):
+        cache.increment("a")
+    assert cache.get("a") == 2
+
+
+def test_scheduled_jobs_wake_up_without_a_metadata_change(client):
+    queue = S3Queue("b", client=client)
+    task = job()(lambda: None)
+    for _ in range(129):
+        queue.enqueue_in(timedelta(hours=1), task)
+    assert queue.claim() is None
+    with patch.object(queue.store, "read_tagged", wraps=queue.store.read_tagged) as reads:
+        assert queue.claim() is None and reads.call_count == 1
+    with patch("firm.queue.s3.now_utc", return_value=now_utc() + timedelta(hours=2)):
+        assert queue.claim().id == 1

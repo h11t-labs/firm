@@ -49,7 +49,7 @@ Each subscription starts at the last committed sequence on that topic. A backgro
 listener polls each subscribed topic every second by default. Callbacks receive bytes
 in commit order. Subscriber cursors live in memory. Restarting a subscriber does
 not replay messages and a subscriber that falls behind retention may miss messages.
-By default each broadcast drops expired messages for that topic. Call `trim("updates")`
+By default a broadcast trims the current page and at most one older page. Call `trim("updates")`
 for an idle topic or `trim()` to scan all topics. Empty topics retain their sequence.
 
 ## Queue
@@ -79,18 +79,54 @@ effects of a handler. Keep worker clocks synchronized. Reported exceptions use t
 job retry policy. Worker crashes allow redelivery without consuming a retry attempt.
 Use `failed()` to inspect exhausted jobs and `retry(id)` or `discard(id)` to resolve
 them. Successful jobs leave the queue immediately. Concurrency groups are rejected.
-Recurring scheduling, transactional SQL enqueue, results, SQL CLI and dashboard
-views are outside these adapters.
+Workers await async handlers. Call `run_once()` from a synchronous worker thread.
+Recurring scheduling, transactional SQL enqueue and results are outside these adapters.
+
+## Dashboard and CLI
+
+```bash
+pip install "firm-ui[s3]"
+firm-ui --queue-s3-bucket my-bucket --queue-s3-name reports --cache-s3-bucket my-bucket --cache-s3-max-age 3600 --channel-s3-bucket my-bucket --channel-trim-retention 300
+firm-queue s3 --bucket my-bucket --name reports stats
+firm-queue s3 --bucket my-bucket --name reports work --import myapp.jobs --once
+firm-cache s3 --bucket my-bucket --max-age 3600 stats
+firm-channel s3 --bucket my-bucket --retention 300 stats
+```
+
+Set `--s3-region` and `--s3-endpoint` on firm-ui, or `--region` and `--endpoint-url`
+on module commands. Override prefixes with `--queue-s3-prefix`, `--cache-s3-prefix`
+and `--channel-s3-prefix` (module commands use `--prefix`). Match retention settings
+to the application before using cleanup. Cache expiry defaults to two weeks and
+channel retention to one day. With the Python API pass configured instances as
+`build_dashboard(queue_s3=queue, cache_s3=cache, channel_s3=channel)`.
+The dashboard closes these adapters when closed.
+
+The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
+CLI `stats` returns the same metadata as JSON. Pass the next cursor to `stats --cursor`.
+Queue views read only metadata. Cache and channel views fetch one object per
+displayed key or topic, showing hashed identifiers and omitting payloads.
+A topic sequence is a high-water mark with possible gaps. Message counts cover
+only its latest page. Use queue `retry ID` or `discard ID` for failed jobs, cache
+`expire` or `clear`, and channel `trim` in the CLI or dashboard. Cleanup scans the
+entire selected namespace. Protect the dashboard with [authentication](ui.md).
+
 
 ## Limits and failure handling
 
-A topic window under `topics/v1/` or an entire named queue under `queues/v1/`
-occupies one object. **Use these adapters for small, low-rate workloads.**
-Polling reads the whole object. Each mutation rewrites it. The limit is 16 MiB
-per encoded object including JSON, base64 where applicable and reserved queue
-metadata. A full window or queue rejects new writes. Split traffic across topics
-or queues and remove failed jobs promptly. On versioned buckets configure lifecycle
-cleanup for noncurrent versions. Never expire active queue or topic objects.
+Topics and queues use `topics/v2/` and `queues/v2/` for the first page, with
+additional pages under `topics/v2-pages/` and `queues/v2-pages/`. This replaces
+the unreleased single-object prototype. Each page holds up to 128 sequence
+numbers. Topics can roll over sooner near 256 KiB. Each encoded object is
+limited to 16 MiB. Keep payloads small. A worker lists metadata pages to
+select by priority, reusing unchanged page candidates until the next due time.
+A new worker reads every active metadata page. Empty sealed pages retain
+zero-byte fences, so listing cost grows with history. Use low-rate workloads.
+
+Job arguments live in separate `arguments/v1/` objects. Acknowledgment and
+discard remove them after committing metadata. An interruption between writes
+can leave an unreferenced object. Do not expire these objects automatically.
+On versioned buckets configure lifecycle cleanup for noncurrent versions only.
+Grant ListBucket, GetObject and PutObject, plus DeleteObject for queue and cache.
 
 Require strong read-after-write consistency, conditional PUT with `If-Match` and
 `If-None-Match`, and conditional DELETE for the cache. Cleanup across keys needs LIST.

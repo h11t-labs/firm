@@ -58,11 +58,13 @@ class S3Cache(Documents):
             or datetime.fromisoformat(doc["created"]) >= now_utc() - timedelta(seconds=self.max_age)
         )
 
-    def _value(self, doc: Document) -> Any:
+    def _value(self, doc: Document, *, strict: bool = False) -> Any:
         if self._live(doc):
             try:
                 return self.coder.loads(b64decode(doc["value"], validate=True))
-            except Exception:
+            except Exception as exc:
+                if strict:
+                    raise ValueError("unreadable cache entry, refusing to overwrite") from exc
                 return _MISS
         return _MISS
 
@@ -95,7 +97,10 @@ class S3Cache(Documents):
     def fetch(
         self, key: str | bytes, default: Any, *, force: bool = False, skip_nil: bool = False
     ) -> Any:
-        if not force and (value := self._value(self._read(self._key(key))[0])) is not _MISS:
+        if (
+            not force
+            and (value := self._value(self._read(self._key(key))[0], strict=True)) is not _MISS
+        ):
             return value
         value = default() if callable(default) else default
         if not (skip_nil and value is None):
@@ -104,7 +109,7 @@ class S3Cache(Documents):
 
     def increment(self, key: str | bytes, by: int = 1) -> int:
         def add(doc: Document) -> tuple[bool, int]:
-            old = self._value(doc)
+            old = self._value(doc, strict=True)
             value = (0 if old is _MISS else int(old)) + by
             doc.update(
                 created=now_utc().isoformat(), value=b64encode(self.coder.dumps(value)).decode()
@@ -135,6 +140,22 @@ class S3Cache(Documents):
 
     def delete_multi(self, keys: Iterable[str | bytes]) -> int:
         return sum(self.delete(key) for key in keys)
+
+    def inspect_page(self, cursor: str = "", limit: int = 25) -> Document:
+        keys, following = self._directory(cursor, limit)
+        rows = []
+        for key in keys:
+            doc, _ = self._read(key)
+            if doc:
+                rows.append(
+                    {
+                        "key": key.removeprefix(self.root),
+                        "created": doc["created"],
+                        "state": "live" if self._live(doc) else "expired",
+                        "encoded_bytes": len(doc["value"]),
+                    }
+                )
+        return {"rows": rows, "next": following}
 
     def _sweep(self, expired_only: bool) -> int:
         removed = 0

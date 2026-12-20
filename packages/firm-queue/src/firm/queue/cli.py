@@ -12,7 +12,7 @@ import threading
 import time
 
 from .._core import process as process_registry
-from .._core.cli import db_option, require_click, require_url
+from .._core.cli import db_option, require_click, require_url, s3_group
 from .._core.config import Runtime
 from .._core.process import HeartbeatPoller, ProcessInfo
 from . import __version__
@@ -20,6 +20,7 @@ from .config import configure
 from .dispatcher import dispatch_once, run_maintenance
 from .hooks import HOOKS
 from .recovery import ReaperLoop, reap_dead_processes, recover_orphaned_claims
+from .s3 import S3Queue
 from .supervisor import (
     DispatcherConfig,
     ForkSupervisor,
@@ -185,6 +186,43 @@ def dispatch(database_url: str | None, imports: tuple[str, ...]) -> None:
 def maintenance(database_url: str | None, imports: tuple[str, ...]) -> None:
     runtime = _configure(database_url, imports)
     click.echo(f"promoted {run_maintenance(runtime)} blocked job(s)")
+
+
+s3 = s3_group(main, S3Queue, "firm-queue", click.option("--name", default="default"))
+
+
+@s3.command("work")
+@click.option("--import", "imports", multiple=True, required=True)
+@click.option("--once", is_flag=True)
+@click.pass_obj
+def s3_work(queue: S3Queue, imports: tuple[str, ...], once: bool) -> None:
+    import time
+
+    for module in imports:
+        importlib.import_module(module)
+    while True:
+        worked = queue.run_once()
+        if once:
+            return
+        if not worked:
+            time.sleep(1)
+
+
+@s3.command("retry")
+@click.argument("ident", type=click.IntRange(min=1))
+@click.pass_obj
+def s3_retry(queue: S3Queue, ident: int) -> None:
+    if not queue.retry(ident):
+        raise click.ClickException("Job is not failed")
+
+
+@s3.command("discard")
+@click.argument("ident", type=click.IntRange(min=1))
+@click.confirmation_option(prompt="Discard this failed job?")
+@click.pass_obj
+def s3_discard(queue: S3Queue, ident: int) -> None:
+    if not queue.discard(ident):
+        raise click.ClickException("Job is not failed")
 
 
 if __name__ == "__main__":  # pragma: no cover

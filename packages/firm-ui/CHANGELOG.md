@@ -6,7 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
-- Install `firm-ui[s3]` for the optional S3 audit and archive views.
+- Install `firm-ui[s3]` for S3 queue, cache, channel, audit and archive views. The S3 tab supports failed job retry and discard, cache cleanup and channel trimming.
 
 ### Added
 

@@ -14,7 +14,7 @@ from typing import Any
 from .._core.clock import now_utc
 from .._core.poller import InterruptiblePoller, default_on_error
 from .._core.s3.objects import digest
-from .._core.s3.state import Document, Documents
+from .._core.s3.state import PAGE_SIZE, Document, Paged, encode
 from .channel import ONE_DAY_SECONDS, Callback
 from .keys import normalize_channel
 
@@ -25,8 +25,8 @@ class _Subscription:
     cursor: int
 
 
-class S3Channel(Documents):
-    """One bounded window per topic. Full windows reject writes until space frees up."""
+class S3Channel(Paged):
+    """Ordered, independently retained message pages per topic."""
 
     def __init__(
         self,
@@ -69,36 +69,61 @@ class S3Channel(Documents):
         messages = doc.get("messages", [])
         doc["messages"] = [row for row in messages if row[1] >= cutoff]
         removed = len(messages) - len(doc["messages"])
+        if removed:
+            self._retire_if_empty(doc, "messages")
         return bool(removed), removed
+
+    def inspect_page(self, cursor: str = "", limit: int = 25) -> Document:
+        keys, following = self._directory(cursor, limit)
+        rows = []
+        for key in keys:
+            doc, _ = self._read(self._page(key, self._latest(key)))
+            messages = doc.get("messages", [])
+            rows.append(
+                {
+                    "topic": key.removeprefix(self.root),
+                    "sequence": doc.get("sequence", 0),
+                    "latest_page_messages": len(messages),
+                    "last_at": messages[-1][1] if messages else "—",
+                }
+            )
+        return {"rows": rows, "next": following}
 
     def trim(self, channel: str | bytes | None = None) -> int:
         """Keep the sequence even after the last message expires."""
-        if channel is not None:
-            return self._change(self._topic(channel), self._trim)
-        return sum(self._change(key, self._trim) for key in self.store.iter_keys(self.root))
+        topics = [self._topic(channel)] if channel is not None else self.store.iter_keys(self.root)
+        return sum(self._change(page, self._trim) for key in topics for page, _ in self._pages(key))
 
     def broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
         data = b64encode(payload.encode() if isinstance(payload, str) else payload).decode()
+        key = self._topic(channel)
 
-        def append(doc: Document) -> tuple[bool, None]:
+        def append(doc: Document, seq: int) -> bool:
+            messages = doc.setdefault("messages", [])
+            if messages and len(encode(messages)) + len(data) > 256 * 1024:
+                return False
+            messages.append([seq, now_utc().isoformat(timespec="microseconds"), data])
             if self.auto_trim:
                 self._trim(doc)
-            seq = doc.get("sequence", 0) + 1
-            doc["sequence"] = seq
-            doc.setdefault("messages", []).append(
-                [seq, now_utc().isoformat(timespec="microseconds"), data]
-            )
-            return True, None
+            return True
 
-        self._change(self._topic(channel), append)
+        seq = self._append(key, append)
         self._listener.wake()
+        # Sweep at most one older segment per broadcast. A maintenance
+        # failure after publication must not cause the producer to resend.
+        previous = (seq - 1) // PAGE_SIZE
+        if self.auto_trim and previous:
+            try:
+                self._change(self._page(key, seq % previous), self._trim)
+            except Exception as exc:
+                self._listener.report(exc)
 
     def subscribe(self, channel: str | bytes, callback: Callback) -> None:
         key = self._topic(channel)
         with self._lock:
             if self._closed:
                 raise RuntimeError("channel is closed")
-            doc, _ = self._read(key)
+            doc, _ = self._read(self._page(key, self._latest(key)))
             self._subscriptions.setdefault(key, []).append(
                 _Subscription(callback, doc.get("sequence", 0))
             )
@@ -125,24 +150,46 @@ class S3Channel(Documents):
             if self._listener.stopping:
                 break
             try:
-                doc, _ = self._read(key)
+                with self._lock:
+                    subs = self._subscriptions.get(key)
+                    if not subs:
+                        continue
+                    first = min(sub.cursor for sub in subs) // PAGE_SIZE
+                last = self._latest(key)
+                for number in range(first, last + 1):
+                    doc, _ = self._read(self._page(key, number))
+                    delivered += self._dispatch_page(key, doc)
             except Exception as exc:
                 self._listener.report(exc)
-                continue
-            for seq, _, payload in doc.get("messages", []):
-                with self._lock:
-                    targets = [sub for sub in self._subscriptions.get(key, []) if sub.cursor < seq]
-                    if not targets:
-                        continue
+        return delivered
+
+    def _dispatch_page(self, key: str, doc: Document) -> int:
+        delivered = 0
+        for seq, _, payload in doc.get("messages", []):
+            with self._lock:
+                targets = [sub for sub in self._subscriptions.get(key, []) if sub.cursor < seq]
+                if not targets:
+                    continue
+                try:
                     data = b64decode(payload, validate=True)
-                    for sub in targets:
-                        sub.cursor = seq
+                except (ValueError, TypeError) as exc:
+                    bad = exc
+                else:
+                    bad = None
                 for sub in targets:
-                    if self._listener.stopping:
-                        return delivered
-                    with contextlib.suppress(Exception):
-                        sub.callback(data)
-                    delivered += 1
+                    sub.cursor = seq
+            if bad is not None:
+                self._listener.report(bad)
+                continue
+            for sub in targets:
+                if self._listener.stopping:
+                    return delivered
+                with contextlib.suppress(Exception):
+                    sub.callback(data)
+                delivered += 1
+        with self._lock:
+            for sub in self._subscriptions.get(key, []):
+                sub.cursor = max(sub.cursor, doc.get("sequence", 0))
         return delivered
 
     def close(self) -> None:

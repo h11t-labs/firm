@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from .._core.cli import db_option, require_click, require_url
+from .._core.cli import db_option, require_click, require_url, s3_group
 from .._core.database import create_engine_for, dispose_engine, transaction
 from . import __version__, messages
 from .channel import Channel
+from .s3 import S3Channel
 
 click = require_click("channel")
 
@@ -53,6 +54,21 @@ def trim(database_url: str | None, retention: float, batch_size: int) -> None:
             click.echo(f"trimmed {channel.trim()} messages")
     finally:
         dispose_engine(engine)
+
+
+s3 = s3_group(
+    main,
+    S3Channel,
+    "firm-channel",
+    click.option("--retention", "message_retention", type=click.FloatRange(min=0), default=86400),
+)
+
+
+@s3.command("trim")
+@click.confirmation_option(prompt="Trim expired messages across all topics?")
+@click.pass_obj
+def s3_trim(channel: S3Channel) -> None:
+    click.echo(channel.trim())
 
 
 if __name__ == "__main__":  # pragma: no cover

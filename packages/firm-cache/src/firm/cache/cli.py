@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from .._core.cli import db_option, require_click, require_url
+from .._core.cli import db_option, require_click, require_url, s3_group
 from .._core.database import create_engine_for, dispose_engine, transaction
 from . import __version__
 from .estimate import entry_count, estimate_size
+from .s3 import S3Cache
 from .store import DEFAULT_MAX_SIZE, TWO_WEEKS_SECONDS, Cache
 
 click = require_click("cache")
@@ -75,6 +76,28 @@ def trim(
             click.echo(f"evicted {cache.expiry.run_once()} entries")
     finally:
         dispose_engine(engine)
+
+
+s3 = s3_group(
+    main,
+    S3Cache,
+    "firm-cache",
+    click.option("--max-age", type=click.FloatRange(min=0), default=1209600),
+)
+
+
+@s3.command("expire")
+@click.confirmation_option(prompt="Remove expired entries?")
+@click.pass_obj
+def s3_expire(cache: S3Cache) -> None:
+    click.echo(cache.expire())
+
+
+@s3.command("clear")
+@click.confirmation_option(prompt="Clear the entire S3 cache?")
+@click.pass_obj
+def s3_clear(cache: S3Cache) -> None:
+    click.echo(cache.clear())
 
 
 if __name__ == "__main__":  # pragma: no cover

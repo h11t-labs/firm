@@ -42,3 +42,30 @@ def require_url(database_url: str | None, env_var: str) -> str:
     if not url:
         raise click.UsageError(f"No database URL: pass --database-url or set {env_var}.")
     return url
+
+
+def s3_group(main: Any, factory: Any, prefix: str, *options: Any) -> Any:
+    """Register a module's explicitly selected S3 source and metadata command."""
+    import json
+
+    import click
+
+    @click.option("--bucket", required=True)
+    @click.option("--prefix", default=prefix, show_default=True)
+    @click.option("--region")
+    @click.option("--endpoint-url")
+    @click.pass_context
+    def connect(ctx: click.Context, **kwargs: Any) -> None:
+        ctx.obj = ctx.with_resource(factory(**kwargs))
+
+    for option in options:
+        connect = option(connect)
+    group = main.group("s3", help="Operate on an S3 backend without SQL.")(connect)
+
+    @group.command("stats", help="Show one page of metadata as JSON.")
+    @click.option("--cursor", default="")
+    @click.pass_obj
+    def stats(source: Any, cursor: str) -> None:
+        click.echo(json.dumps(source.inspect_page(cursor)))
+
+    return group

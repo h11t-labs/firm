@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> None:
         or args.audit_url
         or args.audit_s3_bucket
         or args.audit_archive_bucket
+        or args.queue_s3_bucket
+        or args.cache_s3_bucket
+        or args.channel_s3_bucket
     ):
         parser.error(
             "No database URL: pass --database-url (or a per-part --queue-url/--cache-url/"
@@ -52,6 +55,34 @@ def main(argv: list[str] | None = None) -> None:
             "FIRM_<MODULE>_DATABASE_URL variables)."
         )
 
+    from typing import Any
+
+    from firm.cache import S3Cache
+    from firm.channel import S3Channel
+    from firm.queue import S3Queue
+
+    options: dict[str, Any] = {"region": args.s3_region, "endpoint_url": args.s3_endpoint}
+    sources: dict[str, Any] = {}
+    if args.queue_s3_bucket:
+        sources["queue_s3"] = S3Queue(
+            args.queue_s3_bucket, prefix=args.queue_s3_prefix, name=args.queue_s3_name, **options
+        )
+    if args.cache_s3_bucket:
+        sources["cache_s3"] = S3Cache(
+            args.cache_s3_bucket,
+            prefix=args.cache_s3_prefix,
+            max_age=args.cache_s3_max_age,
+            **options,
+        )
+    if args.channel_s3_bucket:
+        sources["channel_s3"] = S3Channel(
+            args.channel_s3_bucket,
+            prefix=args.channel_s3_prefix,
+            message_retention=86400
+            if args.channel_trim_retention is None
+            else args.channel_trim_retention,
+            **options,
+        )
     audit_s3 = None
     if args.audit_s3_bucket:
         if not args.audit_s3_log_id:
@@ -89,6 +120,7 @@ def main(argv: list[str] | None = None) -> None:
             audit_url=args.audit_url,
             audit_s3=audit_s3,
             audit_archive=audit_archive,
+            **sources,
         )
     except DashboardConnectionError as exc:
         parser.error(str(exc))
@@ -218,6 +250,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Prompt for a password, print a hash for FIRM_UI_PASSWORD_HASH, and exit.",
     )
+    for module in ("queue", "cache", "channel"):
+        parser.add_argument(f"--{module}-s3-bucket")
+        parser.add_argument(f"--{module}-s3-prefix", default=f"firm-{module}")
+    parser.add_argument("--queue-s3-name", default="default")
+    parser.add_argument(
+        "--cache-s3-max-age",
+        type=float,
+        default=1209600,
+        help="Cache expiry in seconds, match your application.",
+    )
+    parser.add_argument("--s3-endpoint", help="Endpoint for queue, cache and channel")
+    parser.add_argument("--s3-region")
     return parser
 
 

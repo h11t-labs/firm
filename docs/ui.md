@@ -5,6 +5,10 @@ database — the **queue**, the **cache**, the **channel** (pub/sub) store, and 
 It's a stdlib HTTP server (Jinja2 for templates), and nothing else in firm imports it — it's a
 pure add-on you can ignore entirely.
 
+The [S3 backends](s3-backends.md#dashboard-and-cli) can run alongside SQL or on their own.
+Install `firm-ui[s3]` and select the backends explicitly with `--queue-s3-bucket`,
+`--cache-s3-bucket` and `--channel-s3-bucket`. Audit sources stay on the Audit tab.
+
 ## Run it
 
 ```bash

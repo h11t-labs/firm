@@ -72,6 +72,7 @@ class ObjectStore:
             raise ValueError("bucket and a nonempty, safe prefix are required")
         self.bucket = bucket
         self.prefix = prefix.strip("/") + "/"
+        self._single_attempt = total_attempts == 1
         self._owns_client = client is None
         if client is None:
             try:
@@ -248,6 +249,12 @@ class ObjectStore:
             )
         except Exception as exc:
             if error_code(exc) in {"PreconditionFailed", "ConditionalRequestConflict", "412"}:
+                metadata = getattr(exc, "response", {}).get("ResponseMetadata", {})
+                if self._single_attempt and metadata.get("RetryAttempts", 0):
+                    saved = self.read_tagged(key)
+                    if data and saved is not None and saved[0] == data:
+                        return True
+                    raise UnknownWriteOutcome(f"Ambiguous conditional write to {key}") from exc
                 return False
             raise
         return True

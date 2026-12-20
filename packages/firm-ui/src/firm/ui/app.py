@@ -38,7 +38,7 @@ from .render import Urls
 # Per-page auto-refresh preference: one cookie per part, holding a value from
 # render.REFRESH_OPTIONS (seconds, or 0 for off). Unset -> the page's historical default, so
 # existing behaviour is unchanged until someone opens the control.
-_REFRESH_DEFAULTS = {"queue": 5, "cache": 10, "channel": 10, "audit": 10}
+_REFRESH_DEFAULTS = {"queue": 5, "cache": 10, "channel": 10, "audit": 10, "s3": 0}
 _REFRESH_VALID = frozenset(secs for secs, _ in render.REFRESH_OPTIONS)
 # Colour theme preference: a single cookie (system / light / dark). Unset -> "system", i.e. follow
 # the OS via prefers-color-scheme, so existing behaviour is unchanged until someone picks a theme.
@@ -356,6 +356,10 @@ class _Handler:
         try:
             if path == "/":
                 return self._landing()
+            if path == "/s3" and dash.s3_sources:
+                return _redirect(self.urls.path("/s3/" + next(iter(dash.s3_sources))))
+            if path.startswith("/s3/"):
+                return self._s3(path[4:], params.get("cursor", [""])[0])
             if path == _STATIC_PATH:
                 return self._static_css()
             if path == "/jobs" and dash.queue is not None:
@@ -435,6 +439,22 @@ class _Handler:
         if not self._origin_ok():
             return self.error("Cross-origin POST rejected (CSRF guard).", 403)
         try:
+            if (
+                m := re.fullmatch(r"/s3/queue/([1-9][0-9]{0,18})/(retry|discard)", path)
+            ) and dash.queue_s3 is not None:
+                action = dash.queue_s3.retry if m[2] == "retry" else dash.queue_s3.discard
+                if not action(int(m[1])):
+                    return self.error("Job is no longer failed.", 409)
+                return _redirect(self.urls.path("/s3/queue"))
+            if path in ("/s3/cache/expire", "/s3/cache/clear") and dash.cache_s3 is not None:
+                if path.endswith("/expire"):
+                    dash.cache_s3.expire()
+                else:
+                    dash.cache_s3.clear()
+                return _redirect(self.urls.path("/s3/cache"))
+            if path == "/s3/channels/trim" and dash.channel_s3 is not None:
+                dash.channel_s3.trim()
+                return _redirect(self.urls.path("/s3/channels"))
             if path == "/settings/refresh":
                 return self._set_refresh(parse_qs(body.decode("utf-8")))
             if path == "/settings/theme":
@@ -523,9 +543,37 @@ class _Handler:
             return _redirect(self.urls.path("/cache"))
         if dash.channel is not None:
             return _redirect(self.urls.path("/channels"))
-        if dash.audit is not None:
+        if "audit" in dash.parts:
             return _redirect(self.urls.path("/audit"))
+        if dash.s3_sources:
+            return _redirect(self.urls.path("/s3/" + next(iter(dash.s3_sources))))
         return _html(render.empty_page(dash.parts, theme=self._theme(), urls=self.urls))
+
+    def _s3(self, kind: str, cursor: str) -> UIResponse:
+        sources = self.dash.s3_sources
+        source = sources.get(kind)
+        if source is None:
+            return self._not_found()
+        if cursor and not re.fullmatch(
+            "[1-9][0-9]{0,18}" if kind == "queue" else "[a-f0-9]{64}", cursor
+        ):
+            return self.error("Invalid S3 cursor.", 400)
+        return _html(
+            render.s3_page(
+                kind=kind,
+                parts=self.dash.parts,
+                sources=list(sources),
+                location=f"s3://{source.store.bucket}/{source.root}",
+                name=getattr(source, "name", ""),
+                retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
+                page=source.inspect_page(cursor),
+                cursor=cursor,
+                refresh=self._refresh_seconds("s3"),
+                request_path=self.request.full_path,
+                theme=self._theme(),
+                urls=self.urls,
+            )
+        )
 
     def _overview(self) -> UIResponse:
         dash = self.dash
