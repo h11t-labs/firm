@@ -85,7 +85,7 @@ def test_s3_page_is_the_audit_page_and_escapes(s3_dashboard_url):
     with urlopen(base + "/audit/s3") as response:
         body = response.read().decode()
     assert "&lt;script&gt;unsafe&lt;/script&gt;" in body and "<script>unsafe" not in body
-    assert '<div class="card"><div class="l">events</div><div class="n">1</div>' in body
+    assert "1 event across 1 action." in body and '<span class="tag">S3</span>' in body
     assert 'Source</span> <span class="source-word"' in body and ">S3<" in body
     assert 'action="/audit/s3"' in body and 'href="/audit/s3/1"' in body
     assert "sort=action" in body  # the same sortable columns
@@ -131,7 +131,7 @@ def test_s3_page_filters_sorts_and_pages_like_sql(tmp_path):
         ):
             assert ids(apps[1], "/audit/s3", query) == ids(apps[0], "/audit", query), query
         _, body = _get(apps[1], "/audit/s3", "action=invoice.sent")
-        assert "Showing 1-10 of 10" in body
+        assert "<b>1-10</b> of 10" in body
     finally:
         dash_s3.close()
         dash_sql.close()
@@ -165,7 +165,7 @@ def test_s3_only_audit_tab_lands_on_s3_with_its_query():
         assert response.status == 303
         assert dict(response.headers)["Location"] == "/ops/audit/s3?action=x"
         status, body = _get(DashboardApp(dash), "/audit/s3")
-        assert status == 200 and '<nav class="sub">' not in body
+        assert status == 200 and '<nav class="sub"' not in body
         assert "No audit events match." in body
     finally:
         dash.close()
@@ -235,7 +235,7 @@ def test_sql_only_audit_page_has_no_source_switcher(tmp_path):
     try:
         status, body = _get(DashboardApp(dash), "/audit")
         assert status == 200
-        assert '<nav class="sub">' not in body and "Read an archive" not in body
+        assert '<nav class="sub"' not in body and "Read an archive" not in body
     finally:
         dash.close()
 
@@ -259,13 +259,13 @@ def test_mounted_s3_routes_keep_prefix_theme_and_authentication():
         )
         assert response.status == 200
         body = response.body.decode()
-        assert '<html data-theme="dark">' in body
+        assert '<html lang="en" data-theme="dark">' in body
         assert 'href="/ops/audit/s3/30"' in body and 'action="/ops/audit/s3"' in body
         assert 'href="/ops/audit/archive">Archive<' in body
         match = re.search(r'href="/ops(/audit/s3)\?([^"]*page=2[^"]*)"', body)
         assert match is not None
         status, page_two = _get(app, match.group(1), html.unescape(match.group(2)), "/ops")
-        assert status == 200 and "Showing 26-30 of 30" in page_two
+        assert status == 200 and "<b>26-30</b> of 30" in page_two
         detail = app.handle(UIRequest("GET", "/audit/s3/1", prefix="/ops"))
         assert detail.status == 200 and 'href="/ops/audit/s3"' in detail.body.decode()
         response = app.handle(
@@ -304,9 +304,9 @@ def test_archive_batch_list_pages_and_flags_pending_batches():
 
 
 def _pager_links(body: str) -> dict[str, str]:
-    """The archive pager's links by label (First, ← Prev, Next →)."""
-    nav = body.split('<div class="pg-nav">', 1)[1].split("</div>", 1)[0]
-    links = re.findall(r'<a href="([^"]*)">([^<]*)</a>', nav)
+    """The archive pager's links by label (First, Previous, Next)."""
+    nav = body.split('<div class="pg-pages">', 1)[1].split("</nav>", 1)[0]
+    links = re.findall(r'<a class="pg step"[^>]*? href="([^"]*)">(?:<svg.*?</svg>)?(\w+)', nav)
     return {label: html.unescape(href) for href, label in links}
 
 
@@ -329,16 +329,16 @@ def test_archive_pager_walks_forward_and_back_under_a_prefix():
             return body, _pager_links(body), ids
 
         one, links1, ids1 = visit("/ops/audit/archive")
-        assert "Page 1<" in one and set(links1) == {"Next →"} and len(ids1) == 25
-        two, links2, ids2 = visit(links1["Next →"])
-        assert "Page 2<" in two and set(links2) == {"← Prev", "Next →"}
-        assert links2["← Prev"] == "/ops/audit/archive"  # Prev already is the first page
-        three, links3, ids3 = visit(links2["Next →"])
-        assert "Page 3<" in three and set(links3) == {"First", "← Prev"} and len(ids3) == 1
+        assert "Page 1<" in one and set(links1) == {"Next"} and len(ids1) == 25
+        two, links2, ids2 = visit(links1["Next"])
+        assert "Page 2<" in two and set(links2) == {"Previous", "Next"}
+        assert links2["Previous"] == "/ops/audit/archive"  # Prev already is the first page
+        three, links3, ids3 = visit(links2["Next"])
+        assert "Page 3<" in three and set(links3) == {"First", "Previous"} and len(ids3) == 1
         assert links3["First"] == "/ops/audit/archive"
-        back_two, links_back, ids_back = visit(links3["← Prev"])
+        back_two, links_back, ids_back = visit(links3["Previous"])
         assert "Page 2<" in back_two and ids_back == ids2 and links_back == links2
-        _, _, ids_first = visit(links_back["← Prev"])
+        _, _, ids_first = visit(links_back["Previous"])
         assert ids_first == ids1 and not set(ids1) & set(ids2) and not set(ids2) & set(ids3)
     finally:
         dash.close()
@@ -411,7 +411,7 @@ def test_archive_badge_requires_acknowledgement(tmp_path, s3):
                 worker.run_once(batch_size=1)
             assert 'title="Archived"' not in _get(app, base)[1]
             assert "Archived" not in _get(app, base + "/1")[1]
-            assert ">#1</a>" in _get(app, base, "show_archived=0")[1]
+            assert ">#1</span>" in _get(app, base, "show_archived=0")[1]
             worker.run_once(batch_size=1)
             assert _get(app, base)[1].count('title="Archived"') == 1
             assert "Archived" in _get(app, base + "/1")[1]
@@ -419,14 +419,14 @@ def test_archive_badge_requires_acknowledgement(tmp_path, s3):
             checkbox = 'type="checkbox" name="show_archived" value="1"'
             assert checkbox + " checked" in _get(app, base)[1]
             status, both = _get(app, base, "show_archived=1&show_archived=0")
-            assert status == 200 and ">#1</a>" in both and ">#2</a>" in both
+            assert status == 200 and ">#1</span>" in both and ">#2</span>" in both
             assert 'class="filter-actions"' in both
-            assert f'class="btn" href="{base}"' in both
+            assert f'<a href="{base}">Clear filters</a>' not in both  # both shown: no filter
             status, recent = _get(app, base, "show_archived=0")
-            assert status == 200 and ">#2</a>" in recent and ">#1</a>" not in recent
+            assert status == 200 and ">#2</span>" in recent and ">#1</span>" not in recent
             assert checkbox + ">" in recent
             assert "Hiding archived events checks archive membership" in recent
-            assert "show_archived=0&sort=id" in html.unescape(recent)
+            assert "show_archived=0&sort=action" in html.unescape(recent)
             assert "No audit events match" in _get(app, base, "show_archived=0&action=first")[1]
             assert _get(app, base, "show_archived=maybe")[0] == 400
         finally:

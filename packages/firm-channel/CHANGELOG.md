@@ -6,6 +6,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Added
+
+- `queries.channel_messages(conn, channel, limit, offset)` and
+  `queries.channel_message_count(conn, channel)`: one channel's buffered messages and how many
+  there are.
+- `queries.channel_hourly(conn, now, hours=24)`: messages buffered per hour, oldest hour first.
+- `queries.channel_last_message_at(conn)`: when the newest buffered message was written.
+- `queries.channel_filter_messages(conn, *, channel, since, until, limit, offset)` and
+  `queries.channel_filter_count(conn, *, channel, since, until)`: buffered messages narrowed to
+  one channel and/or a half-open `created_at` range (served by the existing indexes).
+- `queries.channel_search(conn, needle, *, channel, since, until, scan=1000, limit, offset)`:
+  messages whose payload contains `needle` (exact bytes). Payloads have no substring index, so it
+  reads only the newest `scan` messages that pass the other filters and reports `scanned` and
+  `complete` so callers can say how far it looked.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

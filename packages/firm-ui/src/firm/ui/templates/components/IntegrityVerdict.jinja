@@ -1,0 +1,20 @@
+{#def view, facts=None #}
+{# An audit log's verdict, the same on its overview and its event list. A state that asks for action
+   is the <Integrity/> banner; a calm one is plain text: shield and word at heading size, the facts
+   on one note line, then the sentence that says what the verdict covers. Every word comes from
+   `view`; `facts` lets the overview drop a fact it shows elsewhere. #}
+{% if view.layout == 'banner' %}
+<Integrity view={{ view }} />
+{% else %}
+{% set shown = view.facts if facts is none else facts %}
+<div class="verdict {{ view.strip_class }}">
+  <div class="verdict-head">
+    <span class="verdict-icon">{{ view.icon }}</span>
+    <h2><span class="integrity-label">Integrity</span> <span class="integrity-word">{{ view.word }}</span></h2>
+    {% if shown %}<span class="integrity-facts">{% for f in shown %}<span class="integrity-fact"><span class="fk">{{ f.label }}</span> <span class="fv">{{ f.value }}</span></span>{% endfor %}</span>
+    {% endif %}
+  </div>
+  {% if view.explain %}<p class="verdict-explain">{{ view.explain }}</p>{% endif %}
+  {% if view.detail %}<p class="verdict-detail">{{ view.detail }}</p>{% endif %}
+</div>
+{% endif %}

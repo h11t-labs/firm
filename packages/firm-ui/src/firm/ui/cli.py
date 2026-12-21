@@ -14,6 +14,7 @@ import argparse
 import getpass
 import ipaddress
 import os
+from typing import Any
 
 from . import __version__, auth
 from .auth import Authenticator
@@ -43,6 +44,8 @@ def main(argv: list[str] | None = None) -> None:
         or args.cache_url
         or args.channel_url
         or args.audit_url
+        or args.audit_log
+        or args.audit_s3_log
         or args.audit_s3_bucket
         or args.audit_archive_bucket
     ):
@@ -52,21 +55,35 @@ def main(argv: list[str] | None = None) -> None:
             "FIRM_<MODULE>_DATABASE_URL variables)."
         )
 
+    audit_logs: dict[str, Any] = {}
+    for name, url in _named(parser, args.audit_log, "--audit-log"):
+        audit_logs[name] = url
+    s3_named = _named(parser, args.audit_s3_log, "--audit-s3-log")
+    if s3_named and not args.audit_s3_bucket:
+        parser.error("--audit-s3-log needs --audit-s3-bucket")
     audit_s3 = None
     if args.audit_s3_bucket:
-        if not args.audit_s3_log_id:
-            parser.error("--audit-s3-log-id is required for S3 audit")
+        if not (args.audit_s3_log_id or s3_named):
+            parser.error("--audit-s3-log-id (or --audit-s3-log) is required for S3 audit")
         from firm.audit import AuditLog, S3Storage
 
-        audit_s3 = AuditLog(
-            storage=S3Storage(
-                args.audit_s3_bucket,
-                log_id=args.audit_s3_log_id,
-                prefix=args.audit_s3_prefix,
-                region=args.audit_s3_region,
-                endpoint_url=args.audit_s3_endpoint,
+        def s3_log(log_id: str) -> AuditLog:
+            return AuditLog(
+                storage=S3Storage(
+                    args.audit_s3_bucket,
+                    log_id=log_id,
+                    prefix=args.audit_s3_prefix,
+                    region=args.audit_s3_region,
+                    endpoint_url=args.audit_s3_endpoint,
+                )
             )
-        )
+
+        if args.audit_s3_log_id:
+            audit_s3 = s3_log(args.audit_s3_log_id)
+        for name, log_id in s3_named:
+            if name in audit_logs:
+                parser.error(f"audit log name {name!r} is used twice")
+            audit_logs[name] = s3_log(log_id)
     audit_archive = None
     if args.audit_archive_bucket:
         from firm.audit.archive import Archive
@@ -89,8 +106,9 @@ def main(argv: list[str] | None = None) -> None:
             audit_url=args.audit_url,
             audit_s3=audit_s3,
             audit_archive=audit_archive,
+            audit_logs=audit_logs,
         )
-    except DashboardConnectionError as exc:
+    except (DashboardConnectionError, ValueError) as exc:
         parser.error(str(exc))
     if not dashboard.parts:
         parser.error("No firm tables found at the given URL(s); nothing to show.")
@@ -114,6 +132,22 @@ def main(argv: list[str] | None = None) -> None:
         server.shutdown()
         server.server_close()
         dashboard.close()
+
+
+def _named(
+    parser: argparse.ArgumentParser, values: list[str] | None, flag: str
+) -> list[tuple[str, str]]:
+    """Split repeated ``NAME=VALUE`` options, refusing a missing ``=`` or a repeated name."""
+    pairs: list[tuple[str, str]] = []
+    for value in values or []:
+        name, sep, rest = value.partition("=")
+        if not sep or not name or not rest:
+            # The value may be a database URL with a password in it, so it is not echoed.
+            parser.error(f"{flag} takes NAME=VALUE")
+        if name in dict(pairs):
+            parser.error(f"audit log name {name!r} is used twice")
+        pairs.append((name, rest))
+    return pairs
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -154,6 +188,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Override the URL for the audit tab (or set FIRM_AUDIT_DATABASE_URL).",
     )
     parser.add_argument(
+        "--audit-log",
+        action="append",
+        metavar="NAME=URL",
+        help="Add a named audit log from another database; repeat for more. Its pages live "
+        "under /audit/log/NAME.",
+    )
+    parser.add_argument(
         "--audit-archive-bucket",
         default=os.getenv("FIRM_AUDIT_ARCHIVE_BUCKET"),
         help="Bucket holding audit archives; adds the archive view to the audit tab.",
@@ -172,6 +213,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--audit-s3-log-id",
         "--audit-s3-stream",
         default=os.getenv("FIRM_AUDIT_S3_LOG_ID") or os.getenv("FIRM_AUDIT_S3_STREAM"),
+    )
+    parser.add_argument(
+        "--audit-s3-log",
+        action="append",
+        metavar="NAME=LOG_ID",
+        help="Add a named S3 audit log from --audit-s3-bucket; repeat for more.",
     )
     parser.add_argument(
         "--audit-s3-prefix", default=os.getenv("FIRM_AUDIT_S3_PREFIX", "firm-audit")

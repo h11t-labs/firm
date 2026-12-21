@@ -59,13 +59,16 @@ def retry_failed(runtime: Runtime, job_id: int) -> bool:
         return True
 
 
-def discard_job(runtime: Runtime, job_id: int) -> bool:
+def discard_job(runtime: Runtime, job_id: int, *, only_failed: bool = False) -> bool:
     """Delete a job outright (FK cascade removes its execution rows); return whether it did.
 
     Refuses (returns ``False``) when the job is currently claimed — a running job can't be
     meaningfully discarded. If the job holds a concurrency slot (a ready execution with a
     ``concurrency_key``), the slot is handed to the next blocked job so a discard never
     strands blocked work until the semaphore-expiry failsafe.
+
+    ``only_failed`` also refuses a job that is not failed (any more), so a bulk discard of failed
+    jobs never deletes one that was retried in the meantime.
     """
     dialect = runtime.dialect
     with dialect.begin_claim_tx(runtime.engine) as conn:
@@ -83,6 +86,12 @@ def discard_job(runtime: Runtime, job_id: int) -> bool:
         ).first()
         if row is None:
             return False
+        if only_failed:
+            # Skip-locked, not waiting: a retry in progress holds the failed row and next needs
+            # the jobs row we hold. A row it holds is no longer ours to discard.
+            failed = select(_failed.c.id).where(_failed.c.job_id == job_id)
+            if conn.execute(dialect.with_skip_locked(failed)).first() is None:
+                return False
         # Take the ready row rather than doing a non-locking claimed-check: once we hold it, no
         # worker can claim it, so deleting it proves no worker can be (or become) running this
         # job. Take it without waiting, though: a claim in progress already holds it and next

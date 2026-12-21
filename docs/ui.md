@@ -32,25 +32,61 @@ firm-ui --audit-s3-bucket events --audit-s3-log-id LOG_UUID \
         --audit-archive-bucket cold
 ```
 
+An application with **several audit logs** (one per tenant or per domain, say) can show them all.
+Name each one; the Audit tab then gets a picker, and each log keeps its own overview, event list
+and detail pages under `/audit/log/NAME`:
+
+```bash
+firm-ui --audit-url postgresql://db/audit \
+        --audit-log billing=postgresql://db/billing_audit \
+        --audit-s3-bucket events --audit-s3-log exports=LOG_UUID
+```
+
+`--audit-log` takes a database URL; `--audit-s3-log` a log id in the `--audit-s3-bucket`. From
+Python, pass `build_dashboard(audit_logs={"billing": url_or_engine, "exports": s3_log})`. The
+dashboard overview lists every log with its integrity state, so a tampered second log is not
+hidden behind a healthy first one; the audit pages repeat those alarms above the picker, whichever
+log is open. Every log is checked against the one `FIRM_AUDIT_KEY` of
+the dashboard process.
+
 It points at existing databases and buckets — it never creates or migrates a schema.
 
 ## What you get
 
+- **Overview** — with more than one part on, the root page gathers what needs attention in any
+  part (failed jobs, paused queues, processes that stopped reporting, an audit log whose
+  integrity verdict is anything but calm, a part that cannot be read), each tagged with its part. Below it each part
+  gets a block in its own form: the queue's state bar and counts, the cache's space by key prefix,
+  the channels' messages per hour, and one row per audit log with its integrity verdict. A
+  *System* section at the bottom shows the installed firm versions with Python and SQLAlchemy,
+  each database (kind, version, host or SQLite file; never credentials) and S3 bucket in use,
+  whether every part's schema is at the head of its migrations (for a part behind, with the
+  `alembic -c alembic.<module>.ini upgrade head` to run in a source checkout; without one, see
+  [Migrations](deployment.md#migrations)), how people sign in, and whether `FIRM_AUDIT_KEY` is set
+  in the dashboard's own process. The
+  queue overview itself moves to `/queue`; with only one part on, the root leads straight to that
+  part, as before.
+- **Auto-refresh** — one setting for the whole dashboard (header menu, saved in a cookie;
+  10 seconds unless changed), so turning it off on one page turns it off everywhere.
+  The failed jobs list holds off while rows are ticked (this needs JavaScript).
 - **Queue** — job counts per state (ready / scheduled / blocked / claimed / failed / finished),
   per-queue size + latency with **pause/resume**, live worker/dispatcher processes (with a
-  stale-heartbeat badge), and recurring schedules; jobs-by-state lists; and a job detail page with
-  arguments, the full traceback, and **retry** / **discard** (plus retry-all). Auto-refreshes.
-- **Cache** — entry count, estimated total size, recent entries, and a **Clear all** action.
-- **Channels** — buffered-message count, distinct channels, the busiest channels, recent messages,
-  and a **Trim** action (deletes messages older than the retention; 1 day by default — pass
+  stale-heartbeat badge), and recurring schedules; jobs-by-state lists filterable by queue, class
+  and error, with **retry** / **discard** per row, for the selected rows or for every match; and a
+  job detail page with arguments and the full traceback.
+- **Cache** — entry count, estimated total size, where the space goes by key prefix, a sortable
+  entry list filterable by key, prefix, size and age, and a **Clear all** action.
+- **Channels** — messages per hour, the busiest channels, a message list filterable by channel,
+  time and payload, and a **Trim** action (deletes messages older than the retention; 1 day by default — pass
   `--channel-trim-retention SECONDS` to match your app's `Channel(message_retention=...)` so a
   click never deletes messages the app still keeps).
-- **Audit** — total event count, a search/feed over recorded events filterable by subject, actor,
-  action, and correlation id, and a detail page per event with the full (pretty-printed)
+- **Audit** — an overview per log (integrity verdict, events per day, the most recorded actions),
+  the recorded events filterable by time, subject, actor, action, related object and correlation
+  id, and a detail page per event with the full (pretty-printed)
   `data`/`changes`/`context` payloads. Read-only — there's no delete action in the dashboard;
   pruning is a deliberate CLI/cron operation, not a click away. An S3 audit log gets the same
   page, and an archive gets a page of batches, each opening as a verified batch of events; with
-  more than one configured, the tab has a Database / S3 / Archive switcher. Flags and paging:
+  more than one configured, the tab has a picker with one pill per log plus the archive. Flags and paging:
   [S3 & archives](audit/s3-and-archives.md#cli-and-dashboard).
 
 Queue actions reuse the library's own helpers (`queues.pause/resume`, `maintenance.retry_failed`),

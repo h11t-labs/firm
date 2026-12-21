@@ -145,3 +145,15 @@ def test_recurring_lists_registered_schedules(engine, seed) -> None:
         rows = queries.recurring(conn)
     assert [r["key"] for r in rows] == ["nightly"]
     assert rows[0]["schedule"] == "0 3 * * *"
+
+
+def test_jobs_by_state_failed_carries_the_error(engine, seed) -> None:
+    seed.ready()
+    failed_id = seed.failed(error="Traceback...\nValueError: nope")
+    with engine.connect() as conn:
+        failed = queries.jobs_by_state(conn, "failed")
+        ready = queries.jobs_by_state(conn, "ready")
+    assert [(row["id"], row["error"]) for row in failed] == [
+        (failed_id, "Traceback...\nValueError: nope")
+    ]
+    assert all("error" not in row for row in ready)  # only failed jobs have one
