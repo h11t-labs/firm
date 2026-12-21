@@ -164,3 +164,20 @@ def test_async_handler_and_paused_drain(worker):
     assert worker.drain(3) == 0 and not seen
     worker.set_paused(False)
     assert worker.drain(3) == 1 and seen == [7]
+
+
+def test_failure_after_await_retries(worker):
+    import asyncio
+
+    attempts = []
+
+    @job(attempts=2, backoff=0)
+    async def work():
+        await asyncio.sleep(0)
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("expected")
+
+    worker.enqueue(work)
+    assert worker.run_once() and worker.run_once() and not worker.run_once()
+    assert attempts == [1, 1]
