@@ -191,6 +191,9 @@ entire selected namespace. Protect the dashboard with [authentication](ui.md).
 
 ## Limits and failure handling
 
+Check the [million-item performance measurements](s3-performance.md) for request
+counts, transfer sizes, cold-start behavior and reproducible commands.
+
 Topics and queues use `topics/v2/` and `queues/v2/` for the first page, with
 additional pages under `topics/v2-pages/` and `queues/v2-pages/`. This replaces
 the unreleased single-object prototype. Each page holds up to 128 sequence

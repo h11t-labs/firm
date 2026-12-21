@@ -7,7 +7,7 @@ from sqlalchemy import delete, insert, select
 
 from firm._core.clock import now_utc
 from firm._core.database import create_engine_for, transaction
-from firm.cache import Cache, JSONCoder, schema
+from firm.cache import Cache, JSONCoder, S3Cache, schema
 from firm.cache.entries import compute_byte_size
 from firm.cache.estimate import entry_count
 from firm.cache.keys import key_hash, normalize_key
@@ -15,120 +15,130 @@ from firm.cache.keys import key_hash, normalize_key
 _entries = schema.entries
 
 
-def test_set_get_roundtrip(cache: Cache) -> None:
-    cache.set("a", {"x": 1})
-    assert cache.get("a") == {"x": 1}
-    assert cache.get("missing") is None
+@pytest.fixture
+def store(contract_backend):
+    if "bucket" in contract_backend:
+        source = S3Cache(**contract_backend, max_age=None)
+    else:
+        source = Cache(**contract_backend, max_age=None, max_size=None, auto_expire=False)
+    with source:
+        yield source
 
 
-def test_overwrite_updates_value(cache: Cache) -> None:
-    cache.set("a", 1)
-    cache.set("a", 2)
-    assert cache.get("a") == 2
+def test_set_get_roundtrip(store: Cache | S3Cache) -> None:
+    store.set("a", {"x": 1})
+    assert store.get("a") == {"x": 1}
+    assert store.get("missing") is None
 
 
-def test_set_with_unless_exist_does_not_overwrite(cache: Cache) -> None:
+def test_overwrite_updates_value(store: Cache | S3Cache) -> None:
+    store.set("a", 1)
+    store.set("a", 2)
+    assert store.get("a") == 2
+
+
+def test_set_with_unless_exist_does_not_overwrite(store: Cache | S3Cache) -> None:
     # upstream: solid_cache_test.rb::test_write_with_unless_exist
-    assert cache.set("foo", "bar", unless_exist=True) is True
+    assert store.set("foo", "bar", unless_exist=True) is True
     # second write must be rejected because the key already exists
-    assert cache.set("foo", "baz", unless_exist=True) is False
-    assert cache.get("foo") == "bar"
+    assert store.set("foo", "baz", unless_exist=True) is False
+    assert store.get("foo") == "bar"
 
 
-def test_delete(cache: Cache) -> None:
-    cache.set("a", 1)
-    assert cache.delete("a") is True
-    assert cache.get("a") is None
-    assert cache.delete("a") is False
+def test_delete(store: Cache | S3Cache) -> None:
+    store.set("a", 1)
+    assert store.delete("a") is True
+    assert store.get("a") is None
+    assert store.delete("a") is False
 
 
-def test_exist(cache: Cache) -> None:
-    assert cache.exist("a") is False
-    cache.set("a", 1)
-    assert cache.exist("a") is True
+def test_exist(store: Cache | S3Cache) -> None:
+    assert store.exist("a") is False
+    store.set("a", 1)
+    assert store.exist("a") is True
 
 
-def test_fetch_computes_once(cache: Cache) -> None:
+def test_fetch_computes_once(store: Cache | S3Cache) -> None:
     calls: list[int] = []
 
     def compute() -> int:
         calls.append(1)
         return 42
 
-    assert cache.fetch("a", compute) == 42
-    assert cache.fetch("a", compute) == 42
+    assert store.fetch("a", compute) == 42
+    assert store.fetch("a", compute) == 42
     assert len(calls) == 1
 
 
-def test_fetch_with_force_recomputes(cache: Cache) -> None:
+def test_fetch_with_force_recomputes(store: Cache | S3Cache) -> None:
     # upstream: cache_store_behavior.rb::test_fetch_with_forced_cache_miss
-    cache.set("foo", "original")
+    store.set("foo", "original")
     # force=True ignores the cached value, runs the block, and stores the new value
-    assert cache.fetch("foo", lambda: "recomputed", force=True) == "recomputed"
-    assert cache.get("foo") == "recomputed"
+    assert store.fetch("foo", lambda: "recomputed", force=True) == "recomputed"
+    assert store.get("foo") == "recomputed"
 
 
-def test_fetch_cache_miss_with_skip_nil(cache: Cache) -> None:
+def test_fetch_cache_miss_with_skip_nil(store: Cache | S3Cache) -> None:
     # upstream: cache_store_behavior.rb::test_fetch_cache_miss_with_skip_nil
     # block returns None and skip_nil=True, so nothing is stored for the key.
-    assert cache.fetch("foo", lambda: None, skip_nil=True) is None
-    assert cache.exist("foo") is False
+    assert store.fetch("foo", lambda: None, skip_nil=True) is None
+    assert store.exist("foo") is False
 
 
-def test_get_set_multi(cache: Cache) -> None:
-    cache.set_multi({"a": 1, "b": 2})
-    assert cache.get_multi(["a", "b", "c"]) == {"a": 1, "b": 2, "c": None}
+def test_get_set_multi(store: Cache | S3Cache) -> None:
+    store.set_multi({"a": 1, "b": 2})
+    assert store.get_multi(["a", "b", "c"]) == {"a": 1, "b": 2, "c": None}
 
 
-def test_fetch_multi_returns_cached_and_computed(cache: Cache) -> None:
+def test_fetch_multi_returns_cached_and_computed(store: Cache | S3Cache) -> None:
     # upstream: cache_store_behavior.rb::test_fetch_multi
     # fetch_multi reads the given keys, computes the misses via the block (passed the key),
     # writes the computed values back, and returns a mapping of every requested key.
-    cache.set("a", "ay")
+    store.set("a", "ay")
 
-    result = cache.fetch_multi(["a", "b", "c"], lambda key: key.upper())
+    result = store.fetch_multi(["a", "b", "c"], lambda key: key.upper())
 
     assert result == {"a": "ay", "b": "B", "c": "C"}
     # the computed misses were persisted
-    assert cache.get("b") == "B"
-    assert cache.get("c") == "C"
+    assert store.get("b") == "B"
+    assert store.get("c") == "C"
 
 
-def test_delete_multi_returns_count_deleted(cache: Cache) -> None:
+def test_delete_multi_returns_count_deleted(store: Cache | S3Cache) -> None:
     # upstream: cache_store_behavior.rb::test_delete_multi
-    cache.set("a", 1)
-    cache.set("b", 2)
+    store.set("a", 1)
+    store.set("b", 2)
 
     # only existing keys count toward the deleted total
-    assert cache.delete_multi(["a", "b", "c"]) == 2
-    assert cache.get("a") is None
-    assert cache.get("b") is None
+    assert store.delete_multi(["a", "b", "c"]) == 2
+    assert store.get("a") is None
+    assert store.get("b") is None
 
 
-def test_delete_multi_empty_list_returns_zero(cache: Cache) -> None:
+def test_delete_multi_empty_list_returns_zero(store: Cache | S3Cache) -> None:
     # upstream: cache_store_behavior.rb::test_delete_multi_empty_list
-    assert cache.delete_multi([]) == 0
+    assert store.delete_multi([]) == 0
 
 
-def test_increment_and_decrement(cache: Cache) -> None:
-    assert cache.increment("n") == 1
-    assert cache.increment("n", 5) == 6
-    assert cache.decrement("n", 2) == 4
-    assert cache.get("n") == 4
+def test_increment_and_decrement(store: Cache | S3Cache) -> None:
+    assert store.increment("n") == 1
+    assert store.increment("n", 5) == 6
+    assert store.decrement("n", 2) == 4
+    assert store.get("n") == 4
 
 
-def test_clear(cache: Cache) -> None:
-    cache.set("a", 1)
-    cache.set("b", 2)
-    cache.clear()
-    assert cache.get("a") is None
-    assert cache.get("b") is None
+def test_clear(store: Cache | S3Cache) -> None:
+    store.set("a", 1)
+    store.set("b", 2)
+    store.clear()
+    assert store.get("a") is None
+    assert store.get("b") is None
 
 
-def test_long_key_is_truncated_but_roundtrips(cache: Cache) -> None:
+def test_long_key_is_truncated_but_roundtrips(store: Cache | S3Cache) -> None:
     key = "k" * 5000
-    cache.set(key, "v")
-    assert cache.get(key) == "v"
+    store.set(key, "v")
+    assert store.get(key) == "v"
 
 
 def test_byte_size_includes_overhead(cache: Cache) -> None:
@@ -226,19 +236,19 @@ def test_key_hash_collision_read_guard(cache: Cache) -> None:
     assert cache.get(k2) is None
 
 
-def test_decrement_missing_key_returns_negative_one(cache: Cache) -> None:
+def test_decrement_missing_key_returns_negative_one(store: Cache | S3Cache) -> None:
     """Upstream: cache_increment_decrement_behavior.rb test_decrement. Decrementing an absent key
     starts from 0 -> returns -1."""
-    assert cache.decrement("nonexistent-counter") == -1
-    assert cache.get("nonexistent-counter") == -1
+    assert store.decrement("nonexistent-counter") == -1
+    assert store.get("nonexistent-counter") == -1
 
 
-def test_read_and_write_nil_then_fetch_does_not_recompute(cache: Cache) -> None:
+def test_read_and_write_nil_then_fetch_does_not_recompute(store: Cache | S3Cache) -> None:
     """Upstream: cache_store_behavior.rb :: read_and_write_nil + fetch_with_cached_nil.
     A stored None registers as present: exist() is True and fetch() returns the cached None
     WITHOUT recomputing (firm decides hit/miss on row presence, not on the value being non-None)."""
-    cache.set("nil-key", None)
-    assert cache.exist("nil-key") is True
+    store.set("nil-key", None)
+    assert store.exist("nil-key") is True
 
     calls: list[int] = []
 
@@ -246,22 +256,22 @@ def test_read_and_write_nil_then_fetch_does_not_recompute(cache: Cache) -> None:
         calls.append(1)
         return "recomputed"
 
-    result = cache.fetch("nil-key", recompute)
+    result = store.fetch("nil-key", recompute)
     assert calls == [], "fetch recomputed despite a cached None (treated the None as a miss)"
     assert result is None
 
 
-def test_read_and_write_false(cache: Cache) -> None:
+def test_read_and_write_false(store: Cache | S3Cache) -> None:
     """Upstream: cache_store_behavior.rb test_should_read_and_write_false. False is a real, stored
     value distinct from None/missing."""
-    cache.set("false-key", False)
-    assert cache.get("false-key") is False
-    assert cache.exist("false-key") is True
+    store.set("false-key", False)
+    assert store.get("false-key") is False
+    assert store.exist("false-key") is True
 
 
-def test_get_multi_empty_list_returns_empty(cache: Cache) -> None:
+def test_get_multi_empty_list_returns_empty(store: Cache | S3Cache) -> None:
     """Upstream: cache_store_behavior.rb test_read_multi_empty_list."""
-    assert cache.get_multi([]) == {}
+    assert store.get_multi([]) == {}
 
 
 def test_set_multi_empty_mapping_is_noop(cache: Cache) -> None:
@@ -271,26 +281,26 @@ def test_set_multi_empty_mapping_is_noop(cache: Cache) -> None:
         assert entry_count(conn) == 0
 
 
-def test_keys_are_case_sensitive(cache: Cache) -> None:
+def test_keys_are_case_sensitive(store: Cache | S3Cache) -> None:
     """Upstream: cache_store_behavior.rb test_keys_are_case_sensitive."""
-    cache.set("A", 1)
-    cache.set("a", 2)
-    assert cache.get("A") == 1
-    assert cache.get("a") == 2
+    store.set("A", 1)
+    store.set("a", 2)
+    assert store.get("A") == 1
+    assert store.get("a") == 2
 
 
-def test_blank_key(cache: Cache) -> None:
+def test_blank_key(store: Cache | S3Cache) -> None:
     """Upstream: cache_store_behavior.rb test_blank_key. An empty key works."""
-    cache.set("", "blank-value")
-    assert cache.get("") == "blank-value"
-    assert cache.exist("") is True
+    store.set("", "blank-value")
+    assert store.get("") == "blank-value"
+    assert store.exist("") is True
 
 
-def test_absurd_key_characters(cache: Cache) -> None:
+def test_absurd_key_characters(store: Cache | S3Cache) -> None:
     """Upstream: cache_store_behavior.rb test_absurd_key_characters. Binary / odd-byte keys work."""
     weird = b"\x00\x01\xfe\xff\n\t key with spaces \xc3\x28"
-    cache.set(weird, "weird-value")
-    assert cache.get(weird) == "weird-value"
+    store.set(weird, "weird-value")
+    assert store.get(weird) == "weird-value"
 
 
 def test_max_key_size_disabled_short_key_not_truncated(cache: Cache) -> None:
@@ -304,3 +314,40 @@ def test_max_key_size_disabled_short_key_not_truncated(cache: Cache) -> None:
             select(_entries.c.key).where(_entries.c.key_hash == key_hash(normalize_key(key)))
         ).scalar()
     assert bytes(stored) == key.encode("utf-8")
+
+
+def test_duplicate_deletes_count_distinct_entries(store):
+    store.set_multi({"a": 1, "b": 2})
+    assert store.delete_multi(["a", "a", "missing"]) == 1
+    assert store.get_multi(["a", "b"]) == {"a": None, "b": 2}
+
+
+def test_increments_accept_negative_deltas(store):
+    assert store.increment("n", by=10) == 10
+    assert store.increment("n", by=-3) == 7
+    assert store.decrement("n", by=2) == 5
+
+
+@pytest.mark.parametrize("bound", ["max_size", "max_entries"])
+def test_capacity_maintenance(store, bound):
+    store.set("a", "value")
+    store.set("b", "value")
+    store.expiry_batch_size = 1
+    setattr(store, bound, 0)
+    assert store.expiry.run_once() == 1
+    assert sum(store.exist(key) for key in ("a", "b")) == 1
+    assert store.expiry.run_once() == 1
+    assert store.expiry.run_once() == 0
+
+
+def test_encrypted_cache_reopen(contract_backend):
+    from firm.cache import generate_key
+
+    factory = S3Cache if "bucket" in contract_backend else Cache
+    key = generate_key()
+    with factory(**contract_backend, encrypt_key=key, auto_expire=False) as first:
+        first.set("a", {"payload": 42})
+        first.increment("i", 2)
+    with factory(**contract_backend, encrypt_key=key, auto_expire=False) as second:
+        assert second.get("a") == {"payload": 42}
+        assert second.decrement("i") == 1

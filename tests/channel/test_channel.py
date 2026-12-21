@@ -4,61 +4,75 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import pytest
+
 import firm.channel.messages as messages_mod
 from firm import channel as channel_pkg
-from firm.channel import Channel
+from firm.channel import Channel, S3Channel
 
 
-def test_broadcast_subscribe_roundtrip(channel: Channel, wait_for: Callable) -> None:
+@pytest.fixture
+def bus(contract_backend):
+    factory = S3Channel if "bucket" in contract_backend else Channel
+    source = factory(**contract_backend, polling_interval=0.01, auto_trim=False)
+    try:
+        yield source
+    finally:
+        source.close()
+
+
+def test_broadcast_subscribe_roundtrip(bus: Channel | S3Channel, wait_for: Callable) -> None:
     received: list[bytes] = []
-    channel.subscribe("room:1", received.append)
-    channel.broadcast("room:1", b"hello")
+    bus.subscribe("room:1", received.append)
+    bus.broadcast("room:1", b"hello")
     assert wait_for(lambda: received == [b"hello"])
 
 
-def test_long_channel_name_roundtrips(channel: Channel, wait_for: Callable) -> None:
+def test_long_channel_name_roundtrips(bus: Channel | S3Channel, wait_for: Callable) -> None:
     # A channel name over the 1024-byte column bound is truncated with a hash suffix on both the
     # subscribe and broadcast paths, so it still matches itself end to end (mirrors the cache's
     # long-key roundtrip).
     name = "room:" + "x" * 5000
     received: list[bytes] = []
-    channel.subscribe(name, received.append)
-    channel.broadcast(name, b"hello")
+    bus.subscribe(name, received.append)
+    bus.broadcast(name, b"hello")
     assert wait_for(lambda: received == [b"hello"])
 
 
-def test_string_payload_is_utf8_encoded(channel: Channel, wait_for: Callable) -> None:
+def test_string_payload_is_utf8_encoded(bus: Channel | S3Channel, wait_for: Callable) -> None:
     received: list[bytes] = []
-    channel.subscribe("room", received.append)
-    channel.broadcast("room", "héllo")
+    bus.subscribe("room", received.append)
+    bus.broadcast("room", "héllo")
     assert wait_for(lambda: received == ["héllo".encode()])
 
 
-def test_only_subscribed_channel_receives(channel: Channel, wait_for: Callable) -> None:
+def test_only_subscribed_channel_receives(bus: Channel | S3Channel, wait_for: Callable) -> None:
     a: list[bytes] = []
     b: list[bytes] = []
-    channel.subscribe("a", a.append)
-    channel.subscribe("b", b.append)
-    channel.broadcast("a", b"x")
+    bus.subscribe("a", a.append)
+    bus.subscribe("b", b.append)
+    bus.broadcast("a", b"x")
     assert wait_for(lambda: a == [b"x"])
     assert b == []
 
 
-def test_multiple_subscribers_same_channel(channel: Channel, wait_for: Callable) -> None:
+def test_multiple_subscribers_same_channel(bus: Channel | S3Channel, wait_for: Callable) -> None:
     first: list[bytes] = []
     second: list[bytes] = []
-    channel.subscribe("c", first.append)
-    channel.subscribe("c", second.append)
-    channel.broadcast("c", b"y")
+    bus.subscribe("c", first.append)
+    bus.subscribe("c", second.append)
+    bus.broadcast("c", b"y")
     assert wait_for(lambda: first == [b"y"] and second == [b"y"])
 
 
-def test_unsubscribe_removes_registered_callback(channel: Channel, wait_for: Callable) -> None:
+def test_unsubscribe_removes_registered_callback(
+    bus: Channel | S3Channel, wait_for: Callable
+) -> None:
     received: list[bytes] = []
     callback = received.append
-    channel.subscribe("d", callback)
-    channel.unsubscribe("d", callback)
-    channel.broadcast("d", b"z")
+    bus.subscribe("d", callback)
+    bus.unsubscribe("d", callback)
+    bus.broadcast("d", b"z")
     # Nothing should ever arrive; confirm the channel stays empty across several poll cycles.
     assert not wait_for(lambda: received != [], timeout=0.3)
 
@@ -74,11 +88,11 @@ def test_messages_before_subscribe_are_not_delivered(
     assert wait_for(lambda: received == [b"new"])
 
 
-def test_ordered_delivery(channel: Channel, wait_for: Callable) -> None:
+def test_ordered_delivery(bus: Channel | S3Channel, wait_for: Callable) -> None:
     received: list[bytes] = []
-    channel.subscribe("f", received.append)
+    bus.subscribe("f", received.append)
     for i in range(5):
-        channel.broadcast("f", str(i).encode())
+        bus.broadcast("f", str(i).encode())
     assert wait_for(lambda: len(received) == 5)
     assert received == [b"0", b"1", b"2", b"3", b"4"]
 
@@ -116,15 +130,17 @@ def test_resubscribe_does_not_replay_gap_messages(
     assert b"gap" not in received
 
 
-def test_subscriber_error_does_not_break_listener(channel: Channel, wait_for: Callable) -> None:
+def test_subscriber_error_does_not_break_listener(
+    bus: Channel | S3Channel, wait_for: Callable
+) -> None:
     def boom(_payload: bytes) -> None:
         raise RuntimeError("subscriber blew up")
 
     good: list[bytes] = []
-    channel.subscribe("e", boom)
-    channel.subscribe("e", good.append)
-    channel.broadcast("e", b"1")
-    channel.broadcast("e", b"2")
+    bus.subscribe("e", boom)
+    bus.subscribe("e", good.append)
+    bus.broadcast("e", b"1")
+    bus.broadcast("e", b"2")
     # The raising callback must not stop the sibling callback or the listener.
     assert wait_for(lambda: good == [b"1", b"2"])
 
@@ -171,18 +187,18 @@ def test_listener_errors_reach_on_error(db_url, wait_for) -> None:
 # Broadcast/subscribe on a long channel name, and two near-identical long names (differing only in
 # the final char) each deliver only their own message. Stresses the VARBINARY(1024) channel column
 # width and the channel_hash routing.
-def test_long_identifiers(channel: Channel, wait_for: Callable) -> None:
+def test_long_identifiers(bus: Channel | S3Channel, wait_for: Callable) -> None:
     long_name = "channel:" + ("a" * 116)  # ~124 chars, well under the 1024-byte column
     assert len(long_name) > 120
 
     received: list[bytes] = []
-    channel.subscribe(long_name, received.append)
-    channel.broadcast(long_name, b"payload")
+    bus.subscribe(long_name, received.append)
+    bus.broadcast(long_name, b"payload")
     assert wait_for(lambda: received == [b"payload"])
 
 
 def test_long_identifiers_near_identical_names_do_not_cross(
-    channel: Channel, wait_for: Callable
+    bus: Channel | S3Channel, wait_for: Callable
 ) -> None:
     base = "channel:" + ("a" * 116)
     name_a = base + "X"  # differ only in the last character
@@ -191,10 +207,10 @@ def test_long_identifiers_near_identical_names_do_not_cross(
 
     a: list[bytes] = []
     b: list[bytes] = []
-    channel.subscribe(name_a, a.append)
-    channel.subscribe(name_b, b.append)
-    channel.broadcast(name_a, b"for-a")
-    channel.broadcast(name_b, b"for-b")
+    bus.subscribe(name_a, a.append)
+    bus.subscribe(name_b, b.append)
+    bus.broadcast(name_a, b"for-a")
+    bus.broadcast(name_b, b"for-b")
     assert wait_for(lambda: a == [b"for-a"] and b == [b"for-b"])
     # Neither long channel leaks into the other.
     assert b"for-b" not in a
@@ -205,10 +221,10 @@ def test_long_identifiers_near_identical_names_do_not_cross(
 # "does not raise error when polling with no Active Record logger".
 # firm uses no logging; ported as a smoke test that a full subscribe -> broadcast -> receive cycle
 # completes without error (guards the poll/dispatch path).
-def test_full_cycle_completes_without_error(channel: Channel, wait_for: Callable) -> None:
+def test_full_cycle_completes_without_error(bus: Channel | S3Channel, wait_for: Callable) -> None:
     received: list[bytes] = []
-    channel.subscribe("smoke", received.append)
-    channel.broadcast("smoke", b"ok")
+    bus.subscribe("smoke", received.append)
+    bus.broadcast("smoke", b"ok")
     assert wait_for(lambda: received == [b"ok"])
 
 
@@ -247,3 +263,26 @@ def test_retries_after_failure_and_keeps_listening(
 def test_has_version_number() -> None:
     assert isinstance(channel_pkg.__version__, str)
     assert channel_pkg.__version__ != ""
+
+
+def test_subscription_starts_after_prior_publications(bus, wait_for):
+    seen = []
+    bus.broadcast("topic", "before")
+    bus.subscribe("topic", seen.append)
+    bus.broadcast("topic", "after")
+    assert wait_for(lambda: seen == [b"after"])
+
+
+def test_binary_payload_is_lossless(bus, wait_for):
+    seen = []
+    bus.subscribe(b"topic", seen.append)
+    bus.broadcast(b"topic", bytes(range(256)))
+    assert wait_for(lambda: seen == [bytes(range(256))])
+
+
+def test_explicit_trim_budget_across_topics(bus):
+    bus.trim_batch_size = 2
+    bus.message_retention = 0
+    for i in range(5):
+        bus.broadcast(str(i % 2), str(i))
+    assert [bus.trim() for _ in range(4)] == [2, 2, 1, 0]

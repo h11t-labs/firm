@@ -34,8 +34,29 @@ package imports nothing heavy, so a queue-only process never loads the cache, pu
 Audit also offers [S3 primary storage and archives](docs/audit/s3-and-archives.md) through
 `firm-audit[s3]`, for deployments without an audit database or persistent volume.
 
-**S3 backends (alpha)** — Use [S3 cache, channels and queues](docs/s3-backends.md)
-and S3 primary audit storage for pilots. APIs and object layouts may change before release.
+You can also run the [S3 adapters and dashboard](docs/s3-backends.md) without a database.
+**Alpha** applies to S3 primary storage for audit, queue, cache and channels.
+Use low-rate pilot workloads and idempotent handlers. APIs and object layouts may change.
+S3 supports scoped decorated jobs, threaded workers, bounded cache eviction, channel
+trimming and explicit dashboard totals. See the [shared functional contracts](docs/testing-and-contributing.md#shared-functional-contracts)
+for coverage across SQL and S3. Only SQL can participate directly in an application
+database transaction. S3 operations across multiple objects have separate commit points.
+
+### S3 at one million items
+
+[Reproduce the benchmarks](docs/s3-performance.md) with one million cache keys,
+queued jobs, messages on one topic and audit events per fixture. First dashboard pages
+took **26, 5, 3 and 37 S3 requests**, respectively. A fresh worker claiming one job
+read 7,816 objects, compared with 4 on the next claim. Both also made 8 LISTs and
+one PUT. Full cache expiry made 2,001,000 requests. Budget for restarts and cleanup.
+
+```bash
+FIRM_S3_SCALE=1 uv run python -m pytest -s tests/test_s3_workloads.py
+FIRM_AUDIT_SCALE=1 uv run python -m pytest -s tests/audit/test_s3_scale.py tests/audit/test_s3_lifecycle_scale.py
+```
+
+These offline workloads measure adapter behavior with simulated S3. Live RustFS tests
+check provider semantics separately. No production throughput is implied.
 
 ## Quickstart
 

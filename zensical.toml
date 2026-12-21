@@ -13,6 +13,7 @@ nav = [
   { "Get started" = [
     { "Installation" = "installation.md" },
     { "S3 backends" = "s3-backends.md" },
+    { "S3 performance" = "s3-performance.md" },
     { "Cookbook" = "cookbook.md" },
   ] },
   { "Queue" = [

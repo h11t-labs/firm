@@ -87,4 +87,5 @@ show_missing = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["backend_contract: common observable behavior of SQL and S3 adapters"]
 addopts = "-q --import-mode=importlib"

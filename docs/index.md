@@ -14,7 +14,9 @@ database you already run — no Redis, no extra broker, no new infrastructure.
 
 The four packages are **independent** — install only what you need — but share a design: your
 database is the default source of truth, accessed through SQLAlchemy with per-dialect locking.
-[S3 queue, cache and channels](s3-backends.md) are **alpha**.
+The **alpha** [S3 queue, cache and channels](s3-backends.md) also work without
+SQL. See [measurements at one million items](s3-performance.md) before sizing a deployment.
+
 Audit can instead use S3 primary storage **(alpha)** with the same `AuditLog`, and can archive either
 storage to S3 — see [S3 storage and archives](audit/s3-and-archives.md).
 

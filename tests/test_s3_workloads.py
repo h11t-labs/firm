@@ -1,0 +1,236 @@
+"""Offline request budgets using production APIs. Set FIRM_S3_SCALE=1 for millions."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+from bisect import bisect_right, insort
+from collections import Counter
+from contextlib import contextmanager
+from datetime import timedelta
+from time import perf_counter
+from unittest.mock import patch
+
+from firm._core.clock import now_utc
+from firm.cache import S3Cache
+from firm.channel import S3Channel
+from firm.queue import S3Queue, job
+from firm.ui import build_dashboard
+from firm.ui.app import DashboardApp, UIRequest
+from tests.audit.conftest import S3Error
+
+N = 1_000_000 if os.getenv("FIRM_S3_SCALE") == "1" else 513
+
+
+class Meter:
+    """Single-bucket, single-thread, current-version double with indexed LIST."""
+
+    def __init__(self):
+        self.data = {}
+        self.index = {}
+        self.serial = 0
+        self.count = Counter()
+
+    def get_object(self, *, Key, **kwargs):
+        self.count["GET"] += 1
+        if Key not in self.data:
+            raise S3Error("NoSuchKey")
+        body, tag = self.data[Key]
+        self.count["read_bytes"] += len(body)
+        return {"ETag": tag, "Body": io.BytesIO(body)}
+
+    def put_object(self, *, Key, Body, IfMatch=None, IfNoneMatch=None, **kwargs):
+        self.count["PUT"] += 1
+        old = self.data.get(Key)
+        if (IfMatch and (not old or IfMatch != old[1])) or (IfNoneMatch and old):
+            raise S3Error("PreconditionFailed")
+        if not old:
+            for prefix, keys in self.index.items():
+                if Key.startswith(prefix):
+                    insort(keys, Key)
+        self.serial += 1
+        tag = f'"{self.serial}"'
+        self.data[Key] = (Body, tag)
+        self.count["written_bytes"] += len(Body)
+        return {"ETag": tag}
+
+    def list_objects_v2(self, *, Prefix, StartAfter, MaxKeys, **kwargs):
+        self.count["LIST"] += 1
+        if Prefix not in self.index:
+            self.index[Prefix] = sorted(key for key in self.data if key.startswith(Prefix))
+        keys = self.index[Prefix]
+        start = bisect_right(keys, StartAfter)
+        stop = start + MaxKeys
+        return {
+            "Contents": [
+                {"Key": k, "ETag": self.data[k][1], "Size": len(self.data[k][0])}
+                for k in keys[start:stop]
+            ],
+            "IsTruncated": stop < len(keys),
+        }
+
+    def delete_object(self, *, Key, IfMatch, **kwargs):
+        self.count["DELETE"] += 1
+        if self.data[Key][1] != IfMatch:
+            raise S3Error("PreconditionFailed")
+        del self.data[Key]
+        # Keep the ordered cursor stable while an expiry sweep is paging.
+        return {}
+
+    def delete_objects(self, *, Delete, **kwargs):
+        self.count["DELETE"] += 1
+        for item in Delete["Objects"]:
+            self.data.pop(item["Key"], None)
+        self.index.clear()
+        return {}
+
+    @contextmanager
+    def measure(self, label):
+        self.count.clear()
+        start = perf_counter()
+        yield
+        print(
+            json.dumps(
+                {"phase": label, "n": N, "seconds": round(perf_counter() - start, 6), **self.count}
+            ),
+            flush=True,
+        )
+
+
+def latency(label, operation):
+    samples = []
+    for _ in range(100):
+        start = perf_counter()
+        operation()
+        samples.append((perf_counter() - start) * 1000)
+    samples.sort()
+    print(
+        json.dumps(
+            {
+                "phase": label,
+                "samples": 100,
+                "p50_ms": samples[49],
+                "p95_ms": samples[94],
+                "p99_ms": samples[98],
+            }
+        ),
+        flush=True,
+    )
+
+
+def dashboard(**sources):
+    app = DashboardApp(build_dashboard(**sources))
+    part = next(iter(sources)).split("_")[0]
+    if part == "channel":
+        part = "channels"
+    response = app.handle(UIRequest("GET", "/s3/" + part))
+    assert response.status == 200
+    return response.body
+
+
+def test_cache_workload():
+    client = Meter()
+    cache = S3Cache("b", client=client)
+    with client.measure("cache_write"):
+        for i in range(N):
+            cache.set(str(i), i)
+        assert client.count["PUT"] == N
+    cold = S3Cache("b", client=client)
+    with client.measure("cache_lookup"):
+        for i in range(0, N, max(1, N // 1000)):
+            assert cold.get(str(i)) == i
+        assert client.count["GET"] <= 1024
+    with client.measure("cache_dashboard"):
+        assert b"Next page" in dashboard(cache_s3=cold)
+        assert client.count["GET"] == 25 and client.count["LIST"] == 1
+
+    latency("cache_dashboard_latency", lambda: dashboard(cache_s3=cold))
+    expired = now_utc() + timedelta(days=15)
+    with (
+        patch("firm.cache.s3.now_utc", lambda: expired),
+        client.measure("cache_expire"),
+    ):
+        assert cold.expire() == N and not client.data
+        assert client.count["DELETE"] == N and client.count["LIST"] == (N + 999) // 1000
+
+
+def test_queue_workload():
+    client = Meter()
+    q = S3Queue("b", client=client)
+    work = job()(lambda i: i)
+    with client.measure("queue_publish"):
+        for start in range(0, N, 128):
+            ids = q.enqueue_many([(work, (i,), {}) for i in range(start, min(N, start + 128))])
+            assert ids[0] == start + 1
+        assert ids[-1] == N
+    cold = S3Queue("b", client=client)
+    pages = (N + 127) // 128
+    with client.measure("queue_dashboard"):
+        assert b"Next page" in dashboard(queue_s3=cold)
+        assert client.count["GET"] <= 4 and client.count["LIST"] <= 2
+    with client.measure("queue_cold_claim"):
+        first = cold.claim()
+        assert first.id == 1 and client.count["GET"] == pages + 3
+    with client.measure("queue_warm_claim"):
+        second = cold.claim()
+        assert second.id == 2 and client.count["GET"] == 4
+        assert client.count["LIST"] == (pages - 2) // 1000 + 1
+    expected = iter(range(3, 103))
+
+    def take_next():
+        assert cold.claim().id == next(expected)
+
+    with client.measure("queue_sample"):
+        latency("queue_claim_latency", take_next)
+        assert client.count["GET"] == 400
+        assert client.count["LIST"] == 100 * ((pages - 2) // 1000 + 1)
+    with client.measure("queue_renew_ack"):
+        cold.renew(first)
+        cold.acknowledge(first)
+        cold.acknowledge(second)
+        assert client.count["DELETE"] == 2 and client.count["PUT"] == 3
+    with client.measure("queue_sweep"):
+        assert cold.sweep_arguments() == 0 and client.count["GET"] == pages
+
+
+def test_channel_workload():
+    client = Meter()
+    received = 0
+
+    def receive(payload):
+        nonlocal received
+        assert payload == str(received).encode()
+        received += 1
+
+    with (
+        S3Channel("b", client=client, auto_trim=False) as reader,
+        patch.object(reader._listener, "start"),
+    ):
+        reader.subscribe("events", receive)
+        writer = S3Channel("b", client=client, auto_trim=False)
+        with client.measure("channel_publish"):
+            for i in range(N):
+                writer.broadcast("events", str(i))
+            assert client.count["PUT"] == N
+        pages = (N + 127) // 128
+        with client.measure("channel_dashboard"):
+            assert b"Latest Page Messages" in dashboard(channel_s3=writer)
+            assert client.count["GET"] == 1 and client.count["LIST"] == 2
+        with client.measure("channel_catchup"):
+            assert reader._dispatch_new() == received == N
+            assert client.count["GET"] == pages
+
+        def poll_idle():
+            assert reader._dispatch_new() == 0
+
+        latency("channel_idle_latency", poll_idle)
+        with client.measure("channel_idle"):
+            assert reader._dispatch_new() == 0
+            assert client.count["GET"] <= 1
+        with (
+            patch("firm.channel.s3.now_utc", return_value=now_utc() + timedelta(days=2)),
+            client.measure("channel_trim"),
+        ):
+            assert writer.trim() == N
+            assert client.count["PUT"] == pages
