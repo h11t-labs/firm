@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- S3 CLI workers stop polling on SIGTERM and drain in-flight jobs.
+
 ### Added
 
 - Queue admission uses the shared S3 limit with the existing publisher status API.

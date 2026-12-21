@@ -108,5 +108,59 @@ def test_lost_responses_are_reconciled_without_blind_replay():
     with S3Queue("b", client=client) as queue:
         assert queue.size() == queue.drain() == 1
     with AuditLog(storage=S3Storage("b", client=client, log_id=log_id)) as log:
+        assert log.count() == 1
+        assert log.storage.read_row(1)["entry_id"] == event.entry_id
         log.write(event)
         assert log.count() == 1
+
+
+def test_auto_trim_reaches_late_and_first_sealed_pages():
+    from datetime import timedelta
+
+    from firm._core.clock import now_utc
+    from firm._core.s3.state import PAGE_SIZE, encode
+
+    with S3Channel("b", client=MemoryS3(), message_retention=30) as channel:
+        key = channel._topic("t")
+        old = (now_utc() - timedelta(hours=1)).isoformat()
+        for page in range(131):
+            end = (page + 1) * PAGE_SIZE
+            channel.store.put(
+                channel._page(key, page),
+                encode({"revision": "seed", "sequence": end, "messages": [[end, old, "YQ=="]]}),
+            )
+        with patch("firm.channel.s3.secrets.randbelow", side_effect=[129, 0]) as choose:
+            channel.broadcast("t", b"a")
+            channel.broadcast("t", b"b")
+        choose.assert_called_with(131)
+        for page in (129, 0):
+            assert channel._read(channel._page(key, page))[0]["retired"]
+        assert channel.trim("t") == 129
+
+
+def test_sigterm_stops_s3_worker_and_restores_handler():
+    import signal
+
+    from click.testing import CliRunner
+
+    from firm.queue.cli import main
+
+    previous = signal.getsignal(signal.SIGTERM)
+    client = MemoryS3()
+
+    def terminate(_):
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+
+    with (
+        patch("boto3.client", return_value=client),
+        patch.object(client, "close", create=True),
+        patch("firm.queue.cli.S3Worker") as worker,
+        patch("time.sleep", side_effect=terminate),
+    ):
+        result = CliRunner().invoke(main, ["s3", "--bucket", "b", "work", "--import", __name__])
+    assert result.exit_code == 0, result.exception
+    worker.return_value.request_stop.assert_called_once()
+    worker.return_value.stop.assert_called_once_with(timeout=None)
+    assert signal.getsignal(signal.SIGTERM) == previous

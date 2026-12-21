@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Auto-trim can reach all sealed S3 pages, including those past page 128.
+
 ### Added
 
 - Optional `S3Channel(max_publishers=...)` bounds concurrent broadcasts.

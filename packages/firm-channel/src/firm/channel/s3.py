@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import heapq
 import math
+import secrets
 import threading
 from base64 import b64decode, b64encode
 from collections.abc import Callable
@@ -185,7 +186,9 @@ class S3Channel(Paged):
         previous = (seq - 1) // PAGE_SIZE
         if self.auto_trim and previous:
             try:
-                self._change(self._page(key, seq % previous), self._trim)
+                # Every sealed page, including page zero, must remain reachable
+                # even when large messages leave sequence gaps.
+                self._change(self._page(key, secrets.randbelow(previous)), self._trim)
             except Exception as exc:
                 self._listener.report(exc)
 

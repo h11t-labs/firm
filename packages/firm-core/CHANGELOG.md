@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Pollers accept a non-blocking stop request.
+
 ### Added
 
 - Shared per-instance S3 publisher admission and rejection counters.

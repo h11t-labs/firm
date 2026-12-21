@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import signal
 import threading
 import time
 
@@ -311,17 +312,33 @@ def s3_work(
                 source.on_error(exc)
 
     next_tick = next_sweep = 0.0
-    maintenance()
-    if once:
-        worker.run_once()
-        return
-    worker.start()
+    stopping = False
+
+    def terminate(signum: int, frame: object) -> None:
+        nonlocal stopping
+        stopping = True
+        worker.request_stop()
+
+    main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, terminate) if main else None
     try:
-        while True:
-            time.sleep(1)
-            maintenance()
+        maintenance()
+        if stopping:
+            return
+        if once:
+            worker.run_once()
+            return
+        worker.start()
+        try:
+            while not stopping:
+                time.sleep(1)
+                if not stopping:
+                    maintenance()
+        finally:
+            worker.stop(timeout=None)
     finally:
-        worker.stop(timeout=None)
+        if main:
+            signal.signal(signal.SIGTERM, previous)
 
 
 @s3.command("retry-all")

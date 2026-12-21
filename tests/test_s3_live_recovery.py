@@ -72,7 +72,11 @@ def test_live_s3_process_death(live_s3):
         )
         assert child.returncode == 73
         with AuditLog(storage=S3Storage(**options, log_id=log_id)) as reader:
+            assert reader.count() == 1
+            original = reader.get(1)
+            assert reader.storage.read_row(1)["entry_id"] == event.entry_id
             reader.write(event)
+            assert reader.get(1) == original
             assert reader.count() == 1
             assert reader.get(1)["action"] == "committed"
         with S3Cache(**options) as cache, S3Channel(**options) as replacement:
@@ -236,8 +240,14 @@ def _pressure(options, bursts):
         jobs = exercise(queue, lambda value: queue.enqueue(process, value))
         assert queue.drain(len(jobs) + 1) == len(jobs)
         assert sorted(seen) == jobs
+        delivered = []
+        channel.subscribe("writes", lambda payload: delivered.append(int(payload)))
         messages = exercise(channel, lambda value: channel.broadcast("writes", str(value)))
         assert channel.summary()["messages"] == len(messages)
+        deadline = time.monotonic() + 10
+        while len(delivered) < len(messages) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sorted(delivered) == messages
         events = exercise(log.storage, lambda value: log.record(str(value)))
         assert log.count() == len(events)
         assert sorted(int(row["action"]) for row in log.history(limit=len(events))) == events
