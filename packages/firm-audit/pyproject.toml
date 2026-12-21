@@ -16,12 +16,12 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "firm-core~=1.1",
+    "firm-core~=1.2",
     "click>=8.1",
 ]
 
 [project.optional-dependencies]
-s3 = ["firm-core[s3]~=1.1"]
+s3 = ["firm-core[s3]~=1.2"]
 postgres = ["firm-core[postgres]"]     # PostgreSQL driver (via firm-core)
 mysql = ["firm-core[mysql]"]           # MySQL / MariaDB driver (via firm-core)
 
