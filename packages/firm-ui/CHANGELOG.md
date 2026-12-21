@@ -6,6 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Read named SQL `AuditLog` instances through their configured engine.
 - Scope S3 overview alerts to checked data, wrap mobile controls and return to GET pages after totals.
 
 - Show S3 worker shard preferences alongside heartbeats.
