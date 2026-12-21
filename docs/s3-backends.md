@@ -309,3 +309,14 @@ use the SQL path or stage an audit event with the existing transactional outbox.
 The SQL supervisor, schema migrations and process-table APIs are specific to SQL.
 The S3 queue dashboard exposes worker presence, metadata and error classes without
 job arguments, exception text or result values. It cannot inspect SQL process tables.
+
+### Cold queue workers
+
+After bulk loading, run `queue.refresh_claim_index()` or the S3 CLI command
+`refresh-index` once. This explicit scan writes one replaceable object per named
+queue with priority floors for up to 65,536 active nonzero pages. New workers
+read it once at five active pages (including the base). They still LIST pages,
+but skip bodies whose current ETag matches and whose best possible priority
+cannot beat an earlier job. Scheduled and leased jobs contribute to the floor.
+Missing entries and changed pages take the normal path. Claims still require
+a conditional page write. Refresh after substantial churn to restore coverage.

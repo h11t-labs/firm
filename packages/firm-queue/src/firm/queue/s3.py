@@ -73,6 +73,7 @@ class S3Queue(Publications, Groups):
             endpoint_url=endpoint_url,
         )
         self._candidates: dict[str, tuple[str | None, tuple[int, int] | None, datetime | None]] = {}
+        self._bounds: dict[str, Any] | None = None
         self.keep_results = keep_results
         self.name = name
         self.key = self.root + digest(name.encode())
@@ -131,6 +132,40 @@ class S3Queue(Publications, Groups):
             raise ValueError("invalid job id")
         return self._page(self.key, (ident - 1) // PAGE_SIZE)
 
+    @property
+    def _index_key(self) -> str:
+        return self.store.prefix + "claim-index/v1/" + digest(self.name.encode())
+
+    def refresh_claim_index(self) -> int:
+        """Snapshot priority floors for cold readers. Page zero has no LIST tag."""
+        bounds: Document = {}
+        for key, _ in self._pages(self.key)[1:]:
+            page, tag = self._read(key)
+            # Include leased and scheduled jobs so time alone cannot lower this floor.
+            priorities = (
+                row["priority"]
+                for row in page.get("jobs", {}).values()
+                if not row["failed"] and "result" not in row
+            )
+            bounds[str(self._number(key))] = [tag, min(priorities, default=None)]
+            if len(bounds) == 65536:
+                break
+
+        def publish(doc: Document) -> tuple[bool, int]:
+            doc["bounds"] = bounds
+            return True, len(bounds)
+
+        count = self._change(self._index_key, publish)
+        self._bounds = bounds
+        return count
+
+    def _load_bounds(self) -> Document:
+        try:
+            bounds = self._read(self._index_key)[0].get("bounds")
+        except (ValueError, ObjectConflict):
+            return {}
+        return bounds if isinstance(bounds, dict) else {}
+
     def claim(self) -> Claim | None:
         blocked: set[str] = set()
         # A stale candidate never authorizes a claim. Recheck under the page CAS.
@@ -139,7 +174,19 @@ class S3Queue(Publications, Groups):
             now = now_utc()
             best = None
             candidates = {}
-            for key, tag in self._pages(self.key):
+            pages = self._pages(self.key)
+            if len(pages) >= 5 and self._bounds is None:
+                self._bounds = self._load_bounds()
+            for key, tag in pages:
+                # Oldest pages first, so equal priorities lose the ID tie-break.
+                if tag and self._bounds:
+                    hint = self._bounds.get(str(self._number(key)))
+                    if isinstance(hint, list) and len(hint) == 2 and hint[0] == tag:
+                        floor = hint[1]
+                        if floor is None or (
+                            type(floor) is int and best is not None and best[0] <= floor
+                        ):
+                            continue
                 cached = self._candidates.get(key)
                 if (
                     not blocked

@@ -200,6 +200,13 @@ def s3_workers(queue: S3Queue) -> None:
     click.echo(json.dumps(queue.workers()))
 
 
+@s3.command("refresh-index")
+@click.pass_obj
+def s3_refresh_index(queue: S3Queue) -> None:
+    """Scan active pages and publish priority bounds for new workers."""
+    click.echo(queue.refresh_claim_index())
+
+
 @s3.command("jobs")
 @click.option("--state", type=click.Choice(S3Queue.states))
 @click.option("--cursor", default="")
