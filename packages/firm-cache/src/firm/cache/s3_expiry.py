@@ -7,7 +7,7 @@ import random
 from collections.abc import Iterator
 from datetime import datetime
 from threading import Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .._core.poller import InterruptiblePoller
 from .expiry import EXPIRY_MULTIPLIER
@@ -36,11 +36,29 @@ class S3Expiry(InterruptiblePoller):
             self._pending = False
         return self.run_once() if run else 0
 
-    def summary(self) -> dict[str, int]:
+    def overview(self, limit: int) -> dict[str, Any]:
+        if not 0 <= limit <= 100:
+            raise ValueError("invalid overview limit")
         counts = {"entries": 0, "expired": 0, "estimated_bytes": 0}
-        for _ in self._scan(counts):
-            pass
-        return counts
+        candidates = self._scan(counts)
+        if limit:
+            newest = heapq.nlargest(limit, candidates, key=lambda row: (row[1], row[2]))
+        else:
+            for _ in candidates:
+                pass
+            newest = []
+        return {
+            "summary": counts,
+            "recent": [
+                {
+                    "key": key.removeprefix(self.cache.root),
+                    "inserted": stamp.isoformat(),
+                    "bytes": size,
+                    "state": "live" if live else "expired",
+                }
+                for live, stamp, key, _, size in newest
+            ],
+        }
 
     def _scan(self, counts: dict[str, int]) -> Iterator[tuple[bool, datetime, str, str, int]]:
         for path in self.cache.store.iter_keys(self.cache.root):

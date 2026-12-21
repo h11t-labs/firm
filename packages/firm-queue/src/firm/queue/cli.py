@@ -22,6 +22,7 @@ from .dispatcher import dispatch_once, run_maintenance
 from .hooks import HOOKS
 from .recovery import ReaperLoop, reap_dead_processes, recover_orphaned_claims
 from .s3 import S3Queue
+from .s3_runtime import S3Worker
 from .supervisor import (
     DispatcherConfig,
     ForkSupervisor,
@@ -206,16 +207,41 @@ def s3_jobs(queue: S3Queue, state: str | None, cursor: str) -> None:
     click.echo(json.dumps(queue.inspect_page(cursor, status=state or "")))
 
 
+def _selected(queue: S3Queue, names: str | None, keep: bool) -> list[S3Queue]:
+    """Borrow one SDK client for all named queues during this CLI invocation."""
+    queue.keep_results = keep
+    if names is None:
+        return [queue]
+    ordered = [name.strip() for name in names.split(",")]
+    if not all(ordered) or len(ordered) != len(set(ordered)) or any("*" in n for n in ordered):
+        raise click.UsageError("pass distinct explicit queue names")
+    return [
+        queue
+        if name == queue.name
+        else S3Queue(
+            queue.store.bucket,
+            client=queue.store.client,
+            prefix=queue.store.prefix,
+            name=name,
+            keep_results=keep,
+        )
+        for name in ordered
+    ]
+
+
 @s3.command("drain")
+@click.option("--queues", help="Comma-separated queue names in priority order")
 @click.option("--import", "imports", multiple=True, required=True)
 @click.option("--limit", type=click.IntRange(min=0), default=100)
 @click.option("--keep-results", is_flag=True)
 @click.pass_obj
-def s3_drain(queue: S3Queue, imports: tuple[str, ...], limit: int, keep_results: bool) -> None:
+def s3_drain(
+    queue: S3Queue, queues: str | None, imports: tuple[str, ...], limit: int, keep_results: bool
+) -> None:
     for module in imports:
         importlib.import_module(module)
-    queue.keep_results = keep_results
-    click.echo(f"processed {queue.drain(limit)} job(s)")
+    worker = S3Worker(*_selected(queue, queues, keep_results))
+    click.echo(f"processed {worker.drain(limit)} job(s)")
 
 
 @s3.command("clear")
@@ -226,6 +252,7 @@ def s3_clear(queue: S3Queue) -> None:
 
 
 @s3.command("work")
+@click.option("--queues", help="Comma-separated queue names in priority order")
 @click.option("--threads", type=click.IntRange(min=1), default=1)
 @click.option("--polling-interval", type=click.FloatRange(min=0, min_open=True), default=1.0)
 @click.option("--import", "imports", multiple=True, required=True)
@@ -238,6 +265,7 @@ def s3_clear(queue: S3Queue) -> None:
 @click.pass_obj
 def s3_work(
     queue: S3Queue,
+    queues: str | None,
     imports: tuple[str, ...],
     once: bool,
     threads: int,
@@ -250,28 +278,32 @@ def s3_work(
 
     for module in imports:
         importlib.import_module(module)
-    queue.keep_results = keep_results
+    selected = _selected(queue, queues, keep_results)
+    worker = S3Worker(*selected, threads=threads, polling_interval=polling_interval)
     recurring = ()
     if tasks:
         module, _, attr = tasks.partition(":")
-        recurring = getattr(importlib.import_module(module), attr)
+        recurring = tuple(getattr(importlib.import_module(module), attr))
+        if {t.job.queue_name for t in recurring} - {q.name for q in selected}:
+            raise click.UsageError("recurring task refers to an unselected queue")
 
     def maintenance() -> None:
         nonlocal next_tick, next_sweep
         now = time.monotonic()
         if recurring and now >= next_tick:
-            queue.tick(recurring)
+            for source in selected:
+                source.tick([t for t in recurring if t.job.queue_name == source.name])
             next_tick = now + 5
         if sweep_interval and now >= next_sweep:
-            queue.sweep_arguments(dry_run=False)
+            for source in selected:
+                source.sweep_arguments(dry_run=False)
             next_sweep = now + sweep_interval
 
     next_tick = next_sweep = 0.0
     maintenance()
     if once:
-        queue.run_once()
+        worker.run_once()
         return
-    worker = queue.worker(threads=threads, polling_interval=polling_interval)
     worker.start()
     try:
         while True:
@@ -279,6 +311,13 @@ def s3_work(
             maintenance()
     finally:
         worker.stop(timeout=None)
+
+
+@s3.command("retry-all")
+@click.confirmation_option(prompt="Retry every failed job in this queue?")
+@click.pass_obj
+def s3_retry_all(queue: S3Queue) -> None:
+    click.echo(queue.retry_all())
 
 
 @s3.command("retry")

@@ -42,7 +42,7 @@ class S3Cache(Documents):
         max_key_bytesize: int = 1024,
         coder: Coder | None = None,
         encrypt_key: str | bytes | Sequence[str | bytes] | None = None,
-        on_error: Callable[[BaseException], None] = default_on_error,
+        on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
         if any(v is not None and (type(v) is not int or v < 0) for v in (max_size, max_entries)):
             raise ValueError("invalid cache limits")
@@ -61,7 +61,7 @@ class S3Cache(Documents):
         self.coder = build_encrypted_coder(base, encrypt_key) if encrypt_key is not None else base
         self.max_age = max_age
         self.max_key_bytesize = max_key_bytesize
-        self.on_error = on_error
+        self.on_error = on_error if on_error is not None else default_on_error
         super().__init__(
             bucket,
             prefix=prefix,
@@ -76,7 +76,10 @@ class S3Cache(Documents):
             self.expiry.start()
 
     def summary(self) -> dict[str, int]:
-        return self.expiry.summary()
+        return self.overview(0)["summary"]
+
+    def overview(self, limit: int = 25) -> Document:
+        return self.expiry.overview(limit)
 
     def close(self) -> None:
         self.expiry.shutdown()

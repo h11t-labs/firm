@@ -56,7 +56,7 @@ class S3Queue(Publications, Groups):
         lease_seconds: float = 300,
         keep_results: bool = False,
         max_publishers: int | None = None,
-        on_error: Callable[[BaseException], None] = HOOKS.fire_error,
+        on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
         if not name or not math.isfinite(lease_seconds) or lease_seconds <= 0:
             raise ValueError("queue name and positive lease duration required")
@@ -81,7 +81,7 @@ class S3Queue(Publications, Groups):
         self.keep_results = keep_results
         self.name = name
         self.key = self.root + digest(name.encode())
-        self.on_error = on_error
+        self.on_error = on_error if on_error is not None else HOOKS.fire_error
         self._payloads = self.store.prefix + "arguments/v1/" + digest(name.encode()) + "/"
 
     def enqueue(self, job: Job, /, *args: Any, **kwargs: Any) -> int:
@@ -472,6 +472,18 @@ class S3Queue(Publications, Groups):
         if payload and not retry:
             self._cleanup(payload)
         return payload is not None
+
+    def retry_all(self) -> int:
+        """Reset failed jobs per page, leaving active leases and completed jobs alone."""
+
+        def edit(doc: Document) -> tuple[bool, int]:
+            rows = [r for r in doc.get("jobs", {}).values() if r["failed"]]
+            for row in rows:
+                row.pop("error_type", None)
+                row.update(due=now_utc().isoformat(), failed=False, attempt=0)
+            return bool(rows), len(rows)
+
+        return sum(self._change(key, edit) for key, _ in self._pages(self.key))
 
     def retry(self, ident: int) -> bool:
         return self._resolve(ident, True)
