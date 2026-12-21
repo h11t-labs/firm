@@ -25,12 +25,12 @@ STREAM = str(UUID(int=1))
 KEY = "shared-storage-contract-key-0123456789abcdef"
 
 
-@pytest.fixture(params=["sql", "s3"])
-def storage(request, db_url):
+@pytest.fixture
+def storage(contract_backend):
     adapter = (
-        SqlStorage(database_url=db_url)
-        if request.param == "sql"
-        else S3Storage("events", stream=STREAM, client=MemoryS3())
+        S3Storage(**contract_backend, log_id=STREAM)
+        if "bucket" in contract_backend
+        else SqlStorage(**contract_backend)
     )
     try:
         yield adapter
