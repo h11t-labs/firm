@@ -25,10 +25,10 @@ database you already run — no Redis, no extra broker, no new infrastructure.
 
 The four packages are **independent** — install only what you need — but share a design: your
 database is the default source of truth, accessed through SQLAlchemy with per-dialect locking.
-The experimental [S3 queue, cache and channels](s3-backends.md) also work without
+The **alpha** [S3 queue, cache and channels](s3-backends.md) also work without
 SQL. See [measurements at one million items](s3-performance.md) before sizing a deployment.
 
-Audit can instead use S3 primary storage with the same `AuditLog`, and can archive either
+Audit can instead use S3 primary storage **(alpha)** with the same `AuditLog`, and can archive either
 storage to S3 — see [S3 storage and archives](audit/s3-and-archives.md).
 
 ## Why database-backed?
@@ -131,8 +131,8 @@ Database drivers and optional features are extras on the module packages:
 | `firm-queue[fastapi]` | `fastapi` | the FastAPI integration ([`firm.queue.contrib.fastapi`](contrib.md)) |
 | `firm-cache[encryption]` | `cryptography` | cache at-rest encryption (AES-256-GCM) |
 | `firm-cache[msgpack]` | `msgpack` | the cache msgpack value coder |
-| `firm-cache[s3]`, `firm-channel[s3]`, `firm-queue[s3]` | `boto3` | [Experimental S3 backends](s3-backends.md) |
-| `firm-audit[s3]`, `firm-ui[s3]` or `firm-stack[audit-s3]` | `boto3` | [database-free audit and archives](audit/s3-and-archives.md) |
+| `firm-cache[s3]`, `firm-channel[s3]`, `firm-queue[s3]` | `boto3` | [S3 backends (alpha)](s3-backends.md) |
+| `firm-audit[s3]`, `firm-ui[s3]` or `firm-stack[audit-s3]` | `boto3` | [S3 primary audit storage (alpha) and archives](audit/s3-and-archives.md) |
 
 The driver extras (`postgres`, `mysql`) exist on every module (they resolve to
 `firm-core[postgres]` / `firm-core[mysql]` under the hood), so add them to whichever module you
@@ -216,7 +216,12 @@ ImportError: The postgres driver "psycopg" is not installed. Install the postgre
 
 # S3 cache, channels and queues
 
-The experimental adapters use an existing bucket without a database or local volume.
+> **Alpha** applies to the S3 queue, cache, channels and [primary audit storage](audit/s3-and-archives.md).
+> Use these backends for pilots. APIs and object layouts may change. Test recovery
+> and sustained load on your S3 provider before relying on them for critical work.
+> SQL backends and archive-only destinations are outside this designation.
+
+The adapters use an existing bucket without a database or local volume.
 Install only the modules you need. Each extra supplies the optional S3 client.
 
 ```bash
@@ -4939,6 +4944,9 @@ CLI commands and retention requirements.
 ================================================================================
 
 # S3 storage and archives
+
+> **Alpha** applies to `S3Storage` as the primary event store. Its API and object layout
+> may change. Archiving a SQL log to S3 is independent of this status.
 
 `AuditLog` owns event preparation, signing, sealing, verification, retention and background
 loops. Select its persistence with `storage=SqlStorage(...)` or `storage=S3Storage(...)`;

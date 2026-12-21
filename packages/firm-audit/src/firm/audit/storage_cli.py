@@ -55,7 +55,7 @@ def output(value: Any) -> None:
     click.echo(json.dumps(value, default=str, ensure_ascii=True))
 
 
-@click.group(help="Database-free S3 audit operations. Existing bucket required.")
+@click.group(help="Database-free S3 audit operations (alpha). Existing bucket required.")
 @storage_options
 @stream_option(envvar=["FIRM_AUDIT_S3_LOG_ID", "FIRM_AUDIT_S3_STREAM"])
 @click.pass_context

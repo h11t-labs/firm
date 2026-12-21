@@ -35,7 +35,8 @@ Audit also offers [S3 primary storage and archives](docs/audit/s3-and-archives.m
 `firm-audit[s3]`, for deployments without an audit database or persistent volume.
 
 You can also run the [S3 adapters and dashboard](docs/s3-backends.md) without a database.
-Queue, cache and channels are experimental. Use low-rate workloads and idempotent handlers.
+**Alpha** applies to S3 primary storage for audit, queue, cache and channels.
+Use low-rate pilot workloads and idempotent handlers. APIs and object layouts may change.
 S3 supports scoped decorated jobs, threaded workers, bounded cache eviction, channel
 trimming and explicit dashboard totals. See the [shared functional contracts](docs/testing-and-contributing.md#shared-functional-contracts)
 for coverage across SQL and S3. Only SQL can participate directly in an application

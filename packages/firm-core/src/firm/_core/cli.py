@@ -60,7 +60,7 @@ def s3_group(main: Any, factory: Any, prefix: str, *options: Any) -> Any:
 
     for option in options:
         connect = option(connect)
-    group = main.group("s3", help="Operate on an S3 backend without SQL.")(connect)
+    group = main.group("s3", help="Operate on an S3 backend (alpha) without SQL.")(connect)
 
     @group.command("stats", help="Show one page of metadata as JSON.")
     @click.option("--cursor", default="")
