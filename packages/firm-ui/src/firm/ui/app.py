@@ -290,7 +290,7 @@ class _Handler:
         cookies.load(self.request.headers.get("Cookie", ""))
         return cookies
 
-    def _refresh_seconds(self) -> int:
+    def _refresh_seconds(self, *, default: int = _REFRESH_DEFAULT) -> int:
         """The visitor's saved auto-refresh interval (0 = off), one setting for every page, from
         its cookie, or the default if unset or the cookie holds an invalid value."""
         morsel = self._cookies().get(_REFRESH_COOKIE)
@@ -298,7 +298,7 @@ class _Handler:
             value = _to_int(morsel.value, -1)
             if value in _REFRESH_VALID:
                 return value
-        return _REFRESH_DEFAULT
+        return default
 
     def _theme(self) -> str:
         """The visitor's saved colour theme (system/light/dark) from its cookie, defaulting to
@@ -385,6 +385,10 @@ class _Handler:
         try:
             if path == "/":
                 return self._landing()
+            if path == "/s3" and dash.s3_sources:
+                return _redirect(self.urls.path("/s3/" + next(iter(dash.s3_sources))))
+            if path.startswith("/s3/"):
+                return self._s3(path[4:], params.get("cursor", [""])[0])
             if path == "/queue" and dash.queue is not None:
                 return self._overview()
             if path == _STATIC_PATH:
@@ -459,6 +463,27 @@ class _Handler:
         if not self._origin_ok():
             return self.error("Cross-origin POST rejected (CSRF guard).", 403)
         try:
+            if (
+                m := re.fullmatch(r"/s3/queue/([1-9][0-9]{0,18})/(retry|discard)", path)
+            ) and dash.queue_s3 is not None:
+                action = dash.queue_s3.retry if m[2] == "retry" else dash.queue_s3.discard
+                if not action(int(m[1])):
+                    return self.error("Job is no longer failed.", 409)
+                return _redirect(self.urls.path("/s3/queue"))
+            if path in ("/s3/cache/summary", "/s3/channels/summary", "/s3/queue/summary"):
+                return self._s3(path.split("/")[2], "", totals=True)
+            if path == "/s3/cache/trim" and dash.cache_s3 is not None:
+                dash.cache_s3.expiry.run_once()
+                return _redirect(self.urls.path("/s3/cache"))
+            if path in ("/s3/cache/expire", "/s3/cache/clear") and dash.cache_s3 is not None:
+                if path.endswith("/expire"):
+                    dash.cache_s3.expire()
+                else:
+                    dash.cache_s3.clear()
+                return _redirect(self.urls.path("/s3/cache"))
+            if path == "/s3/channels/trim" and dash.channel_s3 is not None:
+                dash.channel_s3.trim()
+                return _redirect(self.urls.path("/s3/channels"))
             if path == "/settings/refresh":
                 return self._set_refresh(parse_qs(body.decode("utf-8")))
             if path == "/settings/theme":
@@ -589,7 +614,37 @@ class _Handler:
             return _redirect(self.urls.path("/channels"))
         if "audit" in dash.parts:
             return _redirect(self.urls.path("/audit/overview"))
+        if dash.s3_sources:
+            return _redirect(self.urls.path("/s3/" + next(iter(dash.s3_sources))))
         return _html(render.empty_page(dash.parts, theme=self._theme(), urls=self.urls))
+
+    def _s3(self, kind: str, cursor: str, *, totals: bool = False) -> UIResponse:
+        sources = self.dash.s3_sources
+        source = sources.get(kind)
+        if source is None:
+            return self._not_found()
+        if cursor and not re.fullmatch(
+            "[1-9][0-9]{0,18}" if kind == "queue" else "[a-f0-9]{64}", cursor
+        ):
+            return self.error("Invalid S3 cursor.", 400)
+        return _html(
+            render.s3_page(
+                kind=kind,
+                parts=self.dash.parts,
+                sources=list(sources),
+                location=f"s3://{source.store.bucket}/{source.root}",
+                name=getattr(source, "name", ""),
+                retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
+                summary=source.summary() if totals else None,
+                limits=(getattr(source, "max_entries", None), getattr(source, "max_size", None)),
+                page=source.inspect_page(cursor),
+                cursor=cursor,
+                refresh=0 if totals else self._refresh_seconds(default=0),
+                request_path=self.request.full_path,
+                theme=self._theme(),
+                urls=self.urls,
+            )
+        )
 
     def _home(self) -> UIResponse:
         dash = self.dash
@@ -634,6 +689,7 @@ class _Handler:
             cache=parts["cache"],
             channel=parts["channels"],
             audit=logs,
+            s3=list(dash.s3_sources),
             archive=dash.audit_archive is not None,
             unreadable=unreadable,
             system=self._system(),
@@ -729,6 +785,8 @@ class _Handler:
                 database(source.log, name, "firm.audit", audit_schema.VERSION_TABLE)
             else:
                 buckets.setdefault(_bucket_of(source.log) or "", []).append(name)
+        for kind, adapter in dash.s3_sources.items():
+            buckets.setdefault(adapter.store.bucket, []).append(f"S3 {kind} (alpha)")
         if dash.audit_archive is not None:
             buckets.setdefault(_bucket_of(dash.audit_archive) or "", []).append("archive")
         request = self.request

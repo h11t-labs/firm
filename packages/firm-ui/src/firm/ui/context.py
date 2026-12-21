@@ -22,6 +22,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from firm.audit import AuditLog
     from firm.audit.archive import Archive
+    from firm.cache import S3Cache
+    from firm.channel import S3Channel
+    from firm.queue import S3Queue
 
 from sqlalchemy import Engine, inspect
 from sqlalchemy.exc import SQLAlchemyError
@@ -85,6 +88,9 @@ class Dashboard:
     audit: Engine | None = None
     audit_s3: AuditLog | None = None
     audit_archive: Archive | None = None
+    queue_s3: S3Queue | None = None
+    cache_s3: S3Cache | None = None
+    channel_s3: S3Channel | None = None
     audit_logs: dict[str, Engine | AuditLog] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -122,14 +128,28 @@ class Dashboard:
             names.append("channel")
         if self.audit_sources() or self.audit_archive is not None:
             names.append("audit")
+        if self.s3_sources:
+            names.append("s3")
         return names
+
+    @property
+    def s3_sources(self) -> dict[str, S3Queue | S3Cache | S3Channel]:
+        return {
+            key: source
+            for key, source in (
+                ("queue", self.queue_s3),
+                ("cache", self.cache_s3),
+                ("channels", self.channel_s3),
+            )
+            if source is not None
+        }
 
     def close(self) -> None:
         if self.queue is not None:
             self.queue.reset()
         logs = [s.log for s in self.audit_sources()]
         closable = [log for log in logs if not isinstance(log, Engine)]
-        for source in (*closable, self.audit_archive):
+        for source in (*closable, self.audit_archive, *self.s3_sources.values()):
             if source is not None:
                 with contextlib.suppress(Exception):
                     source.close()
@@ -162,6 +182,9 @@ def build_dashboard(
     channel_url: str | None = None,
     audit_url: str | None = None,
     audit_s3: AuditLog | None = None,
+    queue_s3: S3Queue | None = None,
+    cache_s3: S3Cache | None = None,
+    channel_s3: S3Channel | None = None,
     audit_archive: Archive | None = None,
     audit_logs: Mapping[str, str | Engine | AuditLog] | None = None,
 ) -> Dashboard:
@@ -179,7 +202,14 @@ def build_dashboard(
                 created.append(engine)
                 value = engine
             named[name] = value
-        dash = Dashboard(audit_s3=audit_s3, audit_archive=audit_archive, audit_logs=named)
+        dash = Dashboard(
+            audit_s3=audit_s3,
+            audit_archive=audit_archive,
+            audit_logs=named,
+            queue_s3=queue_s3,
+            cache_s3=cache_s3,
+            channel_s3=channel_s3,
+        )
     except Exception:
         for engine in created:
             engine.dispose()

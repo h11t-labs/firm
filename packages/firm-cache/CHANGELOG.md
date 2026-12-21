@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Alpha `S3Cache` with per-key conditional writes, expiry and counters.
 - `queries.cache_entries(conn, limit, offset, sort=..., descending=...)`: a page of entries newest
   or oldest first (`sort="created"`) or largest or smallest first (`sort="size"`), both
   index-backed. `queries.CACHE_SORTS` names the accepted orders.

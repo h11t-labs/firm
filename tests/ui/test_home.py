@@ -194,3 +194,20 @@ def _now():
     from firm._core.clock import now_utc
 
     return now_utc()
+
+
+def test_s3_panel_links_without_scanning_bucket(tmp_path):
+    from unittest.mock import Mock
+
+    from firm.cache import S3Cache
+
+    url = f"sqlite:///{tmp_path / 'cache.db'}"
+    with Cache(url, create_schema=True):
+        client = Mock(spec=MemoryS3)
+        dash = build_dashboard(cache_url=url, cache_s3=S3Cache("objects", client=client))
+        try:
+            body = _home(DashboardApp(dash), prefix="/ops")
+            assert 'href="/ops/s3/cache"' in body and "Alpha" in body
+            assert not client.mock_calls
+        finally:
+            dash.close()

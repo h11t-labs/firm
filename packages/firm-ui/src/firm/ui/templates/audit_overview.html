@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 {% block content %}
-<div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}</h1><p class="lede">{{ summary }}</p></div><ViewTabs items={{ tabs }} label="Audit views" /></div>
+<div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}{% if source %}<Tag text="Alpha" />{% endif %}</h1><p class="lede">{{ summary }}</p></div><ViewTabs items={{ tabs }} label="Audit views" /></div>
 {% if source %}<Source view={{ source }} />{% endif %}
 {% if integrity_view %}
 <section class="integrity-block" aria-label="Integrity">

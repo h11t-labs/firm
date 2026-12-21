@@ -53,6 +53,7 @@ class Urls:
 ROOT_URLS = Urls()  # the dashboard at the root of its own origin — the stdlib server's case
 
 _PART_NAV = {
+    "s3": ("S3", "/s3"),
     "queue": ("Queue", "/queue"),
     "cache": ("Cache", "/cache"),
     "channel": ("Channels", "/channels"),
@@ -479,6 +480,7 @@ def home_page(
     channel: dict[str, Any] | None = None,
     audit: list[dict[str, Any]] | None = None,
     archive: bool = False,
+    s3: list[str] | None = None,
     unreadable: list[str] | None = None,
     system: dict[str, Any] | None = None,
     refresh: int = 10,
@@ -640,6 +642,20 @@ def home_page(
                 "open": "Open audit",
                 "logs": rows,
                 "archive": Markup(urls.path("/audit/archive")) if archive else None,
+            }
+        )
+    if s3:
+        blocks.append(
+            {
+                "kind": "s3",
+                "name": "Storage",
+                "tag": "S3",
+                "note": "Alpha",
+                "href": urls.path("/s3"),
+                "open": "Open S3",
+                "sources": [
+                    {"label": kind.title(), "href": urls.path("/s3/" + kind)} for kind in s3
+                ],
             }
         )
     attention.sort(key=_alarm_order)
@@ -3173,4 +3189,23 @@ def error_page(
         message=message,
         theme=theme,
         urls=urls,
+    )
+
+
+def s3_page(
+    *, kind: str, sources: list[str], urls: Urls, page: dict[str, Any], **context: Any
+) -> str:
+    views = [
+        {"label": k.title(), "url": urls.path("/s3/" + k), "active": k == kind} for k in sources
+    ]
+    return _render(
+        "s3.html",
+        title="S3 · " + kind.title(),
+        active_part="s3",
+        views=views,
+        kind=kind,
+        urls=urls,
+        rows=page["rows"],
+        following=page["next"],
+        **context,
     )

@@ -32,7 +32,8 @@ Database drivers and optional features are extras on the module packages:
 | `firm-queue[fastapi]` | `fastapi` | the FastAPI integration ([`firm.queue.contrib.fastapi`](contrib.md)) |
 | `firm-cache[encryption]` | `cryptography` | cache at-rest encryption (AES-256-GCM) |
 | `firm-cache[msgpack]` | `msgpack` | the cache msgpack value coder |
-| `firm-audit[s3]`, `firm-ui[s3]` or `firm-stack[audit-s3]` | `boto3` | [database-free audit and archives](audit/s3-and-archives.md) |
+| `firm-cache[s3]`, `firm-channel[s3]`, `firm-queue[s3]` | `boto3` | [S3 backends (alpha)](s3-backends.md) |
+| `firm-audit[s3]`, `firm-ui[s3]` or `firm-stack[audit-s3]` | `boto3` | [S3 primary audit storage (alpha) and archives](audit/s3-and-archives.md) |
 
 The driver extras (`postgres`, `mysql`) exist on every module (they resolve to
 `firm-core[postgres]` / `firm-core[mysql]` under the hood), so add them to whichever module you

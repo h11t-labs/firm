@@ -1,0 +1,161 @@
+# S3 cache, channels and queues
+
+> **Alpha** applies to the S3 queue, cache, channels and [primary audit storage](audit/s3-and-archives.md).
+> Use these backends for pilots. APIs and object layouts may change. Test recovery
+> and sustained load on your S3 provider before relying on them for critical work.
+> SQL backends and archive-only destinations are outside this designation.
+>
+> Firm emits a `RuntimeWarning` when the process first opens a primary S3 backend
+> in any environment. Imports and archive-only use do not trigger it.
+
+The adapters use an existing bucket without a database or local volume.
+Install only the modules you need. Each extra supplies the optional S3 client.
+
+```bash
+pip install "firm-cache[s3]" "firm-channel[s3]" "firm-queue[s3]"
+```
+
+All three accept `bucket`, `prefix=`, `region=`, `endpoint_url=` and `client=`.
+The default prefixes are `firm-cache`, `firm-channel` and `firm-queue`.
+Use a separate prefix per environment. Keep the bucket private and grant writes
+only to trusted producers and workers. A queue writer can submit arguments to
+registered jobs. Use the SDK credential chain. Injected clients stay caller-owned.
+
+## Cache
+
+```python
+from firm.cache import S3Cache
+
+with S3Cache("my-bucket", max_age=3600) as cache:
+    cache.set("rate", 0, unless_exist=True)
+    total = cache.increment("rate")
+    values = cache.get_multi(["rate", "last"])
+```
+
+Each normalized key maps to one object under `entries/v1/`. The key name is hashed.
+Values use the same coders and optional `encrypt_key=` as the SQL cache. Set the same
+age and coder options on all clients. Expired entries read as misses. Run `expire()`
+to reclaim them. Both `expire()` and `clear()` scan this namespace and delete only
+the version they read. A concurrent replacement survives. Set `max_size` (estimated bytes) or `max_entries` and call
+`cache.expiry.run_once()` to remove up to `expiry_batch_size` expired entries first,
+then the oldest insertions until the limits are met. Replacements retain FIFO position.
+Older objects use their creation timestamp and encoded value length as estimates.
+Each pass scans all keys and reads their objects, so the limits and automatic passes
+are opt-in. Use `background_expiry=True` with `expiry_interval` in seconds or
+`auto_expire=True` for probabilistic passes after writes. Pending triggers coalesce.
+Concurrent mutations can leave the cache above a limit until a later pass.
+Use `firm-cache s3 --bucket my-bucket --max-entries 5000 --batch-size 100 trim`
+or supply `--cache-s3-max-entries` and/or `--cache-s3-max-size` to firm-ui. Batch operations commit one key at a time. Two concurrent
+`fetch()` calls may both compute their defaults.
+
+## Channels
+
+```python
+from threading import Event
+from firm.channel import S3Channel
+
+received = Event()
+with S3Channel("my-bucket", message_retention=300) as channel:
+    channel.subscribe("updates", lambda data: received.set())
+    channel.broadcast("updates", b"refresh")
+    received.wait(5)
+```
+
+Each subscription starts at the last committed sequence on that topic. A background
+listener polls each subscribed topic every second by default. Callbacks receive bytes
+in commit order. Subscriber cursors live in memory. Restarting a subscriber does
+not replay messages and a subscriber that falls behind retention may miss messages.
+By default a broadcast trims the current page and at most one older page. Call `trim("updates")`
+for an idle topic or `trim()` to scan all topics. Empty topics retain their sequence.
+Set `trim_batch_size` (CLI `--batch-size`) to bound deletions per manual pass and
+per automatically visited page. The default manual pass trims every expired message.
+
+## Queue
+
+```python
+from firm.queue import S3Queue, job
+
+@job(queue="reports", attempts=3)
+def build_report(number):
+    print(number)
+
+with S3Queue("my-bucket", name="reports") as queue:
+    ident = queue.enqueue(build_report, 42)
+    queue.run_once()
+```
+
+Import the decorated jobs in every worker process. Use `queue.enqueue_at(when, job, ...)`
+or `queue.enqueue_in(delay, job, ...)` for scheduled work. The decorator's own
+`job.enqueue()` continues to use the SQL runtime. Lower priority numbers run first,
+then lower ids. For continuous processing call `worker = queue.worker()`, then
+`worker.start()`. Call `worker.stop(timeout=None)` before closing the queue.
+
+Delivery is at least once. Make handlers idempotent. Workers renew their claim
+every third of `lease_seconds` (default lease 300 seconds). Another worker may take
+over after expiry. A stale claim cannot acknowledge its successor or undo external
+effects of a handler. Keep worker clocks synchronized. Reported exceptions use the
+job retry policy. Worker crashes allow redelivery without consuming a retry attempt.
+Use `failed()` to inspect exhausted jobs and `retry(id)` or `discard(id)` to resolve
+them. Successful jobs leave the queue immediately. Concurrency groups are rejected.
+Workers await async handlers. Call `run_once()` from a synchronous worker thread.
+Recurring scheduling, transactional SQL enqueue and results are outside these adapters.
+
+## Dashboard and CLI
+
+```bash
+pip install "firm-ui[s3]"
+firm-ui --queue-s3-bucket my-bucket --queue-s3-name reports --cache-s3-bucket my-bucket --cache-s3-max-age 3600 --channel-s3-bucket my-bucket --channel-trim-retention 300
+firm-queue s3 --bucket my-bucket --name reports stats
+firm-queue s3 --bucket my-bucket --name reports work --import myapp.jobs --once
+firm-cache s3 --bucket my-bucket --max-age 3600 stats
+firm-channel s3 --bucket my-bucket --retention 300 stats
+```
+
+Set `--s3-region` and `--s3-endpoint` on firm-ui, or `--region` and `--endpoint-url`
+on module commands. Override prefixes with `--queue-s3-prefix`, `--cache-s3-prefix`
+and `--channel-s3-prefix` (module commands use `--prefix`). Match retention settings
+to the application before using cleanup. Cache expiry defaults to two weeks and
+channel retention to one day. With the Python API pass configured instances as
+`build_dashboard(queue_s3=queue, cache_s3=cache, channel_s3=channel)`.
+The dashboard closes these adapters when closed.
+
+The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
+CLI `stats` returns the same metadata as JSON.
+Choose **Calculate totals** or CLI `summary` for an explicit full namespace scan.
+Totals are observations across multiple objects and may move during concurrent writes.
+The totals page disables automatic refresh. Pass the next cursor to `stats --cursor`.
+Queue views read only metadata. Cache and channel views fetch one object per
+displayed key or topic, showing hashed identifiers and omitting payloads.
+A topic sequence is a high-water mark with possible gaps. Message counts cover
+only its latest page. Use queue `retry ID` or `discard ID` for failed jobs, cache
+`expire` or `clear`, and channel `trim` in the CLI or dashboard. Cleanup scans the
+entire selected namespace. Protect the dashboard with [authentication](ui.md).
+
+
+## Limits and failure handling
+
+Topics and queues use `topics/v2/` and `queues/v2/` for the first page, with
+additional pages under `topics/v2-pages/` and `queues/v2-pages/`. This replaces
+the unreleased single-object prototype. Each page holds up to 128 sequence
+numbers. Topics can roll over sooner near 256 KiB. Each encoded object is
+limited to 16 MiB. Keep payloads small. A worker lists metadata pages to
+select by priority, reusing unchanged page candidates until the next due time.
+A new worker reads every active metadata page. Empty sealed pages retain
+zero-byte fences, so listing cost grows with history. Use low-rate workloads.
+
+Job arguments live in separate `arguments/v1/` objects. Acknowledgment and
+discard remove them after committing metadata. An interruption between writes
+can leave an unreferenced object. Do not expire these objects automatically.
+On versioned buckets configure lifecycle cleanup for noncurrent versions only.
+Grant ListBucket, GetObject and PutObject, plus DeleteObject for queue and cache.
+
+Require strong read-after-write consistency, conditional PUT with `If-Match` and
+`If-None-Match`, and conditional DELETE for the cache. Cleanup across keys needs LIST.
+Conflicting mutations retry up to 32 times. Network errors may leave the outcome
+unknown. Check the resulting state before repeating an increment, enqueue or broadcast.
+Use SDK clients with automatic retries disabled for these writes. The built-in
+client uses one attempt. A failed cache read reports the error via `on_error` and
+returns a miss. Writes propagate errors.
+
+See [audit storage and archives](audit/s3-and-archives.md) for the separate
+append-only, indexed audit layout.

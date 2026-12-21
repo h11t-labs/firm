@@ -303,3 +303,38 @@ def test_live_rollover_repeated_targets(live, monkeypatch):
     assert [r["id"] for r in reader.history(correlation_id="0")] == [4, 3, 2, 1]
     assert queries.audit_count(reader, subject=("Document", 7)) == 10
     assert len(queries.audit_search(reader, subject=("Document", 7))) == 10
+
+
+def test_live_s3_backends(live):
+    """Use the same isolated bucket prefix and live conditional writes as the audit suite."""
+    from threading import Event
+
+    from firm.cache import S3Cache
+    from firm.channel import S3Channel
+    from firm.queue import S3Queue, job
+
+    _, archive, client, bucket = live
+    options = {"client": client, "prefix": archive.store.prefix + "adapters"}
+    ready = Event()
+    seen = []
+
+    @job()
+    def report(value):
+        seen.append(value)
+
+    with (
+        S3Cache(bucket, **options) as cache,
+        S3Channel(bucket, polling_interval=0.1, **options) as listener,
+        S3Channel(bucket, **options) as sender,
+        S3Queue(bucket, **options) as queue,
+        S3Queue(bucket, **options) as worker,
+        ThreadPoolExecutor(4) as pool,
+    ):
+        assert sorted(pool.map(lambda _: cache.increment("n"), range(8))) == list(range(1, 9))
+        assert cache.delete("n") and not cache.exist("n")
+        listener.subscribe("test", lambda data: ready.set() if data == b"ok" else None)
+        sender.broadcast("test", "ok")
+        assert ready.wait(10)
+        queue.enqueue(report, 42)
+        assert sum(pool.map(lambda _: worker.run_once(), range(4))) == 1
+        assert seen == [42]

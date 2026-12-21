@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Primary S3 storage now emits an alpha warning on first use and requires firm-core 1.2.
+
 - Read queries for an overview of one log, in `firm.audit.queries` and (same names and shapes)
   `firm.audit.storage.s3.queries`: `audit_daily(conn, now, days=7)` counts events per UTC
   calendar day and `audit_actions(conn, limit=10)` ranks actions by count. On S3 both read the

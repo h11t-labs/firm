@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Conditional S3 document updates with bounded retries for mutable state.
+
 - `schema_setup.schema_revision()` compares a package's version stamp with its bundled
   migrations: current, behind (an upgrade is due), unknown (stamped by a newer release) or
   unstamped.

@@ -23,6 +23,9 @@
 <div class="sec"><h2><a href="{{ b.href }}">{{ b.name }}</a>{% if b.tag %}<Tag text={{ b.tag }} />{% endif %}{% if b.note %} <span class="note">{{ b.note }}</span>{% endif %}</h2><a class="note" href="{{ b.href }}">{{ b.open }} →</a></div>
 {% if b.kind == "channel" and b.hours %}
 <div class="cols home-cols" role="img" aria-label="Messages buffered per hour over the last {{ b.hours_span }} hours">{% for h in b.hours %}<span title="{{ h.title }}"><i style="--h:{{ h.pct }}%"></i></span>{% endfor %}</div>
+{% elif b.kind == "s3" %}
+<div class="actions">{% for item in b.sources %}<a class="btn" href="{{ item.href }}">{{ item.label }}</a>{% endfor %}</div>
+<p class="secondary">Open a backend to load its entries and request totals.</p>
 {% elif b.kind == "audit" %}
 <ul class="home-logs">
 {% for log in b.logs %}<li><a href="{{ log.href }}"><span class="dot {{ log.tone }}"></span><span class="name{{ " alarm" if log.alarm else "" }}">{{ log.name }}{% if log.tag %}<Tag text={{ log.tag }} />{% endif %}</span><span class="mono secondary">{{ log.events }}</span><span class="word{{ " alarm" if log.alarm else "" }}">{{ log.word }}</span></a></li>

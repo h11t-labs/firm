@@ -80,7 +80,9 @@ class InterruptiblePoller:
         self._stop.set()
         self._wake.set()
         if self._thread is not None:
-            self._thread.join(timeout)
+            # A subscriber can close the listener from its own callback.
+            if self._thread is not threading.current_thread():
+                self._thread.join(timeout)
             self._thread = None
 
     def wake(self) -> None:

@@ -1,5 +1,11 @@
 # S3 storage and archives
 
+> **Alpha** applies to `S3Storage` as the primary event store. Its API and object layout
+> may change. Archiving a SQL log to S3 is independent of this status.
+>
+> Firm emits a `RuntimeWarning` when the process first opens a primary S3 backend
+> in any environment. Imports and archive-only use do not trigger it.
+
 `AuditLog` owns event preparation, signing, sealing, verification, retention and background
 loops. Select its persistence with `storage=SqlStorage(...)` or `storage=S3Storage(...)`;
 the same audit implementation runs above either adapter. SQL remains the default, so existing

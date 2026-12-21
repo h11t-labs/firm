@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Alpha `S3Queue` with renewable claims, scheduled jobs and retries.
 - `queries.jobs_by_state(conn, "failed")` rows carry `error`, the recorded traceback text, so a
   list can show why each job failed without one `job_detail` call per row.
 - Filtered job reads in `firm.queue.queries`: `filtered_jobs`, `count_jobs` and `job_ids` narrow

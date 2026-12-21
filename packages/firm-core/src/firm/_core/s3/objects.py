@@ -66,11 +66,13 @@ class ObjectStore:
         region: str | None = None,
         endpoint_url: str | None = None,
         client: Any = None,
+        total_attempts: int = 3,
     ) -> None:
         if not bucket or not prefix.strip("/") or ".." in prefix.split("/"):
             raise ValueError("bucket and a nonempty, safe prefix are required")
         self.bucket = bucket
         self.prefix = prefix.strip("/") + "/"
+        self._single_attempt = total_attempts == 1
         self._owns_client = client is None
         if client is None:
             try:
@@ -85,7 +87,7 @@ class ObjectStore:
                 config=Config(
                     connect_timeout=5,
                     read_timeout=15,
-                    retries={"mode": "standard", "total_max_attempts": 3},
+                    retries={"mode": "standard", "total_max_attempts": total_attempts},
                     # Maintenance reads fan out over a bounded thread pool.
                     max_pool_connections=32,
                 ),
@@ -247,6 +249,12 @@ class ObjectStore:
             )
         except Exception as exc:
             if error_code(exc) in {"PreconditionFailed", "ConditionalRequestConflict", "412"}:
+                metadata = getattr(exc, "response", {}).get("ResponseMetadata", {})
+                if self._single_attempt and metadata.get("RetryAttempts", 0):
+                    saved = self.read_tagged(key)
+                    if data and saved is not None and saved[0] == data:
+                        return True
+                    raise UnknownWriteOutcome(f"Ambiguous conditional write to {key}") from exc
                 return False
             raise
         return True
