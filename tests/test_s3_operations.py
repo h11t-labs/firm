@@ -258,6 +258,10 @@ def test_s3_filtered_cursors_and_stale_worker():
     assert page["rows"][0]["id"] == 2
     assert q.inspect_page(page["next"], status="failed")["rows"][0]["id"] == 1
     q.update_worker("ab", 3)
+    app = DashboardApp(build_dashboard(queue_s3=q))
+    with patch.object(q, "workers", side_effect=AssertionError("unexpected worker lookup")):
+        assert b"Show worker heartbeats" in app.handle(UIRequest("GET", "/s3/queue")).body
+    assert b"1 active" in app.handle(UIRequest("GET", "/s3/queue", query="workers=1")).body
     with patch("firm.queue.s3_publish.now_utc", return_value=now_utc() + timedelta(seconds=100)):
         assert not q.workers()
         q.update_worker("cd", 1)
