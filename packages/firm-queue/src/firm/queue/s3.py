@@ -439,6 +439,20 @@ class S3Queue(Publications, Groups):
                 return "blocked"
         return "ready"
 
+    def latest_page_status(self) -> dict[str, int | bool]:
+        """Check the newest metadata page and pause flag without scanning older pages."""
+        number = self._latest(self.key)
+        page, tag = self._read(self._page(self.key, number))
+        if number and not tag:
+            raise ObjectConflict("missing S3 queue page")
+        rows = page.get("jobs", {})
+        return {
+            "paused": self.paused(),
+            "failed": sum(bool(row["failed"]) for row in rows.values()),
+            "jobs": len(rows),
+            "partial": number > 0,
+        }
+
     def summary(self) -> dict[str, int | float]:
         """One metadata scan, with no argument or result values in the response."""
         now = now_utc()

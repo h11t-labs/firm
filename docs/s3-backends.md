@@ -268,6 +268,13 @@ channel retention to one day. With the Python API pass configured instances as
 `build_dashboard(queue_s3=queue, cache_s3=cache, channel_s3=channel)`.
 The dashboard closes these adapters when closed.
 
+On a multi-part overview, each refresh checks the latest S3 queue page and
+pause flag (one LIST and two GETs). Failures on earlier pages need an explicit
+totals scan. A read failure shows unknown status. Cache and channel storage
+stay unchecked on the overview. Publisher counters cover the attached
+instances only. Open the queue and select **Show worker heartbeats** for
+worker presence and shard preferences.
+
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
 CLI `stats` returns the same metadata as JSON.
 Choose **Calculate totals** or CLI `summary` for an explicit full namespace scan.

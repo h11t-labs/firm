@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Expose bounded latest-page status for S3 queue dashboards.
+
 - Retry explicit S3 throttling of completed job argument cleanup without replaying handlers.
 
 - Prefer a configurable S3 page shard within each job priority and steal from idle peers.
