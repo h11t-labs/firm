@@ -216,7 +216,7 @@ def test_the_verdict_looks_the_same_on_overview_and_events(tmp_path, monkeypatch
         blocks = []
         for path in ("/audit/overview", "/audit"):
             _, body, _ = _get(app, path)
-            start = body.index('<div class="verdict warn"')
+            start = body.index('<div class="integrity warn banner"')
             blocks.append(body[start : body.index("</ul>", start)])
     finally:
         dash.close()

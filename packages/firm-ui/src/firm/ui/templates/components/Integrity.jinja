@@ -1,7 +1,7 @@
 {#def view #}
-{# The TAMPERED alarm (design D22-D25): a full-width `role="alert"` banner that says what is wrong,
-   which records, and how to verify it. <IntegrityVerdict/> picks it for that state and draws every
-   other state itself. `view` is built by render._integrity_view: every string, link, icon, and
+{# The integrity banner (design D22-D25), one design for every state that asks for action: red for
+   TAMPERED (`role="alert"`), amber for a warning, an error or a log never verified. It says what is
+   wrong, where, and what to do. <IntegrityVerdict/> picks it and draws the calm states itself. `view` is built by render._integrity_view: every string, link, icon, and
    tone token is decided there, so this only places them. #}
 <div class="integrity {{ view.strip_class }} banner"{% if view.role_alert %} role="alert"{% endif %}>
   <span class="integrity-icon">{{ view.icon }}</span>

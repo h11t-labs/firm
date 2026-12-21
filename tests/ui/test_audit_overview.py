@@ -104,7 +104,7 @@ def test_protection_bar_shows_the_three_classes_and_goes_plain_when_tampered() -
     calm = page(None)
     assert '<i class="sealed" style="--n:7">' in calm and "Signed, not yet sealed" in calm
     assert '<div class="statebar seal"' in calm
-    assert calm.count(">Integrity<") == 1  # the strip names itself; no second heading above it
+    assert calm.count("Never verified") == 1  # the banner names itself; no second heading above it
     tampered = page(
         {
             "outcome": "tampered",
@@ -222,7 +222,7 @@ def _overview(name: str, seal_counts: dict | None = None) -> str:
     )
 
 
-@pytest.mark.parametrize("name", [n for n in _STATES if n != "tampered"])
+@pytest.mark.parametrize("name", ["ok", "not_configured"])
 def test_verdict_is_a_heading_with_its_sentence_for_every_calm_state(runtime, name) -> None:
     body = _overview(name)
     word = render._INTEGRITY_WORD[name]
@@ -233,6 +233,17 @@ def test_verdict_is_a_heading_with_its_sentence_for_every_calm_state(runtime, na
     assert f'<p class="verdict-explain">{render._INTEGRITY_EXPLAIN[name]}</p>' in body
     assert body.count(">Integrity<") == 1  # one verdict, no second strip
     assert 'role="alert"' not in body
+
+
+@pytest.mark.parametrize("name", ["warning", "error", "never_ran"])
+def test_what_needs_attention_is_the_tampered_banner_in_amber(runtime, name) -> None:
+    body = _overview(name)
+    assert '<div class="integrity warn banner">' in body  # no role="alert": nothing is proven
+    assert f'<span class="integrity-word">{render._INTEGRITY_WORD[name]}</span>' in body
+    assert f'<p class="integrity-meaning">{render._INTEGRITY_EXPLAIN[name]}</p>' in body
+    assert 'class="integrity-findings"' in body and "firm-audit verify</code>" in body
+    assert "integrity-caution" not in body  # "keep the evidence" belongs to tampering
+    assert 'class="verdict' not in body
 
 
 def test_verdict_sentences_claim_only_what_the_dashboard_knows() -> None:
@@ -254,7 +265,8 @@ def test_verdict_notes_and_causes_come_from_the_integrity_view(runtime) -> None:
     barred = _overview("ok", {"sealed": 7, "unsealed": 2, "unprotected": 1})
     assert "unsealed tail" not in barred and "Signed, not yet sealed" in barred
     error = _overview("error")
-    assert "verify failed: unknown key_id k9" in error and "verified" in error
+    assert '<span class="finding-ref">verify</span>' in error
+    assert "failed: unknown key_id k9" in error and "verified" in error
     assert "set FIRM_AUDIT_KEY to enable tamper-evidence" in _overview("not_configured")
 
 

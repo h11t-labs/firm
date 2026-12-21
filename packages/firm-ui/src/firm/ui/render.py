@@ -2386,8 +2386,8 @@ _INTEGRITY_ICON = {
     "never_ran": "shield-alert",
     "not_configured": "shield",  # plain outline — neutral, no alarm
 }
-# The status word paired with the "Integrity" label, e.g. "Integrity  OK". TAMPERED stays
-# upper-case: it is the one alarm state, rendered as a banner where the shout is the point.
+# The status word, e.g. "Integrity  OK"; a banner (tampered, warning, error, never verified) shows
+# it upper-case. TAMPERED is upper-case everywhere: it is the one proven alarm.
 _INTEGRITY_WORD = {
     "ok": "OK",
     "warning": "Warning",
@@ -2430,29 +2430,32 @@ _MAX_AFFECTED_JSON = 64 * 1024
 
 def _cause_text(
     cause: str, status: dict[str, Any], verify_max_age: float, anchor_max_age: float
-) -> str:
-    """The itemized WARNING/ERROR line for one machine cause token — distinct prose per cause so
-    the amber strip never reads as one undifferentiated colour (design D22)."""
+) -> dict[str, str]:
+    """The finding for one machine cause token: ``ref``, the piece that needs attention (shown as a
+    chip), and ``why``, what is wrong with it — distinct prose per cause (design D22)."""
     if cause == "stale":
-        return (
-            f"verify last ran {_reltime(status['ran_at'])} "
-            f"(expected within {_humanize(verify_max_age)})"
-        )
+        return {
+            "ref": "verify",
+            "why": f"last ran {_reltime(status['ran_at'])} "
+            f"(expected within {_humanize(verify_max_age)})",
+        }
     if cause == "sealer_stalled":
-        return (
-            f"sealer stalled — oldest unsealed row {_reltime(status['unsealed_tail_oldest_at'])} "
-            f"({_num(status['unsealed_tail_count'])} rows)"
-        )
+        return {
+            "ref": "sealer",
+            "why": f"stalled — oldest unsealed row {_reltime(status['unsealed_tail_oldest_at'])} "
+            f"({_num(status['unsealed_tail_count'])} rows)",
+        }
     if cause == "anchor_stale":
-        return (
-            f"anchor stale — newest anchor {_reltime(status['newest_anchor_at'])} "
-            f"(expected within {_humanize(anchor_max_age)})"
-        )
+        return {
+            "ref": "anchor",
+            "why": f"stale — newest anchor {_reltime(status['newest_anchor_at'])} "
+            f"(expected within {_humanize(anchor_max_age)})",
+        }
     if cause == "verify_warnings":
         n = status["warning_count"]
         count = f"{_num(n)} warning{'' if n == 1 else 's'}"
-        return f"verify reported {count} — check sealer and anchor liveness"
-    return cause
+        return {"ref": "verify", "why": f"reported {count} — check sealer and anchor liveness"}
+    return {"ref": "", "why": cause}
 
 
 def _affected_cells(urls: Urls, raw: str | None, base: str = "/audit") -> list[dict[str, Any]]:
@@ -2510,17 +2513,24 @@ def _integrity_view(
         "explain": _INTEGRITY_EXPLAIN[state.state],
         "escalate": state.escalate,
         "role_alert": state.state == "tampered",
-        "layout": "banner" if state.state == "tampered" else "strip",
+        # What asks for action is a tinted banner, red or amber; the calm states are plain text.
+        "layout": "banner" if state.tone in ("danger", "warn") else "plain",
         "when": None,
         "when_label": "",
         "detail": "",
         "facts": [],
-        "cause_lines": [],
         "headline": "",
         "meaning": "",
         "findings": [],
         "next_step": None,
     }
+
+    if state.tone == "warn":
+        view["meaning"] = view["explain"]
+        view["next_step"] = Markup(
+            '<span class="integrity-verify">Check again: <code>firm-audit verify</code></span>'
+            f'<a href="{_TAMPER_DOCS_URL}">read the docs</a>'
+        )
 
     if state.state == "not_configured":
         view["detail"] = "set FIRM_AUDIT_KEY to enable tamper-evidence"
@@ -2536,6 +2546,7 @@ def _integrity_view(
             view["detail"] = (
                 "key configured — enable sealing, then schedule a firm-audit verify cron"
             )
+        view["findings"] = [{"ref": "", "why": view["detail"]}]
         return view
 
     assert s is not None  # ok/warning/error/tampered always carry a status row
@@ -2600,13 +2611,15 @@ def _integrity_view(
     view["when_label"] = "verified"
 
     # warning / error: itemize the causes; ERROR leads with the failure message itself (D24).
-    items: list[str] = []
+    items: list[dict[str, str]] = []
     if state.state == "error" and s["error_message"]:
-        items.append(f"verify failed: {s['error_message']}")
+        items.append({"ref": "verify", "why": f"failed: {s['error_message']}"})
     items.extend(
         _cause_text(token, s, state.verify_max_age, state.anchor_max_age) for token in state.causes
     )
-    view["cause_lines"] = items
+    view["findings"] = items
+    if items:
+        view["headline"] = f"{_num(len(items))} cause{'' if len(items) == 1 else 's'}"
     return view
 
 

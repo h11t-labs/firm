@@ -79,17 +79,17 @@ def test_render_ok_is_a_calm_verdict(runtime) -> None:
 
 def test_render_warning_itemizes_the_cause(runtime) -> None:
     body = _audit_html(_state(_status(outcome="warning", warning_count=2)))
-    assert 'class="verdict warn"' in body
-    assert 'class="verdict-icon"' in body
+    assert 'class="integrity warn banner"' in body
+    assert 'class="integrity-icon"' in body
     assert ">Warning</span>" in body
-    assert "verify reported 2 warnings" in body
+    assert "reported 2 warnings" in body
 
 
 def test_render_error_carries_the_failure_message(runtime) -> None:
     body = _audit_html(_state(_status(outcome="error", error_message="unknown key_id ab12")))
-    assert 'class="verdict warn"' in body
+    assert 'class="integrity warn banner"' in body
     assert ">Error</span>" in body
-    assert "verify failed: unknown key_id ab12" in body
+    assert "failed: unknown key_id ab12" in body
 
 
 def test_render_tampered_is_a_banner_with_links_and_next_step(runtime) -> None:
@@ -149,7 +149,7 @@ def test_render_tampered_without_messages_falls_back_to_generic_meaning(runtime)
     status = _status(outcome="tampered", tampered_count=1, affected_identifiers=affected)
     body = _audit_html(_state(status))
     assert "no longer matches its signatures" in body
-    assert 'class="integrity-items"' not in body  # nothing to itemize
+    assert 'class="finding-why"' not in body  # nothing to itemize
     assert 'href="/audit/4041"' in body
 
 

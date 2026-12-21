@@ -1,8 +1,8 @@
 {#def view, facts=None #}
-{# An audit log's verdict, the same on its overview and its event list: shield and verdict at heading size, the facts on one note line, then the sentence that
-   says what the verdict covers. Every word comes from `view`; `facts` lets the overview drop a
-   fact it shows elsewhere. TAMPERED is the existing <Integrity/> banner, findings, role="alert"
-   and next steps included, so the alarm reads the same on every page. #}
+{# An audit log's verdict, the same on its overview and its event list. A state that asks for action
+   is the <Integrity/> banner; a calm one is plain text: shield and word at heading size, the facts
+   on one note line, then the sentence that says what the verdict covers. Every word comes from
+   `view`; `facts` lets the overview drop a fact it shows elsewhere. #}
 {% if view.layout == 'banner' %}
 <Integrity view={{ view }} />
 {% else %}
@@ -12,11 +12,9 @@
     <span class="verdict-icon">{{ view.icon }}</span>
     <h2><span class="integrity-label">Integrity</span> <span class="integrity-word">{{ view.word }}</span></h2>
     {% if shown %}<span class="integrity-facts">{% for f in shown %}<span class="integrity-fact"><span class="fk">{{ f.label }}</span> <span class="fv">{{ f.value }}</span></span>{% endfor %}</span>
-    {% elif view.when %}<span class="integrity-when">{{ view.when_label }} {{ view.when }}</span>{% endif %}
+    {% endif %}
   </div>
   {% if view.explain %}<p class="verdict-explain">{{ view.explain }}</p>{% endif %}
   {% if view.detail %}<p class="verdict-detail">{{ view.detail }}</p>{% endif %}
-  {% if view.cause_lines %}<ul class="integrity-items">{% for line in view.cause_lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
-  {% if view.next_step %}<div class="integrity-next">{{ view.next_step }}</div>{% endif %}
 </div>
 {% endif %}

@@ -29,7 +29,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Changed
 
-- An audit log's integrity verdict looks the same on its event list as on its overview.
+- An audit log's integrity verdict looks the same on its event list as on its overview, and a
+  warning, an error and a log never verified use the tampered banner's design in amber.
 - Auto-refresh is one setting for the whole dashboard (cookie `firm_refresh`, 10 seconds by
   default) instead of one per part; the refresh form no longer sends a `part` field. The old
   per-part cookies are ignored.
