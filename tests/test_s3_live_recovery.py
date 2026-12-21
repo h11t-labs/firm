@@ -152,6 +152,19 @@ def _cycle(options, rounds, log_id, offset):
             assert [v for v in messages if v.startswith(f"{i}-")] == [f"{i}-{j}" for j in sequences]
 
 
+def _reconcile(options, log_id, total):
+    """Stream all physical pages after restart with one counter per producer."""
+    expected = [0] * 4
+    with AuditLog(storage=S3Storage(**options, log_id=log_id)) as reader:
+        assert reader.count() == 4 * total
+        for refs in reader.storage.journal.above(0):
+            for row in reader.storage.iter_events(refs):
+                sender, seq = map(int, row["action"].split("-"))
+                assert 0 <= sender < 4 and seq == expected[sender]
+                expected[sender] += 1
+        assert expected == [total] * 4
+
+
 def test_memory_replica_cycle():
     from tests.audit.conftest import MemoryS3
 
@@ -159,6 +172,7 @@ def test_memory_replica_cycle():
     log_id = str(uuid4())
     for i in range(3):
         _cycle(options, 23, log_id, i * 23)
+    _reconcile(options, log_id, 69)
 
 
 @pytest.mark.backend_contract
@@ -172,18 +186,14 @@ def test_live_s3_replica_cycles(live_s3):
     cycles = 0
     rounds = 12 if seconds else 3
     log_id = str(uuid4())
+    options = {
+        "bucket": bucket,
+        "prefix": prefix,
+        "region": primary.meta.region_name,
+        "endpoint_url": primary.meta.endpoint_url,
+    }
     while True:
-        _cycle(
-            {
-                "bucket": bucket,
-                "prefix": prefix,
-                "region": primary.meta.region_name,
-                "endpoint_url": primary.meta.endpoint_url,
-            },
-            rounds,
-            log_id,
-            cycles * rounds,
-        )
+        _cycle(options, rounds, log_id, cycles * rounds)
         cycles += 1
         elapsed = time.monotonic() - start
         if cycles % 10 == 0:
@@ -192,7 +202,8 @@ def test_live_s3_replica_cycles(live_s3):
                 flush=True,
             )
         if elapsed >= seconds:
-            print(f"{cycles} replica cycles verified in {elapsed:.1f}s")
+            _reconcile(options, log_id, cycles * rounds)
+            print(f"{cycles} cycles in {elapsed:.1f}s, reconciled {4 * cycles * rounds} events")
             return
         time.sleep(min(5, seconds - elapsed))
 
@@ -271,13 +282,73 @@ def test_memory_pressure():
 
 @pytest.mark.backend_contract
 def test_live_s3_pressure(live_s3):
+    import os
+
     primary, bucket, prefix = live_s3
-    _pressure(
+    seconds = int(os.getenv("FIRM_S3_OVERLOAD_SECONDS", "0"))
+    assert seconds >= 0
+    start = time.monotonic()
+    cycles = 0
+    while True:
+        _pressure(
+            {
+                "bucket": bucket,
+                "prefix": f"{prefix}/{cycles}",
+                "region": primary.meta.region_name,
+                "endpoint_url": primary.meta.endpoint_url,
+            },
+            10,
+        )
+        cycles += 1
+        elapsed = time.monotonic() - start
+        if elapsed >= seconds:
+            print(f"{cycles * 80} attempts per backend verified in {elapsed:.1f}s")
+            return
+
+
+def _shard_race(options):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from firm.queue import job
+
+    task = job()(lambda i: i)
+    with S3Queue(**options) as producer:
+        for i in range(2):
+            producer.enqueue_many([(task, (i,), {}) for _ in range(128)])
+        producer.refresh_claim_index()
+    gate = Barrier(2, timeout=30)
+
+    def take(shard):
+        with S3Queue(**options) as worker:
+            gate.wait()
+            ids = []
+            for _ in range(4):
+                claim = worker.claim(shard=shard, shards=2)
+                ids.append(claim.id)
+                worker.acknowledge(claim)
+            return ids
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(take, range(2))) == [[1, 2, 3, 4], [129, 130, 131, 132]]
+    with S3Queue(**options) as replacement:
+        assert replacement.claim(shard=3, shards=4).id == 5
+
+
+def test_memory_shard_race():
+    from tests.audit.conftest import MemoryS3
+
+    _shard_race({"bucket": "test", "client": MemoryS3(), "prefix": "race"})
+
+
+@pytest.mark.backend_contract
+def test_live_s3_shard_race(live_s3):
+    primary, bucket, prefix = live_s3
+    _shard_race(
         {
             "bucket": bucket,
             "prefix": prefix,
             "region": primary.meta.region_name,
             "endpoint_url": primary.meta.endpoint_url,
-        },
-        10,
+        }
     )

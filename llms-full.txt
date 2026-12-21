@@ -292,14 +292,23 @@ A failure means keep the node isolated. A match is a point-in-time check.
 Require provider recovery and quorum checks too. Firm cannot isolate nodes
 behind your load balancer. This test does not exercise host or network failure.
 
-Weekly runs repeat concurrent producer cycles for five
-minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
-endpoint and SDK credentials as described in [testing](testing-and-contributing.md)
-and run:
+Weekly runs repeat concurrent producer cycles and overload bursts for five
+minutes each. To qualify a provider on a dedicated long-lived runner, set
+`FIRM_TEST_S3_BUCKET`, `FIRM_TEST_S3_ENDPOINT` and SDK credentials as described
+in [testing](testing-and-contributing.md). Use a separate deployment and run
+for each provider. Replace `minio` with `rustfs` for the RustFS run.
 
 ```bash
-FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=86400 uv run pytest -s tests/test_s3_live_recovery.py
+bash benchmarks/qualify-s3.sh minio
 ```
+
+The runner checks versioning, runs 24 hours of growing replica cycles, streams
+all remaining audit bodies to verify each producer's sequence, then exercises
+30 minutes of eight-way bursts with one available publication slot. It also
+checks restart recovery, cross-worker claims and experimental packed replay.
+Budget extra time for the final scan and cleanup. Store the XML, log and
+completion SHA under `results/` with the provider version and deployment
+description. A short CI pass does not qualify as a 24-hour run.
 
 Use a dedicated versioned bucket with room for all cycles until fixture cleanup.
 Each cycle opens four independent producers, checks ordered delivery per producer,
