@@ -531,8 +531,10 @@ Require strong read-after-write consistency, conditional PUT with `If-Match` and
 Conflicting mutations retry up to 32 times. Network errors may leave the outcome
 unknown. Check the resulting state before repeating an increment, enqueue or broadcast.
 Use SDK clients with automatic retries disabled for these writes. The built-in
-client uses one attempt. A failed cache read reports the error via `on_error` and
-returns a miss. Writes propagate errors.
+client uses one attempt. Cache reads through `get` and `exist` report storage or
+decoding errors via `on_error` and return a miss. A normal `fetch` reports and
+raises the error to avoid overwriting unreadable data. Use `force=True` to
+explicitly bypass the read. Writes propagate errors.
 
 See [audit storage and archives](audit/s3-and-archives.md) for the separate
 append-only, indexed audit layout.

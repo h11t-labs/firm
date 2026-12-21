@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Upgrade selected extras together so existing installations receive the S3 adapters.
+
 ### Added
 
 - `firm[audit-s3]` installs the optional audit S3 SDK; `[all]` includes it too.

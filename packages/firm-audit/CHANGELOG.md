@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Keep empty split reference filters consistent across count, search and history.
+
 - Stage grouped S3 audit writes concurrently before publishing the ordered page.
 
 ### Added

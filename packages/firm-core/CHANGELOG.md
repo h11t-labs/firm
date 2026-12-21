@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Report unknown parallel migration stamps even alongside the expected head.
+
 - Expose per-key S3 delete errors to adapters.
 
 - S3 reads can reuse supplied bytes after a conditional GET returns 304.

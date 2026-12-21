@@ -117,7 +117,7 @@ def schema_revision(
     if not stamped:
         return SchemaRevision("unstamped", None, head)
     shown = ", ".join(stamped)
-    if head in stamped:
+    if stamped == [head]:
         return SchemaRevision("current", head, head)
     if set(stamped) <= _known_revisions(migrations_package):
         return SchemaRevision("behind", shown, head)
