@@ -1,14 +1,15 @@
 {% extends "layout.html" %}
 {% block content %}
 {# The dashboard overview: every part that is on, at a glance. Alarms from any part, the audit
-   logs' integrity included, gather under "Needs attention"; each part's own page keeps its own. #}
-<div class="titlebar"><div><h1>Overview</h1><p class="lede">{{ part_count }} {{ "part" if part_count == 1 else "parts" }} on{% if attention %}, {{ attention | length }} {{ "item needs" if attention | length == 1 else "items need" }} attention{% else %}, nothing needs attention{% endif %}.</p></div></div>
+   logs' integrity included, gather under "Needs attention", each tagged with its part; then one
+   block per part in that part's own form, and how the dashboard and its parts run. #}
+<div class="titlebar"><div><h1>Overview</h1><p class="lede">{{ part_count }} {{ "part" if part_count == 1 else "parts" }}{% if backends %} on {{ backends }}{% endif %} · {% if attention %}{{ attention | length }} {{ "thing needs" if attention | length == 1 else "things need" }} attention{% else %}nothing needs attention{% endif %}</p></div></div>
 <section>
 <div class="sec" style="margin-top:0"><h2>Needs attention</h2>{% if attention %}<span class="note">{{ attention | length }} {{ "item" if attention | length == 1 else "items" }}</span>{% endif %}</div>
 {% if attention %}
 <ul class="attn">
 {% for a in attention %}
-<li><div class="what"><span class="dot {{ a.tone }}"></span><div><b>{{ a.title }}</b>{% if a.detail %} <span>· {{ a.detail }}</span>{% endif %}</div></div>
+<li><div class="what"><span class="dot {{ a.tone }}"></span><div><Tag text={{ a.part }} /><b>{{ a.title }}</b>{% if a.detail %} <span>· {{ a.detail }}</span>{% endif %}</div></div>
 {% if a.post %}<form class="inline" method="post" action="{{ a.post }}"><input type="hidden" name="return" value="{{ request_path }}"><button>{{ icons.play }}{{ a.action }}</button></form>{% else %}<a class="btn" href="{{ a.href }}">{{ a.action }}</a>{% endif %}</li>
 {% endfor %}
 </ul>
@@ -16,10 +17,49 @@
 <p class="calm">Nothing needs attention in any part.</p>
 {% endif %}
 </section>
-<Section title="Parts" />
-<div class="tw"><table class="fixed parts"><thead><tr><th scope="col" style="width:28%">Part</th><th scope="col" style="width:26%">Status</th><th scope="col">Contents</th></tr></thead>
-<tbody>
-{% for r in rows %}<tr><th scope="row"><a href="{{ r.href }}">{{ r.name }}</a>{% if r.tag %}<Tag text={{ r.tag }} />{% endif %}</th><td><span class="status"><span class="dot {{ r.tone }}"></span>{{ r.status or "—" }}</span></td><td class="muted">{{ r.summary }}</td></tr>
+<div class="home-parts">
+{% for b in blocks %}
+<section class="home-part">
+<div class="sec"><h2><a href="{{ b.href }}">{{ b.name }}</a>{% if b.tag %}<Tag text={{ b.tag }} />{% endif %}{% if b.note %} <span class="note">{{ b.note }}</span>{% endif %}</h2><a class="note" href="{{ b.href }}">{{ b.open }} →</a></div>
+{% if b.kind == "channel" and b.hours %}
+<div class="cols home-cols" role="img" aria-label="Messages buffered per hour over the last {{ b.hours_span }} hours">{% for h in b.hours %}<span title="{{ h.title }}"><i style="--h:{{ h.pct }}%"></i></span>{% endfor %}</div>
+{% elif b.kind == "audit" %}
+<ul class="home-logs">
+{% for log in b.logs %}<li><a href="{{ log.href }}"><span class="dot {{ log.tone }}"></span><span class="name{{ " alarm" if log.alarm else "" }}">{{ log.name }}{% if log.tag %}<Tag text={{ log.tag }} />{% endif %}</span><span class="mono secondary">{{ log.events }}</span><span class="word{{ " alarm" if log.alarm else "" }}">{{ log.word }}</span></a></li>
+{% endfor %}{% if b.archive %}<li><a href="{{ b.archive }}"><span class="dot"></span><span class="name">Archive<Tag text="S3" /></span><span class="mono secondary">batches of archived events</span><span class="word"></span></a></li>{% endif %}
+</ul>
+{% elif b.bar %}
+<div class="statebar home-bar" aria-hidden="true">{% for seg in b.bar %}<i class="{{ seg.cls }}" style="--n:{{ seg.n }}"></i>{% endfor %}</div>
+{% else %}
+<div class="statebar home-bar" aria-hidden="true"></div>
+{% endif %}
+{% if b.stats %}
+<div class="legend home-stats">
+{% for st in b.stats %}{% if st.href %}<a href="{{ st.href }}"{% if st.alarm %} class="alarm"{% endif %}>{% else %}<div{% if st.alarm %} class="alarm"{% endif %}>{% endif %}<span class="l">{{ st.label }}</span><span class="n">{{ st.value }}{% if st.sub %} <span class="sub{{ " text-warn" if st.warn else "" }}">{{ st.sub }}</span>{% endif %}</span>{% if st.href %}</a>{% else %}</div>{% endif %}
 {% endfor %}
-</tbody></table></div>
+</div>
+{% endif %}
+</section>
+{% endfor %}
+</div>
+{% if running %}
+<section class="running">
+<div class="sec"><h2>Running</h2><span class="note">how this dashboard and its parts are set up</span></div>
+<div class="home-run">
+<dl class="run">
+<dt>Dashboard</dt><dd>{{ running.dashboard }}</dd>
+{% if running.address %}<dt>Served at</dt><dd><span class="mono">{{ running.address }}</span></dd>{% endif %}
+<dt>Sign-in</dt><dd>{{ running.sign_in }}</dd>
+<dt>Started</dt><dd><When value={{ running.started_at }} /> <span class="secondary">· {{ running.started_at | dt }}</span></dd>
+</dl>
+<dl class="run">
+{% for db in running.databases %}<dt>{{ "Database" if loop.first else "" }}</dt><dd>{{ db.kind }}{% if db.where %} · <span class="mono">{{ db.where }}</span>{% endif %}{% if db.parts %} <span class="secondary">· {{ db.parts }}</span>{% endif %}</dd>
+{% endfor %}{% if running.s3 %}<dt>S3</dt><dd>{{ running.s3 }}</dd>{% endif %}
+{% if running.schema %}<dt>Schemas</dt><dd><span class="dot {{ running.schema.tone }}"></span>{{ running.schema.text }}</dd>{% endif %}
+{% if running.audit_key %}<dt>Audit key</dt><dd><span class="dot {{ running.audit_key.tone }}"></span>{{ running.audit_key.text }}</dd>{% endif %}
+</dl>
+</div>
+{% if running.packages %}<div class="home-pkgs">{% for p in running.packages %}<Tag text={{ p }} />{% endfor %}</div>{% endif %}
+</section>
+{% endif %}
 {% endblock %}

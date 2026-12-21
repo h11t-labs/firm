@@ -463,11 +463,47 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 .attn .what .dot { align-self: center; }
 .attn .what b { font-weight: 600; }
 .attn .what span { color: var(--text-2); }
-.attn .dot.danger, .parts .dot.danger { background: var(--st-failed); }
-.attn .dot.warn, .parts .dot.warn { background: var(--st-scheduled); }
-.parts .dot.ok { background: var(--ok); }
-.parts .status { display: inline-flex; align-items: center; gap: .5rem; }
-.parts th[scope=row] a { font-weight: 600; }
+.attn .what .tag { margin: 0 .5rem 0 0; }
+.attn .dot.danger, .home-logs .dot.danger, .run .dot.danger { background: var(--st-failed); }
+.attn .dot.warn, .home-logs .dot.warn, .run .dot.warn { background: var(--st-scheduled); }
+.home-logs .dot.ok, .run .dot.ok { background: var(--ok); }
+/* The dashboard overview: one block per part, two to a row, then how it runs. */
+.home-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 0 3.5rem; }
+.home-part { min-width: 0; }
+.home-part .sec { margin-top: 2rem; align-items: baseline; }
+.home-part h2 a { color: var(--text); }
+.home-part .sec a.note { white-space: nowrap; }
+.home-bar { margin: .9rem 0 1rem; }
+.statebar.home-bar:empty { background: var(--border); }
+.cols.home-cols { height: 34px; margin: .9rem 0 1rem; }
+.legend.home-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 520px) {
+  .legend.home-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-logs .mono { display: none; }
+  .home-run dl.run { grid-template-columns: 6.5rem minmax(0, 1fr); }
+}
+.legend > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.legend .n .sub { font-size: var(--fs-sm); font-weight: 400; color: var(--text-2); }
+.legend .n .sub.text-warn { color: var(--warn); }
+.home-logs { list-style: none; margin: .6rem 0 0; padding: 0; }
+.home-logs a { display: flex; align-items: center; gap: .65rem; padding: .55rem 0;
+  border-bottom: 1px solid var(--border); color: var(--text); }
+.home-logs a:hover { text-decoration: none; } .home-logs a:hover .name { text-decoration: underline; }
+.home-logs .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-logs .mono { font-size: var(--fs-sm); white-space: nowrap; }
+.home-logs .word { width: 6.5rem; text-align: right; font-size: var(--fs-sm); color: var(--text-2); }
+.home-logs .alarm { color: var(--danger); font-weight: 600; }
+.home-run { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 0 3.5rem; }
+dl.run { display: grid; grid-template-columns: minmax(7rem, 10rem) minmax(0, 1fr); align-content: start;
+  margin: 0; }
+dl.run dt, dl.run dd { margin: 0; padding: .6rem .75rem .6rem 0; border-top: 1px solid var(--border); }
+dl.run dt { color: var(--text-2); }
+dl.run dd { overflow-wrap: anywhere; }
+dl.run .dot { display: inline-block; margin-right: .5rem; vertical-align: .05em; }
+.home-pkgs { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .9rem; }
+.home-pkgs .tag { margin: 0; }
 .calm { margin: .6rem 0 0; padding: .7rem 0; border-block: 1px solid var(--border); color: var(--text-2); }
 
 /* -- overview: jobs by state ------------------------------------------------- */

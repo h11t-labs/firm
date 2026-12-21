@@ -8,6 +8,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- `schema_setup.schema_revision_state()` says whether a package's schema is stamped at its
+  migrations' head (`current`), at an older revision they know (`behind`), at one they do not
+  know (`unknown`, e.g. migrated by a newer release) or not stamped (`unstamped`).
 - Optional `firm-core[s3]` supplies the object client, conditional writes and maintenance lease.
 
 - A dialect-owned identity reset after isolated audit restores that preserve integer IDs;

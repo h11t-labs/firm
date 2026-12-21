@@ -221,25 +221,26 @@ def _attention(body: str) -> str:
 def test_home_lists_a_tampered_log_first_under_attention(runtime) -> None:
     body = _home_html(_state(_status(outcome="tampered", tampered_count=1)))
     items = _attention(body)
-    assert '<span class="dot danger"></span><div><b>Audit: integrity tampered</b>' in items
+    tag = '<span class="tag">Audit</span>'
+    assert f'<span class="dot danger"></span><div>{tag}<b>Integrity tampered</b>' in items
     assert 'href="/audit/overview">Open log</a>' in items
     assert 'class="integrity' not in body  # the banner itself stays on the audit pages
-    assert "Integrity: TAMPERED" in body
+    assert '<span class="word alarm">TAMPERED</span>' in body
 
 
 def test_home_lists_amber_liveness(runtime) -> None:
     state = _state(_status(ran_at=NOW - timedelta(hours=30)), verify_max_age=24 * 3600.0)
-    assert '<span class="dot warn"></span><div><b>Audit: integrity warning</b>' in _attention(
-        _home_html(state)
-    )
+    tag = '<span class="tag">Audit</span>'
+    items = _attention(_home_html(state))
+    assert f'<span class="dot warn"></span><div>{tag}<b>Integrity warning</b>' in items
 
 
 def test_home_keeps_calm_states_out_of_attention(runtime) -> None:
     body = _home_html(_state(_status()))
     assert _attention(body) == "" and "Nothing needs attention in any part." in body
-    assert "Integrity: OK" in body
+    assert '<span class="word">OK</span>' in body
 
 
 def test_home_keeps_a_non_liveness_verifier_warning_out_of_attention(runtime) -> None:
     body = _home_html(_state(_status(outcome="warning", warning_count=2)))
-    assert _attention(body) == "" and "Integrity: Warning" in body
+    assert _attention(body) == "" and '<span class="word">Warning</span>' in body

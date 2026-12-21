@@ -17,11 +17,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   ones tagged with their storage) plus the archive. A log URL without an audit table is an error.
   The Queue overview's integrity warning reports the log most in need of attention and names it.
   `Dashboard.audit_sources()` lists the logs.
-- A dashboard overview at `/` when more than one part is on: one *Needs attention* list across
-  all parts and a row per part and per audit log, with an Overview tab in the header.
+- A dashboard overview at `/` when more than one part is on, with an Overview tab in the header:
+  one *Needs attention* list across all parts (each item tagged with its part), a block per part
+  in that part's own form (queue state bar, cache space by prefix, channel messages per hour, a
+  row per audit log with its verdict) and a *Running* section: versions, address, sign-in, start
+  time, databases with the parts on each, schema state against the migrations' head, whether the
+  audit key is set, and the installed firm packages. `DashboardApp.started_at` records the start.
 
 ### Changed
 
+- Auto-refresh is one setting for the whole dashboard (cookie `firm_refresh`, 10 seconds by
+  default) instead of one per part; the refresh form no longer sends a `part` field. The old
+  per-part cookies are ignored.
 - The queue overview moves from `/` to `/queue` (with one part on, `/` still shows it). It no
   longer carries the audit integrity banner: an audit log that needs attention is listed on the
   dashboard overview and keeps its banner on its own audit pages. Pause and resume now return to

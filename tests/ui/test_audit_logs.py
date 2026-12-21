@@ -162,9 +162,12 @@ def test_home_names_the_log_that_needs_attention(tmp_path, monkeypatch) -> None:
         _, queue, _ = _get(app, "/queue")
     finally:
         dash.close()
-    assert "<b>Audit · billing: integrity tampered</b>" in home
+    assert '<span class="tag">Audit</span><b>billing: integrity tampered</b>' in home
     assert 'href="/audit/log/billing/overview">Open log</a>' in home
-    assert 'href="/audit/overview">Audit · Database</a>' in home
+    # each log has its own row in the Audit block, with its verdict
+    assert 'href="/audit/overview"><span class="dot ' in home
+    assert '<span class="name">Database' in home
+    assert '<span class="name alarm">billing' in home
     # the queue page carries no audit alarm of its own
     assert "integrity" not in queue.lower()
 

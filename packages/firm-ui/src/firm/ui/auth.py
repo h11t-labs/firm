@@ -167,6 +167,11 @@ class ProxyHeaderAuth:
         self._header = header
         self._trusted = set(trusted_proxies)
 
+    @property
+    def header(self) -> str:
+        """The request header the proxy puts the signed-in user in."""
+        return self._header
+
     def authenticate(self, req: AuthRequest) -> Allow | Deny:
         if req.client_addr not in self._trusted:
             return Deny(403, message="Reach the dashboard through the authenticating proxy.")

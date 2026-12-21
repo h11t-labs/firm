@@ -131,8 +131,8 @@ def test_jobs_list_shows_refresh_control(base_url, seed) -> None:
     seed.ready()
     status, body = _get(base_url + "/jobs?state=ready")
     assert status == 200
-    assert "auto-refresh 5s" in body
-    assert '<meta http-equiv="refresh" content="5">' in body
+    assert "auto-refresh 10s" in body
+    assert '<meta http-equiv="refresh" content="10">' in body
 
 
 def test_job_detail_page_has_no_refresh_control(base_url, seed) -> None:
@@ -143,16 +143,16 @@ def test_job_detail_page_has_no_refresh_control(base_url, seed) -> None:
     assert "<meta http-equiv=" not in body
 
 
-def test_queue_overview_and_jobs_list_share_one_refresh_setting(base_url, seed) -> None:
+def test_every_page_shares_one_refresh_setting(base_url, seed) -> None:
     seed.ready()
-    fields = {"part": "queue", "seconds": "0", "return": "/"}
+    fields = {"seconds": "0", "return": "/"}
     _, headers = _post_form(base_url + "/settings/refresh", fields)
     cookie = headers["Set-Cookie"].split(";")[0]
-    # turning refresh off from the overview also turns it off on the jobs list -- one
-    # preference per part, not per exact page
-    _, body = _get_with_cookie(base_url + "/jobs?state=ready", cookie)
-    assert "auto-refresh off" in body
-    assert "<meta http-equiv=" not in body
+    # turning refresh off on one page turns it off on every page, in every part
+    for path in ("/jobs?state=ready", "/queue", "/cache", "/channels", "/audit"):
+        _, body = _get_with_cookie(base_url + path, cookie)
+        assert "auto-refresh off" in body, path
+        assert "<meta http-equiv=" not in body, path
 
 
 def test_overview_queue_name_links_to_filtered_jobs(base_url, seed) -> None:
@@ -693,25 +693,25 @@ def test_audit_only_database_lands_on_audit(tmp_path) -> None:
 def test_overview_shows_refresh_control_with_default_interval(base_url) -> None:
     status, body = _get(base_url + "/queue")
     assert status == 200
-    assert "auto-refresh 5s" in body
+    assert "auto-refresh 10s" in body
     assert 'action="/settings/refresh"' in body
-    assert 'name="part" value="queue"' in body
+    assert 'name="part"' not in body
 
 
 def test_set_refresh_updates_cookie_and_meta_tag(base_url) -> None:
-    fields = {"part": "queue", "seconds": "30", "return": "/"}
+    fields = {"seconds": "30", "return": "/"}
     status, headers = _post_form(base_url + "/settings/refresh", fields)
     assert status == 303
     assert headers["Location"] == "/"
     cookie = headers["Set-Cookie"].split(";")[0]
-    assert cookie == "firm_refresh_queue=30"
+    assert cookie == "firm_refresh=30"
     _, body = _get_with_cookie(base_url + "/queue", cookie)
     assert '<meta http-equiv="refresh" content="30">' in body
     assert "auto-refresh 30s" in body
 
 
 def test_set_refresh_off_omits_meta_tag(base_url) -> None:
-    fields = {"part": "queue", "seconds": "0", "return": "/"}
+    fields = {"seconds": "0", "return": "/"}
     _, headers = _post_form(base_url + "/settings/refresh", fields)
     cookie = headers["Set-Cookie"].split(";")[0]
     _, body = _get_with_cookie(base_url + "/queue", cookie)
@@ -720,18 +720,15 @@ def test_set_refresh_off_omits_meta_tag(base_url) -> None:
 
 
 def test_set_refresh_rejects_invalid_values(base_url) -> None:
-    bad_seconds = {"part": "queue", "seconds": "999", "return": "/"}
-    status, _ = _post_form(base_url + "/settings/refresh", bad_seconds)
-    assert status == 404
-    bad_part = {"part": "bogus", "seconds": "10", "return": "/"}
-    status, _ = _post_form(base_url + "/settings/refresh", bad_part)
-    assert status == 404
+    for bad in ("999", "", "ten"):
+        status, _ = _post_form(base_url + "/settings/refresh", {"seconds": bad, "return": "/"})
+        assert status == 404
 
 
 def test_set_refresh_rejects_unsafe_return(base_url) -> None:
     status, headers = _post_form(
         base_url + "/settings/refresh",
-        {"part": "queue", "seconds": "10", "return": "https://evil.example/steal"},
+        {"seconds": "10", "return": "https://evil.example/steal"},
     )
     assert status == 303
     assert headers["Location"] == "/"  # falls back to a safe default, not the attacker's URL

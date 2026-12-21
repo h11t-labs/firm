@@ -75,3 +75,31 @@ def drop_all_and_unstamp(
     sync: a re-created schema re-stamps at whatever head is current then."""
     metadata.drop_all(bind)
     _version_table(version_table).drop(bind, checkfirst=True)
+
+
+@cache
+def _known_revisions(migrations_package: str) -> frozenset[str]:
+    from alembic.script import ScriptDirectory
+
+    directory = import_module(migrations_package).__path__[0]
+    return frozenset(script.revision for script in ScriptDirectory(directory).walk_revisions())
+
+
+def schema_revision_state(conn: Connection, *, migrations_package: str, version_table: str) -> str:
+    """Where a package's schema stands against its bundled migrations: ``"current"`` when its
+    version table is stamped at the head revision, ``"behind"`` when it is stamped at an older
+    revision those migrations know (an ``alembic upgrade`` is due), ``"unknown"`` when the stamp
+    is a revision they do not know (most often a database migrated by a newer release than the
+    one installed here), and ``"unstamped"`` when there is no stamp to compare."""
+    from sqlalchemy import inspect
+
+    if not inspect(conn).has_table(version_table):
+        return "unstamped"
+    stamped = {row[0] for row in conn.execute(select(_version_table(version_table).c.version_num))}
+    if not stamped:
+        return "unstamped"
+    if _head_revision(migrations_package) in stamped:
+        return "current"
+    if stamped <= _known_revisions(migrations_package):
+        return "behind"
+    return "unknown"

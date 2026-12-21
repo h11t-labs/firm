@@ -504,121 +504,170 @@ def home_page(
     channel: dict[str, Any] | None = None,
     audit: list[dict[str, Any]] | None = None,
     archive: bool = False,
+    running: dict[str, Any] | None = None,
     refresh: int = 10,
     request_path: str = "/",
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
-    """The dashboard overview: what needs attention across every part that is on, then one row
-    per part, and per audit log, with its headline figures and a link into it.
+    """The dashboard overview: what needs attention across every part that is on, then one block
+    per part with its headline figures in that part's own form, then how it all runs.
 
-    ``queue`` holds ``counts``, ``queue_rows`` and ``processes`` (the queue overview's inputs);
-    ``cache`` is ``cache_stats``; ``channel`` is ``channel_stats`` plus ``last_at``; ``audit``
-    has one entry per log with its ``label``, ``tag``, ``base``, ``stats`` (``audit_stats``) and
-    ``integrity`` state. An audit log only lands under *Needs attention* when its integrity state
-    escalates (tampered, or a verify or sealer that stopped), the same rule the audit pages use."""
+    ``queue`` holds ``counts``, ``queue_rows``, ``processes`` and ``backend``; ``cache`` is
+    ``cache_stats`` plus ``largest`` (the biggest entries, for the space bar), ``oldest`` and
+    ``backend``; ``channel`` is ``channel_stats`` plus ``last_at``, ``hourly`` and ``backend``;
+    ``audit`` has one entry per log with its ``label``, ``tag``, ``base``, ``stats``
+    (``audit_stats``) and ``integrity`` state. An audit log only lands under *Needs attention*
+    when its integrity state escalates (tampered, or a verify or sealer that stopped), the same
+    rule the audit pages use. ``running`` is the *Running* section's facts (see
+    ``DashboardApp``)."""
     attention: list[dict[str, Any]] = []
-    rows: list[dict[str, Any]] = []
+    blocks: list[dict[str, Any]] = []
     if queue is not None:
         counts = queue["counts"]
         for item in _attention(urls, counts, queue["queue_rows"], queue["processes"]):
             if str(item.get("href", "")).startswith("#"):  # an anchor on the queue page
                 item["href"] = Markup(urls.path("/queue") + item["href"])
-            attention.append(item)
+            attention.append(item | {"part": "Queue"})
         failed = counts.get("failed", 0)
         stale = sum(1 for p in queue["processes"] if not p["alive"])
         paused = sum(1 for q in queue["queue_rows"] if q["paused"])
         open_total = sum(counts.get(state, 0) for state in STATES if state != "finished")
-        issues = [
-            f"{_num(failed)} failed" if failed else "",
-            f"{_num(paused)} paused" if paused else "",
-            f"{_num(stale)} not reporting" if stale else "",
-        ]
-        rows.append(
+        processes = len(queue["processes"])
+        blocks.append(
             {
+                "kind": "queue",
                 "name": "Queue",
-                "tag": None,
+                "tag": queue.get("backend"),
                 "href": Markup(urls.path("/queue")),
-                "tone": "danger" if failed else ("warn" if paused or stale else "ok"),
-                "status": ", ".join(i for i in issues if i) or "Running",
-                "summary": f"{_num(open_total)} open jobs · {_num(len(queue['queue_rows']))} "
-                f"{'queue' if len(queue['queue_rows']) == 1 else 'queues'} · "
-                f"{_num(len(queue['processes']))} "
-                f"{'process' if len(queue['processes']) == 1 else 'processes'}",
+                "open": "Open queue",
+                "bar": [
+                    {"cls": state, "n": counts.get(state, 0)}
+                    for state in STATES
+                    if state != "finished" and counts.get(state, 0)
+                ],
+                "stats": [
+                    _stat("open jobs", open_total),
+                    _stat("failed", failed, href=_jobs_href(urls, "failed"), alarm=bool(failed)),
+                    _stat(
+                        "queues",
+                        len(queue["queue_rows"]),
+                        sub=f"{_num(paused)} paused" if paused else "",
+                        warn=bool(paused),
+                    ),
+                    _stat(
+                        "processes",
+                        processes,
+                        sub=f"{_num(stale)} stale" if stale else "",
+                        warn=bool(stale),
+                        href=urls.path("/queue") + "#processes",
+                    ),
+                ],
             }
         )
     if cache is not None:
-        rows.append(
+        entries = cache["entries"]
+        blocks.append(
             {
+                "kind": "cache",
                 "name": "Cache",
-                "tag": None,
+                "tag": cache.get("backend"),
                 "href": Markup(urls.path("/cache")),
-                "tone": "ok",
-                "status": "In use" if cache["entries"] else "Empty",
-                "summary": f"{_num(cache['entries'])} "
-                f"{'entry' if cache['entries'] == 1 else 'entries'} · about "
-                f"{_bytes(cache['estimated_size'])}",
+                "open": "Open cache",
+                "bar": [
+                    {"cls": seg["cls"], "n": seg["bytes"], "label": seg["label"]}
+                    for seg in _cache_space(cache.get("largest") or [])
+                ],
+                "stats": [
+                    _stat("entries", entries),
+                    _stat("size, about", None, text=_bytes(cache["estimated_size"])),
+                    _stat(
+                        "oldest entry",
+                        None,
+                        text=_reltime(cache["oldest"]) if cache.get("oldest") else "—",
+                    ),
+                ],
             }
         )
     if channel is not None:
-        last = f" · last {_reltime(channel['last_at'])}" if channel.get("last_at") else ""
-        rows.append(
+        hourly = channel.get("hourly") or []
+        blocks.append(
             {
+                "kind": "channel",
                 "name": "Channels",
-                "tag": None,
+                "tag": channel.get("backend"),
                 "href": Markup(urls.path("/channels")),
-                "tone": "ok",
-                "status": "In use" if channel["messages"] else "Empty",
-                "summary": f"{_num(channel['messages'])} "
-                f"{'message' if channel['messages'] == 1 else 'messages'} on "
-                f"{_num(channel['channels'])} "
-                f"{'channel' if channel['channels'] == 1 else 'channels'}{last}",
+                "open": "Open channels",
+                "hours": _hour_columns(hourly) if hourly else None,
+                "hours_span": len(hourly),
+                "stats": [
+                    _stat("channels", channel["channels"]),
+                    _stat("messages kept", channel["messages"]),
+                    _stat(f"last {len(hourly)}h", sum(hourly)) if hourly else None,
+                    _stat(
+                        "last message",
+                        None,
+                        text=_reltime(channel["last_at"]) if channel.get("last_at") else "—",
+                    ),
+                ],
             }
         )
     logs = audit or []
+    rows = []
     for log in logs:
         view = _integrity_view(urls, log["integrity"], log["base"])
         assert view is not None
         state = log["integrity"]
-        name = f"Audit · {log['label']}" if len(logs) > 1 else "Audit"
+        name = log["label"] if len(logs) > 1 else "Audit log"
         if view["escalate"]:
             attention.append(
                 {
+                    "part": "Audit",
                     "tone": "danger" if state.tone == "danger" else "warn",
                     "first": state.state == "tampered",
-                    "title": f"{name}: integrity {view['word'].lower()}",
+                    "title": f"{log['label']}: integrity {view['word'].lower()}"
+                    if len(logs) > 1
+                    else f"Integrity {view['word'].lower()}",
                     "detail": view["headline"] or view["detail"],
                     "action": "Open log",
                     "href": Markup(urls.path(log["base"] + "/overview")),
                 }
             )
-        stats = log["stats"]
-        last = f" · last {_reltime(stats['last_event_at'])}" if stats["last_event_at"] else ""
+        events = log["stats"]["events"]
         rows.append(
             {
                 "name": name,
                 "tag": log["tag"],
                 "href": Markup(urls.path(log["base"] + "/overview")),
                 "tone": {"danger": "danger", "warn": "warn", "ok": "ok"}.get(state.tone, ""),
-                "status": f"Integrity: {view['word']}",
-                "summary": f"{_num(stats['events'])} "
-                f"{'event' if stats['events'] == 1 else 'events'}{last}",
+                "word": view["word"],
+                "alarm": state.tone == "danger",
+                "events": f"{_num(events)} {'event' if events == 1 else 'events'}",
             }
         )
-    if archive:
-        rows.append(
+    if logs or archive:
+        note = f"{_num(len(logs))} {'log' if len(logs) == 1 else 'logs'}"
+        if archive:
+            note += " + archive" if logs else "archive only"
+        blocks.append(
             {
-                "name": "Audit archive",
-                "tag": "S3",
-                "href": Markup(urls.path("/audit/archive")),
-                "tone": "",
-                "status": "",
-                "summary": "Batches of archived audit events",
+                "kind": "audit",
+                "name": "Audit",
+                "tag": None,
+                "note": note if (len(logs) > 1 or archive) else "",
+                "href": Markup(
+                    urls.path(logs[0]["base"] + "/overview" if logs else "/audit/archive")
+                ),
+                "open": "Open audit",
+                "logs": rows,
+                "archive": Markup(urls.path("/audit/archive")) if archive else None,
             }
         )
     # Proven tampering leads, then the other alarms, then warnings; otherwise the parts' order.
     order = {"danger": 1, "warn": 2}
     attention.sort(key=lambda a: 0 if a.get("first") else order.get(a["tone"], 3))
+    for block in blocks:
+        block["stats"] = [st for st in block.get("stats", []) if st is not None]
     return _render(
         "home.html",
         title="Overview",
@@ -630,8 +679,108 @@ def home_page(
         theme=theme,
         urls=urls,
         attention=attention,
-        rows=rows,
+        blocks=blocks,
+        backends=_home_backends(blocks, logs, archive),
+        running=_running_view(running) if running is not None else None,
     )
+
+
+def _stat(
+    label: str,
+    value: int | None,
+    *,
+    text: str = "",
+    sub: str = "",
+    href: str | None = None,
+    alarm: bool = False,
+    warn: bool = False,
+) -> dict[str, Any]:
+    """One figure in an overview block: its label, the number (or ``text`` in its place), a
+    smaller note after it, an optional link and whether it is an alarm or a warning."""
+    return {
+        "label": label,
+        "value": _num(value) if value is not None else text,
+        "sub": sub,
+        "href": Markup(href) if href else None,
+        "alarm": alarm,
+        "warn": warn,
+    }
+
+
+def _home_backends(blocks: list[dict[str, Any]], logs: list[dict[str, Any]], archive: bool) -> str:
+    """Where the parts keep their data, for the overview's lede: ``PostgreSQL and S3``."""
+    names: list[str] = []
+    for tag in [b.get("tag") for b in blocks] + [log["tag"] for log in logs]:
+        if tag and tag not in names:
+            names.append(tag)
+    if archive and "S3" not in names:
+        names.append("S3")
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _running_view(running: dict[str, Any]) -> dict[str, Any]:
+    """The *Running* section's facts as display text."""
+    versions = dict(running.get("versions") or [])
+    ui = versions.get("firm-ui")
+    dashboard = " · ".join(
+        part for part in (f"firm-ui {ui}" if ui else "", f"Python {running['python']}") if part
+    )
+    databases = []
+    for db in running.get("databases") or []:
+        kind = db["kind"] or "Database"
+        if db.get("version"):
+            kind += f" {db['version']}"
+        databases.append({"kind": kind, "where": db["where"], "parts": _and_list(db["parts"])})
+    schemas = running.get("schemas") or []
+    behind = [s["part"] for s in schemas if s["state"] == "behind"]
+    unknown = [s["part"] for s in schemas if s["state"] == "unknown"]
+    unstamped = [s["part"] for s in schemas if s["state"] == "unstamped"]
+    if not schemas:
+        schema = None
+    elif behind:
+        schema = {"tone": "warn", "text": f"{_and_list(behind)} behind: run alembic upgrade"}
+    elif unknown:
+        schema = {
+            "tone": "warn",
+            "text": f"{_and_list(unknown)} at a revision this firm does not know: "
+            "is the database migrated by a newer release?",
+        }
+    elif unstamped:
+        schema = {
+            "tone": "",
+            "text": f"{_and_list(unstamped)} not stamped by firm or alembic; the rest at head",
+        }
+    else:
+        names = [s["part"] for s in schemas]
+        schema = {"tone": "ok", "text": f"{_and_list(names)} at the migrations' head"}
+    key = running.get("audit_key")
+    return {
+        "dashboard": dashboard,
+        "address": running.get("address") or "",
+        "sign_in": running["sign_in"],
+        "started_at": running["started_at"],
+        "databases": databases,
+        "s3": _and_list(running.get("s3") or []),
+        "schema": schema,
+        "audit_key": None
+        if key is None
+        else (
+            {"tone": "ok", "text": "set · this process checks every log with it"}
+            if key
+            else {"tone": "warn", "text": "not set · signatures cannot be checked"}
+        ),
+        "packages": [
+            f"{name} {version}" for name, version in versions.items() if name != "firm-ui"
+        ],
+    }
+
+
+def _and_list(items: list[str]) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _attention(
