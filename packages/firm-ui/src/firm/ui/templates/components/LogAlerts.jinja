@@ -1,0 +1,4 @@
+{#def items #}
+{# Integrity alarms of every audit log, above the log picker: `items` is built by
+   render.audit_alerts. The open log's own line has no link; its full verdict is on the page. #}
+<section class="log-alerts" aria-label="Audit logs that need attention"><ul class="attn">{% for a in items %}<li><div class="what"><span class="dot {{ a.tone }}"></span><div><b>{{ a.title }}</b>{% if a.detail %} <span>· {{ a.detail }}</span>{% endif %}</div></div>{% if a.href %}<a class="btn" href="{{ a.href }}">{{ a.action }}</a>{% endif %}</li>{% endfor %}</ul></section>

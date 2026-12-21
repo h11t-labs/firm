@@ -9,6 +9,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 ### Added
 
 - Alpha `S3Cache` with per-key conditional writes, expiry and counters.
+- `queries.cache_entries(conn, limit, offset, sort=..., descending=...)`: a page of entries newest
+  or oldest first (`sort="created"`) or largest or smallest first (`sort="size"`), both
+  index-backed. `queries.CACHE_SORTS` names the accepted orders.
+- `queries.cache_oldest_created_at(conn)`: when the oldest entry still in the cache was written.
+- `queries.cache_entries(..., min_byte_size=..., max_byte_size=...)` narrows the listing to a size
+  range (the `byte_size` index serves it), and `queries.cache_count(conn, min_byte_size=...,
+  max_byte_size=...)` counts it.
+- `queries.cache_scan(conn, ..., prefix=..., contains=..., created_after=..., created_before=...)`
+  filters on the key bytes and the write time, which no index covers, within a bounded window of
+  the largest entries (`window=`, default `queries.CACHE_SCAN_WINDOW`, 1,000). It returns the page
+  of matches with `matches`, `scanned` and `complete`, so a caller can say the search was partial.
 
 ## [1.2.0] - 2026-12-03
 

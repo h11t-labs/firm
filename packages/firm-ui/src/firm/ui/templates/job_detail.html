@@ -1,23 +1,29 @@
 {% extends "layout.html" %}
 {% block content %}
-<a class="crumb" href="{{ jobs_href(job.state, queue) }}">{{ icons.back }}{{ job.state }} jobs</a>
-<div class="pagehead">
-<h1>Job #{{ job.id }}</h1>
-<span class="pill lg"><Dot state={{ job.state }} />{{ job.state }}</span>
+<a class="crumb" href="{{ jobs_href(job.state, queue) }}">{{ icons.back }}{{ job.state | capitalize }} jobs</a>
+<div class="titlebar job-head">
+<div>
+<h1>Job #{{ job.id }}{% if backend %}<Tag text={{ backend }} />{% endif %}</h1>
+<p class="lede"><span class="pill"><Dot state={{ job.state }} />{{ job.state }}</span> <span class="mono" title="{{ job.class_name }}">{{ job.class_name }}</span> on <a href="{{ jobs_href(job.state, job.queue_name) }}">{{ job.queue_name }}</a></p>
+</div>
 {%- if job.state == "failed" %}
-<div class="pagehead-actions">
-<form class="inline" method="post" action="{{ urls.prefix }}/job/{{ job.id }}/retry"><button>{{ icons.retry }}Retry</button></form>
+<div class="bulk-actions">
 <form class="inline" method="post" action="{{ urls.prefix }}/job/{{ job.id }}/discard"{{ confirm("Discard this failed job? This cannot be undone.") }}><button class="danger">{{ icons.trash }}Discard</button></form>
+<form class="inline" method="post" action="{{ urls.prefix }}/job/{{ job.id }}/retry"><button>{{ icons.retry }}Retry</button></form>
 </div>
 {%- endif %}
 </div>
+{% if job.error %}
+<Section title="Error" />
+<div class="job-error">
+{% if error_view %}<p class="exc">{% if error_view.name %}<b>{{ error_view.name }}</b> {% endif %}{{ error_view.message }}</p>{% endif %}
+<details class="trace"><summary>{{ icons.chevron }}Traceback</summary><pre>{{ job.error }}</pre></details>
+</div>
+{% endif %}
+<Section title="Details" />
 <Kv cells={{ cells }} />
 {% if job.arguments %}
 <Section title="Arguments" />
 <pre>{{ job.arguments }}</pre>
-{% endif %}
-{% if job.error %}
-<div class="sec"><h2 class="text-danger">Error</h2></div>
-<pre class="err">{{ job.error }}</pre>
 {% endif %}
 {% endblock %}

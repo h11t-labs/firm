@@ -62,11 +62,10 @@ def _state(status, config=None, **kw):
     return integrity_state(status, config or _cfg(), now=NOW, **kw)
 
 
-def test_render_ok_is_a_calm_strip(runtime) -> None:
+def test_render_ok_is_a_calm_verdict(runtime) -> None:
     body = _audit_html(_state(_status()))
-    assert 'class="integrity ok"' in body
-    assert 'class="integrity-icon"' in body  # shield medallion anchors the verdict
-    assert 'class="integrity-verdict"' in body  # "Integrity  OK", label + status word
+    assert 'class="verdict ok"' in body
+    assert 'class="verdict-icon"' in body  # the shield anchors the verdict
     assert ">Integrity</span>" in body
     assert ">OK</span>" in body
     # The strip's facts are labelled units, not one grey run-on.
@@ -80,17 +79,17 @@ def test_render_ok_is_a_calm_strip(runtime) -> None:
 
 def test_render_warning_itemizes_the_cause(runtime) -> None:
     body = _audit_html(_state(_status(outcome="warning", warning_count=2)))
-    assert 'class="integrity warn"' in body
+    assert 'class="integrity warn banner"' in body
     assert 'class="integrity-icon"' in body
     assert ">Warning</span>" in body
-    assert "verify reported 2 warnings" in body
+    assert "reported 2 warnings" in body
 
 
 def test_render_error_carries_the_failure_message(runtime) -> None:
     body = _audit_html(_state(_status(outcome="error", error_message="unknown key_id ab12")))
-    assert 'class="integrity warn"' in body
+    assert 'class="integrity warn banner"' in body
     assert ">Error</span>" in body
-    assert "verify failed: unknown key_id ab12" in body
+    assert "failed: unknown key_id ab12" in body
 
 
 def test_render_tampered_is_a_banner_with_links_and_next_step(runtime) -> None:
@@ -150,7 +149,7 @@ def test_render_tampered_without_messages_falls_back_to_generic_meaning(runtime)
     status = _status(outcome="tampered", tampered_count=1, affected_identifiers=affected)
     body = _audit_html(_state(status))
     assert "no longer matches its signatures" in body
-    assert 'class="integrity-items"' not in body  # nothing to itemize
+    assert 'class="finding-why"' not in body  # nothing to itemize
     assert 'href="/audit/4041"' in body
 
 
@@ -185,7 +184,7 @@ def test_render_never_ran_points_at_the_cron(runtime) -> None:
 
 def test_render_not_configured_is_neutral(runtime) -> None:
     body = _audit_html(integrity_state(None, _cfg(key=False, sealing=False), now=NOW))
-    assert 'class="integrity neutral"' in body
+    assert 'class="verdict neutral"' in body
     assert "Not configured" in body
     assert "set FIRM_AUDIT_KEY" in body
     assert 'role="alert"' not in body
@@ -199,35 +198,51 @@ def test_render_tampered_escapes_affected_label(runtime) -> None:
     assert "&lt;script&gt;" in body
 
 
-# -- overview escalation (D23) -----------------------------------------------------------------
+# -- the dashboard overview: integrity escalates there, never onto the queue page ---------------
 
 
-def _overview_html(state) -> str:
-    return render.overview_page(["queue", "audit"], {}, [], [], [], integrity=state)
+def _home_html(state) -> str:
+    log = {
+        "label": "Database",
+        "tag": "SQLite",
+        "base": "/audit",
+        "stats": {"events": 3, "actions": 1, "last_event_at": None},
+        "integrity": state,
+    }
+    return render.home_page(["queue", "audit"], audit=[log])
 
 
-def test_overview_shows_tampered_banner(runtime) -> None:
-    body = _overview_html(_state(_status(outcome="tampered", tampered_count=1)))
-    assert "TAMPERED" in body
-    assert "integrity danger" in body
+def _attention(body: str) -> str:
+    start = body.find('<ul class="attn">')
+    return body[start : body.index("</ul>", start)] if start >= 0 else ""
 
 
-def test_overview_shows_amber_liveness(runtime) -> None:
+def test_home_lists_a_tampered_log_first_under_attention(runtime) -> None:
+    body = _home_html(_state(_status(outcome="tampered", tampered_count=1)))
+    items = _attention(body)
+    tag = '<span class="tag">Audit</span>'
+    assert f'<span class="dot danger"></span><div>{tag}<b>Integrity tampered</b>' in items
+    assert 'href="/audit/overview">Open log</a>' in items
+    assert 'class="integrity' not in body  # the banner itself stays on the audit pages
+    assert '<span class="word alarm">TAMPERED</span>' in body
+
+
+def test_home_lists_amber_liveness(runtime) -> None:
     state = _state(_status(ran_at=NOW - timedelta(hours=30)), verify_max_age=24 * 3600.0)
-    body = _overview_html(state)
-    assert 'class="integrity warn"' in body
+    tag = '<span class="tag">Audit</span>'
+    items = _attention(_home_html(state))
+    assert f'<span class="dot warn"></span><div>{tag}<b>Integrity warning</b>' in items
 
 
-def test_overview_hides_ok_strip(runtime) -> None:
-    body = _overview_html(_state(_status()))
-    assert "integrity" not in body  # the calm OK strip stays audit-only
+def test_home_keeps_calm_states_out_of_attention(runtime) -> None:
+    body = _home_html(_state(_status()))
+    assert _attention(body) == "" and "Nothing needs attention in any part." in body
+    assert '<span class="word">OK</span>' in body
 
 
-def test_overview_hides_non_liveness_verifier_warning(runtime) -> None:
-    body = _overview_html(_state(_status(outcome="warning", warning_count=2)))
-    assert 'class="integrity' not in body
-
-
-def test_overview_no_audit_part_renders_nothing_integrity(runtime) -> None:
-    body = render.overview_page(["queue"], {}, [], [], [], integrity=None)
-    assert 'class="integrity' not in body
+def test_home_lists_every_verifier_warning_with_its_first_finding(runtime) -> None:
+    body = _home_html(_state(_status(outcome="warning", warning_count=2)))
+    items = _attention(body)
+    assert "<b>Integrity warning</b> <span>· verify reported 2 warnings" in items
+    assert "nothing needs attention" not in body.lower()
+    assert '<span class="word">Warning</span>' in body
