@@ -468,9 +468,18 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 .attn .dot.warn, .home-logs .dot.warn { background: var(--st-scheduled); }
 .home-logs .dot.ok { background: var(--ok); }
 /* The dashboard overview: one block per part, two to a row. */
-.home-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  gap: 2.25rem 3.5rem; margin-top: 2.25rem; }
-.home-part { min-width: 0; padding-top: 1.1rem; border-top: 1px solid var(--border-strong); }
+.home-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Rules between the blocks, not around them: the attention list above already ends in one. */
+.home-part { min-width: 0; padding: 1.5rem 0; }
+.home-part:nth-child(odd) { padding-right: 1.75rem; border-right: 1px solid var(--border); }
+.home-part:nth-child(odd):last-child { border-right: 0; }
+.home-part:nth-child(even) { padding-left: 1.75rem; }
+.home-part:nth-child(n+3) { border-top: 1px solid var(--border); }
+@media (max-width: 860px) {
+  .home-parts { grid-template-columns: minmax(0, 1fr); }
+  .home-part:nth-child(n) { padding-left: 0; padding-right: 0; border-right: 0; }
+  .home-part:nth-child(n+2) { border-top: 1px solid var(--border); }
+}
 .home-part .sec { margin-top: 0; align-items: baseline; }
 .home-part h2 a { color: var(--text); }
 .home-part .sec a.note { white-space: nowrap; }
