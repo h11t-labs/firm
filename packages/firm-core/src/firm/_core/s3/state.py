@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any, Self, TypeVar
 from uuid import uuid4
 
+from . import warn_alpha
 from .objects import ObjectConflict, ObjectStore, error_code
 
 T = TypeVar("T")
@@ -35,6 +36,7 @@ class Documents:
         region: str | None = None,
         endpoint_url: str | None = None,
     ) -> None:
+        warn_alpha()
         self.store = ObjectStore(
             bucket,
             prefix=prefix,
