@@ -12,6 +12,7 @@ from firm.audit import PreparedEvent
 from firm.audit.event_format import canonical
 
 from .backend import open_backend
+from .packed import Packed
 
 
 class Prototype:
@@ -116,7 +117,8 @@ def main() -> None:
             b.log.prepare("write", correlation_id=str(i), data={"payload": "x" * 1024})
             for i in range(args.items)
         ]
-        for mode in ("individual", "grouped", "slots", "manifest"):
+        for mode in ("individual", "grouped", "slots", "manifest", "packed"):
+            packed = Packed(store) if mode == "packed" else None
             writer = Prototype(store, mode) if mode in ("slots", "manifest") else None
             if mode == "grouped":
                 from uuid import uuid4
@@ -129,7 +131,9 @@ def main() -> None:
                 for i in range(0, args.items, args.batch):
                     group = events[i : i + args.batch]
                     start = perf_counter()
-                    if writer:
+                    if packed:
+                        packed.publish(group)
+                    elif writer:
                         writer.publish(group)
                     elif mode == "grouped":
                         b.log.write_many(group)
@@ -138,7 +142,13 @@ def main() -> None:
                             b.log.write(event)
                     b.metrics.latency("group", perf_counter() - start)
             with b.metrics.phase("reconcile." + mode, args.items, workers=1):
-                if writer:
+                if packed:
+                    reader_packed = Packed(store)
+                    if list(reader_packed.history("write")) != list(
+                        reversed(list(enumerate(events, 1)))
+                    ):
+                        raise AssertionError("incorrect packed history")
+                elif writer:
                     cold = Prototype(store, mode)
                     cold.refresh()
                     expected = {

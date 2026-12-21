@@ -166,3 +166,27 @@ processing. Their cold identity index rebuild traverses every committed segment.
 Use the separate reconciliation phase to measure this cost. Publication alone cannot
 establish feature parity or production throughput. Neither prototype is selectable
 as a storage backend.
+
+### Packed audit slots
+
+Run `python -m benchmarks.segments --backend memory` to compare physical
+groups of 64 against the v1 writer. With 512 events of 1 KiB payload each,
+the offline client recorded these calls before independent reconciliation.
+
+| Writer | GET | PUT | LIST | Total |
+|---|---:|---:|---:|---:|
+| Individual v1 | 1,546 | 2,564 | 0 | 4,110 |
+| Grouped v1 | 538 | 2,060 | 0 | 2,598 |
+| Packed experiment | 7 | 520 | 16 | 543 |
+
+The packed experiment publishes one segment per group, plus one immutable
+reservation per entry. A fresh writer needs the previous segment to assign IDs.
+Replaying an old reservation can scan forward from its original boundary.
+Point lookup uses binary search. Reading all 512 events took eight GETs and
+one LIST. Filtered history scans segments. Partial retirement rewrites one
+segment conditionally, preserving replay coordinates and sibling bodies.
+Older object versions remain subject to the bucket lifecycle.
+
+The MinIO and RustFS jobs exercise overlapping writers and retirement. This
+format stays under `experiments/packed/`. It has no production seal, archive
+guard or restore integration. All deployed logs continue to use v1.
