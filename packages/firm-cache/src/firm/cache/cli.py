@@ -82,8 +82,18 @@ s3 = s3_group(
     main,
     S3Cache,
     "firm-cache",
+    click.option("--max-size", type=click.IntRange(min=0)),
+    click.option("--max-entries", type=click.IntRange(min=0)),
+    click.option("--batch-size", "expiry_batch_size", type=click.IntRange(min=1), default=100),
     click.option("--max-age", type=click.FloatRange(min=0), default=1209600),
 )
+
+
+@s3.command("trim")
+@click.confirmation_option(prompt="Evict one batch under the configured limits?")
+@click.pass_obj
+def s3_trim(cache: S3Cache) -> None:
+    click.echo(cache.expiry.run_once())
 
 
 @s3.command("expire")

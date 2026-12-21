@@ -72,6 +72,8 @@ def main(argv: list[str] | None = None) -> None:
             args.cache_s3_bucket,
             prefix=args.cache_s3_prefix,
             max_age=args.cache_s3_max_age,
+            max_size=args.cache_s3_max_size,
+            max_entries=args.cache_s3_max_entries,
             **options,
         )
     if args.channel_s3_bucket:
@@ -260,6 +262,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=1209600,
         help="Cache expiry in seconds, match your application.",
     )
+    parser.add_argument("--cache-s3-max-size", type=int)
+    parser.add_argument("--cache-s3-max-entries", type=int)
     parser.add_argument("--s3-endpoint", help="Endpoint for queue, cache and channel")
     parser.add_argument("--s3-region")
     return parser

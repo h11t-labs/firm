@@ -417,6 +417,11 @@ def test_s3_dashboard_and_actions(client):
         response = request("GET", "/s3/" + part)
         assert response.status == 200
         assert b"/ops/s3/" in response.body and b"sensitive" not in response.body
+        totals = request("POST", "/s3/" + part + "/summary")
+        assert totals.status == 200 and b"sensitive" not in totals.body
+        assert {"queue": b"Failed", "cache": b"Estimated Bytes", "channels": b"Payload Bytes"}[
+            part
+        ] in totals.body
         assert request("GET", "/s3/" + part, query="cursor=../").status == 400
     assert (
         request(
@@ -453,6 +458,8 @@ def test_s3_cli(client):
             result = CliRunner().invoke(command, ["s3", "--bucket", "b", "stats"])
             assert result.exit_code == 0, result.exception
             assert json.loads(result.output) == {"rows": [], "next": ""}
+            result = CliRunner().invoke(command, ["s3", "--bucket", "b", "summary"])
+            assert result.exit_code == 0 and not any(json.loads(result.output).values())
         with patch("firm.ui.cli.create_server") as server:
             ui(["--queue-s3-bucket", "b", "--cache-s3-bucket", "b", "--channel-s3-bucket", "b"])
             assert set(server.call_args.args[0].s3_sources) == {"queue", "cache", "channels"}
@@ -530,3 +537,52 @@ def test_conflict_reuses_winning_revision(client):
     # Initial GET, competing GET/PUT, rejected PUT, reconciliation GET, retry PUT.
     assert client.request_count - before == 6
     assert cache.get("count") == 6
+
+
+def test_s3_cache_capacity_and_conditional_eviction(client):
+    with S3Cache("b", client=client, max_entries=1, expiry_batch_size=1) as cache:
+        cache.set("a", "first")
+        cache.set("b", "second")
+        cache.set("a", "updated")
+        assert cache.expiry.run_once() == 1
+        assert cache.get("a") is None
+        assert cache.summary()["entries"] == 1
+        cache.max_size = 1
+        delete = client.delete_object
+
+        def race(**kwargs):
+            cache.set("b", "new")
+            return delete(**kwargs)
+
+        with patch.object(client, "delete_object", race):
+            assert cache.expiry.run_once() == 0
+        assert cache.get("b") == "new"
+        assert cache.expiry.run_once() == 1
+
+
+def test_s3_auto_expiry_and_shutdown(client):
+    with S3Cache("b", client=client, max_entries=0, expiry_batch_size=1, auto_expire=True) as cache:
+        evicted = Event()
+        delete = client.delete_object
+
+        def signal(**kwargs):
+            result = delete(**kwargs)
+            evicted.set()
+            return result
+
+        with patch.object(client, "delete_object", signal):
+            cache.increment("n")
+            assert evicted.wait(5)
+        assert not cache.exist("n")
+    assert cache.expiry.stopping
+
+
+def test_s3_topic_summary_and_bounded_trim(client):
+    with S3Channel(
+        "b", client=client, auto_trim=False, trim_batch_size=1, message_retention=0
+    ) as channel:
+        channel.broadcast("x", b"123")
+        channel.broadcast("y", b"four")
+        assert channel.summary() == {"topics": 2, "messages": 2, "payload_bytes": 7}
+        assert channel.trim() == 1
+        assert channel.summary()["messages"] == 1

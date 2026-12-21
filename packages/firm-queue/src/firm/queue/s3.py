@@ -220,6 +220,24 @@ class S3Queue(Paged):
 
         self._change(self._job_page(claim.id), reject)
 
+    @staticmethod
+    def _state(row: Document, now: datetime) -> str:
+        if row["failed"]:
+            return "failed"
+        if datetime.fromisoformat(row["due"]) > now:
+            return "claimed" if row["owner"] else "scheduled"
+        return "ready"
+
+    def summary(self) -> dict[str, int]:
+        """One metadata scan, with no argument or result values in the response."""
+        now = now_utc()
+        counts = dict.fromkeys(("ready", "scheduled", "claimed", "failed"), 0)
+        pages = self.store.iter_objects(self._prefix(self.key), skip_empty=True)
+        for key, _ in chain(pages, [(self.key, None)]):
+            for row in self._read(key)[0].get("jobs", {}).values():
+                counts[self._state(row, now)] += 1
+        return counts
+
     def inspect_page(self, cursor: str = "", limit: int = 25) -> Document:
         """Newest first. Never fetch job arguments or return ownership tokens."""
         if (cursor and not re.fullmatch("[1-9][0-9]{0,21}", cursor)) or not 1 <= limit <= 100:
@@ -238,11 +256,7 @@ class S3Queue(Paged):
                 if len(rows) == limit:
                     return {"rows": rows, "next": str(rows[-1]["id"])}
                 row = jobs[ident]
-                state = "ready"
-                if row["failed"]:
-                    state = "failed"
-                elif datetime.fromisoformat(row["due"]) > now:
-                    state = "claimed" if row["owner"] else "scheduled"
+                state = self._state(row, now)
                 rows.append(
                     {
                         "id": int(ident),

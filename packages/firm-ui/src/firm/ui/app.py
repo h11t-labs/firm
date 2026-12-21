@@ -446,6 +446,11 @@ class _Handler:
                 if not action(int(m[1])):
                     return self.error("Job is no longer failed.", 409)
                 return _redirect(self.urls.path("/s3/queue"))
+            if path in ("/s3/cache/summary", "/s3/channels/summary", "/s3/queue/summary"):
+                return self._s3(path.split("/")[2], "", totals=True)
+            if path == "/s3/cache/trim" and dash.cache_s3 is not None:
+                dash.cache_s3.expiry.run_once()
+                return _redirect(self.urls.path("/s3/cache"))
             if path in ("/s3/cache/expire", "/s3/cache/clear") and dash.cache_s3 is not None:
                 if path.endswith("/expire"):
                     dash.cache_s3.expire()
@@ -549,7 +554,7 @@ class _Handler:
             return _redirect(self.urls.path("/s3/" + next(iter(dash.s3_sources))))
         return _html(render.empty_page(dash.parts, theme=self._theme(), urls=self.urls))
 
-    def _s3(self, kind: str, cursor: str) -> UIResponse:
+    def _s3(self, kind: str, cursor: str, *, totals: bool = False) -> UIResponse:
         sources = self.dash.s3_sources
         source = sources.get(kind)
         if source is None:
@@ -566,9 +571,11 @@ class _Handler:
                 location=f"s3://{source.store.bucket}/{source.root}",
                 name=getattr(source, "name", ""),
                 retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
+                summary=source.summary() if totals else None,
+                limits=(getattr(source, "max_entries", None), getattr(source, "max_size", None)),
                 page=source.inspect_page(cursor),
                 cursor=cursor,
-                refresh=self._refresh_seconds("s3"),
+                refresh=0 if totals else self._refresh_seconds("s3"),
                 request_path=self.request.full_path,
                 theme=self._theme(),
                 urls=self.urls,

@@ -2,6 +2,13 @@
 {% block content %}
 <h1>S3 · {{ kind | title }}{% if name %} · {{ name }}{% endif %}</h1>
 <p class="mono secondary">{{ location }}</p>
+{% if summary %}
+<div class="cards">{% for k,v in summary.items() %}<Card label={{ k | replace("_"," ") | title }} number={{ v }} />{% endfor %}</div>
+{% endif %}
+<form method="post" action="{{ urls.prefix }}/s3/{{ kind }}/summary"><button>Calculate totals (full scan)</button></form>
+{% if kind == "cache" and limits != (none, none) %}
+<form method="post" action="{{ urls.prefix }}/s3/cache/trim"{{ confirm("Evict expired and oldest entries under the configured limits?") }}><button>Trim one batch</button> Limits · {{ limits[0] if limits[0] is not none else "unlimited" }} entries · {{ limits[1] if limits[1] is not none else "unlimited" }} bytes</form>
+{% endif %}
 <Section title="Current page"><div class="actions">
 {% if kind == "cache" %}
 {% if retention is not none %}<form class="inline" method="post" action="{{ urls.prefix }}/s3/cache/expire"{{ confirm("Remove expired entries across this S3 cache?") }}><button>Expire older than {{ retention }}s</button></form>{% endif %}

@@ -241,8 +241,16 @@ Each normalized key maps to one object under `entries/v1/`. The key name is hash
 Values use the same coders and optional `encrypt_key=` as the SQL cache. Set the same
 age and coder options on all clients. Expired entries read as misses. Run `expire()`
 to reclaim them. Both `expire()` and `clear()` scan this namespace and delete only
-the version they read. A concurrent replacement survives. No size-based eviction
-runs in the background. Batch operations commit one key at a time. Two concurrent
+the version they read. A concurrent replacement survives. Set `max_size` (estimated bytes) or `max_entries` and call
+`cache.expiry.run_once()` to remove up to `expiry_batch_size` expired entries first,
+then the oldest insertions until the limits are met. Replacements retain FIFO position.
+Older objects use their creation timestamp and encoded value length as estimates.
+Each pass scans all keys and reads their objects, so the limits and automatic passes
+are opt-in. Use `background_expiry=True` with `expiry_interval` in seconds or
+`auto_expire=True` for probabilistic passes after writes. Pending triggers coalesce.
+Concurrent mutations can leave the cache above a limit until a later pass.
+Use `firm-cache s3 --bucket my-bucket --max-entries 5000 --batch-size 100 trim`
+or supply `--cache-s3-max-entries` and/or `--cache-s3-max-size` to firm-ui. Batch operations commit one key at a time. Two concurrent
 `fetch()` calls may both compute their defaults.
 
 ## Channels
@@ -264,6 +272,8 @@ in commit order. Subscriber cursors live in memory. Restarting a subscriber does
 not replay messages and a subscriber that falls behind retention may miss messages.
 By default a broadcast trims the current page and at most one older page. Call `trim("updates")`
 for an idle topic or `trim()` to scan all topics. Empty topics retain their sequence.
+Set `trim_batch_size` (CLI `--batch-size`) to bound deletions per manual pass and
+per automatically visited page. The default manual pass trims every expired message.
 
 ## Queue
 
@@ -315,7 +325,10 @@ channel retention to one day. With the Python API pass configured instances as
 The dashboard closes these adapters when closed.
 
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
-CLI `stats` returns the same metadata as JSON. Pass the next cursor to `stats --cursor`.
+CLI `stats` returns the same metadata as JSON.
+Choose **Calculate totals** or CLI `summary` for an explicit full namespace scan.
+Totals are observations across multiple objects and may move during concurrent writes.
+The totals page disables automatic refresh. Pass the next cursor to `stats --cursor`.
 Queue views read only metadata. Cache and channel views fetch one object per
 displayed key or topic, showing hashed identifiers and omitting payloads.
 A topic sequence is a high-water mark with possible gaps. Message counts cover
