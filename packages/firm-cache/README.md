@@ -4,6 +4,8 @@ Database-backed caching for Python — a pure-Python port of Rails'
 [Solid Cache](https://github.com/rails/solid_cache). No Redis required: cache entries live in
 your existing **SQLite**, **PostgreSQL**, or **MySQL/MariaDB** database.
 
+**S3 backend (alpha)** — Install `firm-cache[s3]` for pilots. See the [S3 guide](https://github.com/h11t-labs/firm/blob/main/docs/s3-backends.md).
+
 Part of [firm](https://github.com/h11t-labs/firm), a port of the Rails 8 Solid stack.
 
 ```bash

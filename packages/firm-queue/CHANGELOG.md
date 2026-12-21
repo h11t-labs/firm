@@ -8,7 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
-- Experimental `S3Queue` with renewable claims, scheduled jobs and retries.
+- Alpha `S3Queue` with renewable claims, scheduled jobs and retries.
 
 ## [1.1.0] - 2026-12-03
 

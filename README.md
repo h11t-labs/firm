@@ -34,7 +34,8 @@ package imports nothing heavy, so a queue-only process never loads the cache, pu
 Audit also offers [S3 primary storage and archives](docs/audit/s3-and-archives.md) through
 `firm-audit[s3]`, for deployments without an audit database or persistent volume.
 
-For low-volume workloads, see the experimental [S3 cache, channels and queues](docs/s3-backends.md).
+**S3 backends (alpha)** — Use [S3 cache, channels and queues](docs/s3-backends.md)
+and S3 primary audit storage for pilots. APIs and object layouts may change before release.
 
 ## Quickstart
 
