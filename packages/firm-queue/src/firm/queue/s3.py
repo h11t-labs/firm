@@ -166,7 +166,10 @@ class S3Queue(Publications, Groups):
             return {}
         return bounds if isinstance(bounds, dict) else {}
 
-    def claim(self) -> Claim | None:
+    def claim(self, *, shard: int = 0, shards: int = 1) -> Claim | None:
+        """Prefer local pages within a priority, then steal work from other lanes."""
+        if type(shard) is not int or type(shards) is not int or not 0 <= shard < shards:
+            raise ValueError("expected 0 <= shard < shards")
         blocked: set[str] = set()
         # A stale candidate never authorizes a claim. Recheck under the page CAS.
         contention = 0
@@ -177,8 +180,10 @@ class S3Queue(Publications, Groups):
             pages = self._pages(self.key)
             if len(pages) >= 5 and self._bounds is None:
                 self._bounds = self._load_bounds()
+            if shards > 1:
+                pages.sort(key=lambda pair: self._number(pair[0]) % shards != shard)
             for key, tag in pages:
-                # Oldest pages first, so equal priorities lose the ID tie-break.
+                # Stable page order settles ties, including when a floor skips a GET.
                 if tag and self._bounds:
                     hint = self._bounds.get(str(self._number(key)))
                     if isinstance(hint, list) and len(hint) == 2 and hint[0] == tag:
@@ -214,7 +219,7 @@ class S3Queue(Publications, Groups):
                             ready.append((row["priority"], int(ident)))
                     candidates[key] = (current, min(ready, default=None), min(future, default=None))
                 candidate = candidates[key][1]
-                if candidate is not None and (best is None or candidate < best):
+                if candidate is not None and (best is None or candidate[0] < best[0]):
                     best = candidate
             if not blocked:
                 self._candidates = candidates
@@ -561,7 +566,7 @@ class S3Queue(Publications, Groups):
             done.set()
             thread.join()
 
-    def run_once(self) -> bool:
+    def run_once(self, *, shard: int = 0, shards: int = 1) -> bool:
         """Execute at most one registered job. Lease expiry allows redelivery."""
         try:
             asyncio.get_running_loop()
@@ -569,7 +574,7 @@ class S3Queue(Publications, Groups):
             pass
         else:
             raise RuntimeError("run the S3 worker outside the event loop, e.g. asyncio.to_thread")
-        claim = self.claim()
+        claim = self.claim(shard=shard, shards=shards)
         if claim is None:
             return False
         job = None
@@ -591,9 +596,13 @@ class S3Queue(Publications, Groups):
                 self._complete(claim, encoded)
         return True
 
-    def worker(self, *, polling_interval: float = 1.0, threads: int = 1) -> S3Worker:
+    def worker(
+        self, *, polling_interval: float = 1.0, threads: int = 1, shard: int = 0, shards: int = 1
+    ) -> S3Worker:
         """Return a stopped worker. Stop it before closing this queue."""
-        return S3Worker(self, polling_interval=polling_interval, threads=threads)
+        return S3Worker(
+            self, polling_interval=polling_interval, threads=threads, shard=shard, shards=shards
+        )
 
     def drain(self, limit: int = 100) -> int:
         return self.worker().drain(limit)

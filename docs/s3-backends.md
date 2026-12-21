@@ -345,3 +345,14 @@ but skip bodies whose current ETag matches and whose best possible priority
 cannot beat an earlier job. Scheduled and leased jobs contribute to the floor.
 Missing entries and changed pages take the normal path. Claims still require
 a conditional page write. Refresh after substantial churn to restore coverage.
+
+### Spread workers across queue pages
+
+Use `queue.worker(shard=1, shards=4)` or `work --shard 1 --shards 4` on
+the second of four pods. Use the zero-based pod ordinal. Worker heartbeats
+show the preference. A worker prefers pages with that remainder modulo four
+among jobs of equal priority. Higher priority wins across the whole queue.
+This relaxes FIFO across pages. The default retains global ID tie-breaking.
+An idle shard steals work, so rolling deployments need no ownership transfer.
+A page CAS and lease still decide every claim. This distributes contention
+on deep backlogs. It leaves enqueue ordering and LIST costs unchanged.

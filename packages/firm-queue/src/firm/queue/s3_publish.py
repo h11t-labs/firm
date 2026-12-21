@@ -182,7 +182,9 @@ class Publications(Paged):
             if datetime.fromisoformat(v["heartbeat"]) > cutoff
         }
 
-    def update_worker(self, ident: str, threads: int | None) -> None:
+    def update_worker(
+        self, ident: str, threads: int | None, *, shard: int = 0, shards: int = 1
+    ) -> None:
         """Advisory process presence only. Job ownership is fenced independently."""
 
         def edit(doc: Document) -> tuple[bool, None]:
@@ -191,6 +193,8 @@ class Publications(Paged):
                 active.pop(ident, None)
             else:
                 active[ident] = {"threads": threads, "heartbeat": now_utc().isoformat()}
+                if shards > 1:
+                    active[ident]["affinity"] = f"{shard}/{shards}"
             doc["workers"] = active
             return True, None
 
