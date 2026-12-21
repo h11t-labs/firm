@@ -594,7 +594,9 @@ class _Handler:
                 else source.inspect_page(cursor),
                 states=queue.states if queue else (),
                 selected_state=status,
-                workers=queue.workers() if queue else {},
+                workers=queue.workers()
+                if queue and (totals or self.request.params.get("workers") == ["1"])
+                else None,
                 publishers=self.dash.queue_s3.publisher_status()
                 if kind == "queue" and self.dash.queue_s3
                 else {},
