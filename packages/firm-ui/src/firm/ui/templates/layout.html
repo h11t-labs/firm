@@ -1,14 +1,21 @@
 <!doctype html>
-<html data-theme="{{ theme }}">
+<html lang="en" data-theme="{{ theme }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {%- if refresh %}
+{%- if bulk is defined and bulk %}
+{# A page with row checkboxes: reloading would clear them, so wait while any is ticked or a filter
+   menu is open. Without JavaScript it reloads like every other page. #}
+<noscript><meta http-equiv="refresh" content="{{ refresh }}"></noscript>
+<script>setInterval(function () { if (!document.querySelector(".c-sel input:checked, details.facet[open]")) location.reload(); }, {{ refresh }} * 1000);</script>
+{%- else %}
 <meta http-equiv="refresh" content="{{ refresh }}">
+{%- endif %}
 {%- endif %}
 <link rel="icon" href="{{ favicon }}">
 <link rel="stylesheet" href="{{ urls.static }}">
 <title>{{ title }} · firm</title>
 </head>
-<body><Header tabs={{ header_tabs }} active_part={{ active_part }} request_path={{ request_path }} refresh={{ refresh }} refresh_label={{ refresh_label }} refresh_choices={{ refresh_choices }} theme_toggle={{ theme_toggle }} home={{ home }} refresh_action={{ refresh_action }} theme_action={{ theme_action }} />{% if statenav_items %}<StateNav items={{ statenav_items }} />{% endif %}{% if subnav_items %}<SubNav items={{ subnav_items }} />{% endif %}{% block content %}{% endblock %}</body>
+<body><Header tabs={{ header_tabs }} active_part={{ active_part }} request_path={{ request_path }} refresh={{ refresh }} refresh_label={{ refresh_label }} refresh_choices={{ refresh_choices }} theme_toggle={{ theme_toggle }} home={{ home }} refresh_action={{ refresh_action }} theme_action={{ theme_action }} />{% if statenav_items %}<StateNav items={{ statenav_items }} />{% endif %}{% if subnav_alerts %}<LogAlerts items={{ subnav_alerts }} />{% endif %}{% if subnav_items %}<SubNav items={{ subnav_items }} />{% endif %}<main>{% block content %}{% endblock %}</main></body>
 </html>

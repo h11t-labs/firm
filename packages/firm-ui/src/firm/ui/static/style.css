@@ -30,7 +30,7 @@
   --st-claimed:#8b5cf6; --st-failed:#ef4444; --st-finished:#10b981;
 
   /* Radius scale: control corner → card corner → full pill. */
-  --radius:8px; --radius-lg:12px; --radius-pill:999px;
+  --radius:8px; --radius-sm:6px; --radius-lg:12px; --radius-pill:999px;
 
   /* Type scale (rendered px at the default 16px root). Body copy stays 15px. */
   --fs-xs:.75rem;   /* 12px — micro labels: table headers, pills, form labels, kv keys */
@@ -53,15 +53,18 @@ a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: un
 h1 { font-size: var(--fs-xl); font-weight: 600; margin: 1.3rem 0 1rem; }
 h2 { font-size: var(--fs-lg); font-weight: 600; margin: 0; }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+::selection { background: var(--accent-bg); color: var(--text); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg { width: 14px; height: 14px; vertical-align: middle; flex: none; }
 
 /* -- header / tabs / refresh ------------------------------------------------- */
-header.top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 1rem;
+header.top { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
              padding: .7rem 0; margin-bottom: .4rem; background: var(--bg);
              border-bottom: 1px solid var(--border); }
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 600; color: var(--text); }
 .brand:hover { text-decoration: none; }
-.mark { font-size: 1.15rem; line-height: 1; }
+.mark { display: inline-flex; color: var(--text-3); }
+.mark svg { width: 20px; height: 20px; }
 .tabs { display: flex; gap: 2px; background: var(--surface-2); padding: 3px; border-radius: var(--radius-pill); }
 .tabs a { padding: .25rem .8rem; border-radius: var(--radius-pill); font-size: var(--fs-md); color: var(--text-2); }
 .tabs a:hover { text-decoration: none; color: var(--text); }
@@ -94,21 +97,13 @@ header.top { position: sticky; top: 0; z-index: 10; display: flex; align-items: 
 
 /* -- sub-nav ----------------------------------------------------------------- */
 nav.sub { display: flex; gap: .3rem; flex-wrap: wrap; padding: .8rem 0 0; }
-nav.sub a { display: inline-flex; align-items: center; gap: .4rem; padding: .28rem .7rem; border-radius: var(--radius-pill);
+nav.sub a { display: inline-flex; align-items: center; gap: .4rem; padding: .28rem .65rem; border-radius: var(--radius-sm);
             font-size: var(--fs-sm); color: var(--text-2); border: 1px solid transparent; }
 nav.sub a:hover { text-decoration: none; background: var(--surface-2); }
-nav.sub a.active { background: var(--accent-bg); color: var(--accent); }
+nav.sub a.active { background: var(--surface-2); color: var(--text); }
 nav.sub a .n { font-variant-numeric: tabular-nums; opacity: .7; }
+nav.sub a .k { font-size: var(--fs-xs); color: var(--text-3); }
 
-/* -- KPI cards --------------------------------------------------------------- */
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); gap: .6rem; margin-top: .4rem; }
-.card { display: flex; flex-direction: column; gap: .45rem; padding: .7rem .85rem; border-radius: var(--radius-lg);
-        background: var(--surface-2); color: inherit; }
-a.card:hover { text-decoration: none; background: var(--surface-3); }
-.card .l { display: flex; align-items: center; gap: .4rem; font-size: var(--fs-xs); color: var(--text-2); }
-.card .n { font-size: var(--fs-xl); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
-.card.failed { background: var(--danger-bg); }
-.card.failed .n, .card.failed .l { color: var(--danger); }
 /* Status dots — one modifier per job state; base is the muted fallback. */
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-3); }
 .dot.ready { background: var(--st-ready); }
@@ -122,18 +117,35 @@ a.card:hover { text-decoration: none; background: var(--surface-3); }
 .sec { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 2rem 0 .6rem; }
 .pagehead { display: flex; align-items: center; gap: .7rem; margin: .2rem 0 1rem; }
 .pagehead h1 { margin: 0; }
-.pagehead-actions { margin-left: auto; display: flex; gap: .5rem; }
-.listhead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 1.3rem 0 .3rem; }
-.listhead h1 { margin: 0; }
 .crumb { display: inline-flex; align-items: center; gap: .3rem; font-size: var(--fs-sm); color: var(--text-2); margin: 1rem 0 .2rem; }
 
 /* -- tables ------------------------------------------------------------------ */
 table { border-collapse: collapse; width: 100%; font-size: var(--fs-md); }
 th { text-align: left; font-weight: 500; font-size: var(--fs-xs); color: var(--text-3);
      padding: .45rem .6rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
-td { padding: .6rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
-tr:hover td { background: var(--surface-2); }
-.tw { overflow-x: auto; }
+td, tbody th { padding: .6rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:hover td, tr:hover th[scope="row"] { background: var(--surface-2); }
+/* Edge cells have no side padding (text lines up with the page), so the hover tint is extended
+   into the wrapper's gutter instead of ending flush against the text. */
+tr:hover > td:first-child, tr:hover > th[scope="row"]:first-child {
+  box-shadow: calc(-1 * var(--row-bleed)) 0 0 var(--surface-2);
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+tr:hover > td:last-child {
+  box-shadow: var(--row-bleed) 0 0 var(--surface-2);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+tr:hover > td:only-child {
+  box-shadow: calc(-1 * var(--row-bleed)) 0 0 var(--surface-2), var(--row-bleed) 0 0 var(--surface-2);
+  border-radius: var(--radius-sm); }
+tbody th { font-weight: 400; font-size: var(--fs-md); color: var(--text); white-space: normal; }
+/* Rows sit flush with the page column: no boxes, only hairlines between rows. */
+th:first-child, td:first-child { padding-left: 0; } th:last-child, td:last-child { padding-right: 0; }
+/* Fixed layout + .cut keeps one long value from pushing the other columns off-screen. */
+table.fixed { table-layout: fixed; }
+.cut { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* `position` makes .tw the containing block, so visually-hidden labels inside a wide table scroll
+   with it instead of widening the page. */
+.tw { overflow-x: auto; position: relative; --row-bleed: .75rem;
+      padding-inline: var(--row-bleed); margin-inline: calc(-1 * var(--row-bleed)); }
 .muted { color: var(--text-3); } .secondary { color: var(--text-2); }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-sm); }
 .tnum { font-variant-numeric: tabular-nums; }
@@ -163,26 +175,26 @@ tr:hover td { background: var(--surface-2); }
 .pill { display: inline-flex; align-items: center; gap: .35rem; font-size: var(--fs-xs);
         padding: .12rem .55rem; border-radius: var(--radius-pill);
         background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); }
-.pill.lg { gap: .4rem; font-size: var(--fs-sm); padding: .2rem .6rem; }
 .pill.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .pill.danger { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
-.pill.accent { background: var(--accent-bg); color: var(--accent); border-color: transparent; }
 
 /* -- inline progress bar ----------------------------------------------------- */
 .bar { display: block; height: 6px; border-radius: var(--radius-pill); background: var(--surface-3); overflow: hidden; min-width: 48px; }
 .bar i { display: block; height: 100%; width: var(--fill, 0); background: var(--accent); opacity: .5; }
 
 /* -- buttons ----------------------------------------------------------------- */
-button, .btn { font: inherit; font-size: var(--fs-sm); padding: .3rem .7rem; border: 1px solid var(--border-strong);
-               border-radius: var(--radius); background: var(--surface); color: var(--text); cursor: pointer;
+button, .btn { font: inherit; font-size: var(--fs-sm); padding: .35rem .75rem; border: 1px solid var(--border-strong);
+               border-radius: var(--radius-sm); background: transparent; color: var(--text); cursor: pointer; white-space: nowrap;
                display: inline-flex; align-items: center; gap: .35rem; line-height: 1.2; }
 button:hover { background: var(--surface-2); }
 button svg, .btn svg { width: 14px; height: 14px; }
-button.danger { border-color: var(--danger); color: var(--danger); background: var(--danger-bg); }
-button.danger:hover { filter: brightness(.97); }
-button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-button.primary:hover { filter: brightness(1.06); }
+a.btn:hover { background: var(--surface-2); text-decoration: none; }
+/* One neutral primary per view; destructive actions are marked by text colour, not a fill. */
+button.danger { color: var(--danger); }
+button.danger:hover { background: var(--danger-bg); }
+button.primary { border-color: var(--text); background: var(--text); color: var(--bg); font-weight: 500; }
+button.primary:hover { background: var(--text); filter: brightness(.92); }
 form.inline { display: inline; }
 
 /* -- preformatted ------------------------------------------------------------ */
@@ -197,62 +209,33 @@ pre.err { background: var(--danger-bg); border-color: var(--danger); }
 .kv .k { font-size: var(--fs-xs); color: var(--text-3); margin-bottom: .2rem; }
 .kv .v { font-size: var(--fs-md); overflow-wrap: anywhere; }
 
-/* -- ranked bar list (busiest channels) -------------------------------------- */
-.barlist { display: flex; flex-direction: column; }
-.barlist .row { display: flex; align-items: center; gap: .7rem; padding: .35rem 0; }
-.barlist .name { width: 34%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.barlist .track { flex: 1; height: 20px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
-.barlist .track i { display: block; height: 100%; width: var(--fill, 0); background: var(--accent); opacity: .38; border-radius: 6px; }
-.barlist .count { width: 3rem; text-align: right; font-variant-numeric: tabular-nums; }
-.barlist .last { width: 4rem; text-align: right; font-size: var(--fs-xs); color: var(--text-3); }
-
-/* -- message feed ------------------------------------------------------------ */
-.feed { display: flex; flex-direction: column; }
-.feed .row { display: flex; align-items: center; gap: .7rem; padding: .55rem 0; border-bottom: 1px solid var(--border); }
-.feed .pl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
-.feed .age { font-size: var(--fs-xs); color: var(--text-3); }
-
 /* -- empty state ------------------------------------------------------------- */
 .empty { display: flex; flex-direction: column; align-items: center; gap: .5rem; color: var(--text-3);
          padding: 2.5rem 1rem; text-align: center; }
 .empty svg { width: 30px; height: 30px; opacity: .55; }
 
 /* -- integrity (tamper-evidence) panel --------------------------------------- */
-/* A state-adaptive panel above the KPI cards: OK recedes to one calm line, TAMPERED expands to a
-   full-width banner that dominates (design D22, variant A). A tinted shield medallion anchors the
-   verdict in every state; per-state tints derive from the status tokens via color-mix, so there
-   is no new hue here. */
-/* A plain tinted block — no border, like the KPI cards below it; the fill alone carries the state.
-   Bottom margin matches the cards' gap so the vertical rhythm is even. */
-.integrity { display: flex; align-items: center; gap: .7rem;
-             padding: .5rem .85rem; margin: .2rem 0 .6rem; border-radius: var(--radius-lg);
-             background: var(--surface-2); font-size: var(--fs-sm); }
-.integrity.ok   { background: var(--ok-bg); }
-.integrity.warn { background: var(--warn-bg); }
+/* What asks for action is a full-width tinted banner, one design in two tones: red for TAMPERED,
+   amber for a warning, an error or a log never verified. The calm states are the plain .verdict
+   block below. */
+.integrity { display: flex; margin: .2rem 0 .6rem; border-radius: var(--radius-lg); font-size: var(--fs-sm); }
+.integrity.danger { --tone: var(--danger); background: var(--danger-bg); }
+.integrity.warn   { --tone: var(--warn);   background: var(--warn-bg); }
 
 /* The medallion: a tinted rounded square holding the shield. `currentColor` is set to the state
    tone just below, so both the 14%-tint fill and the full-strength glyph track it. */
 .integrity-icon { display: grid; place-items: center; flex: none; width: 30px; height: 30px;
                   border-radius: 9px; background: color-mix(in oklab, currentColor 14%, transparent); }
 .integrity-icon svg { width: 17px; height: 17px; }
-.integrity.ok      .integrity-icon { color: var(--ok); }
-.integrity.warn    .integrity-icon { color: var(--warn); }
-.integrity.danger  .integrity-icon { color: var(--danger); }
-.integrity.neutral .integrity-icon { color: var(--text-3); }
+.integrity .integrity-icon { color: var(--tone); }
 
-/* Strip body: verdict on the left, facts pushed to the right edge, on one calm line that wraps
-   only when it must. */
-.integrity-body { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: .3rem .7rem; min-width: 0; }
-.integrity-verdict { display: inline-flex; align-items: baseline; gap: .4rem; }
+.integrity-body { min-width: 0; }
 .integrity-label { color: var(--text-3); }
 .integrity-word { font-weight: 600; }
-.integrity.ok      .integrity-word { color: var(--ok); }
-.integrity.warn    .integrity-word { color: var(--warn); }
-.integrity.neutral .integrity-word { color: var(--text-2); }
 .integrity-facts { margin-left: auto; }  /* the meta facts sit right-aligned against the verdict */
-.integrity-when, .integrity-detail { color: var(--text-2); min-width: 0; }
+.integrity-when { color: var(--text-2); min-width: 0; }
 
-/* OK strip facts: each is a labelled unit (muted key, brighter value) so three distinct metrics
+/* The OK verdict's facts: each is a labelled unit (muted key, brighter value) so three distinct metrics
    — freshness, coverage, unsealed tail — read apart instead of as one grey run-on. A dim dot
    separates units; within a unit the key and value sit tight together. */
 .integrity-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .8rem; }
@@ -260,19 +243,15 @@ pre.err { background: var(--danger-bg); border-color: var(--danger); }
 .integrity-fact:not(:first-child)::before { content: "·"; margin-right: .8rem; color: var(--border-strong); }
 .integrity-fact .fk { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .03em; color: var(--text-3); }
 .integrity-fact .fv { color: var(--text-2); font-variant-numeric: tabular-nums; }
-.integrity-items { margin: .15rem 0 0; padding-left: 1.05rem; display: flex; flex-direction: column;
-                   gap: .15rem; color: var(--warn); flex-basis: 100%; }
-
-/* TAMPERED banner: a medallion-anchored alert that owns the top of the page. The danger reads
+/* The banner: a medallion-anchored alert that owns the top of the page. The tone reads
    through the tinted fill, the medallion, and the type — not a loud outline. Even padding on all
    sides so the medallion sits the same distance from every edge. */
-.integrity.danger.banner { align-items: flex-start; gap: .85rem; background: var(--danger-bg);
-                           padding: .85rem; }
-.integrity.danger .integrity-icon { width: 38px; height: 38px; border-radius: 11px; }
-.integrity.danger .integrity-icon svg { width: 22px; height: 22px; }
+.integrity.banner { align-items: flex-start; gap: .85rem; padding: .85rem; }
+.integrity.banner .integrity-icon { width: 38px; height: 38px; border-radius: 11px; }
+.integrity.banner .integrity-icon svg { width: 22px; height: 22px; }
 .integrity.banner .integrity-body { display: block; flex: 1; }
 .integrity.banner .integrity-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: .5rem; }
-.integrity.banner .integrity-word { font-size: var(--fs-lg); letter-spacing: .02em; color: var(--danger); }
+.integrity.banner .integrity-word { font-size: var(--fs-lg); letter-spacing: .02em; text-transform: uppercase; color: var(--tone); }
 .integrity.banner .integrity-when { margin-left: auto; }  /* push the timestamp to the right edge */
 .integrity-headline { font-weight: 500; color: var(--text-2); }
 
@@ -280,25 +259,25 @@ pre.err { background: var(--danger-bg); border-color: var(--danger); }
 .integrity-meaning { margin: .4rem 0 0; color: var(--text); font-size: var(--fs-md); line-height: 1.5; }
 
 /* The findings: one line each — the affected record (a chip linking into the audit table when a
-   row id was recorded) next to its plain-language reason. Body-coloured, never the WARNING amber. */
+   row id was recorded) next to its plain-language reason. Body-coloured, never the tone. */
 .integrity-findings { list-style: none; margin: .65rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
 .integrity-findings li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .55rem; }
 .finding-ref { display: inline-flex; align-items: baseline; padding: .05rem .5rem; border-radius: var(--radius-pill);
                font-size: var(--fs-sm); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-               background: color-mix(in oklab, var(--danger) 12%, transparent);
-               border: 1px solid color-mix(in oklab, var(--danger) 24%, transparent); }
-.finding-ref, .finding-ref a { color: var(--danger); }
+               background: color-mix(in oklab, var(--tone) 12%, transparent);
+               border: 1px solid color-mix(in oklab, var(--tone) 24%, transparent); }
+.finding-ref, .finding-ref a { color: var(--tone); }
 .finding-why { color: var(--text); }
 
 /* What to do: a hairline-divided footer — verify command, evidence caution, runbook link. */
 .integrity-next { margin-top: .85rem; padding-top: .65rem; display: flex; flex-wrap: wrap;
                   align-items: baseline; gap: .3rem .9rem; color: var(--text-2);
-                  border-top: 1px solid color-mix(in oklab, var(--danger) 20%, transparent); }
+                  border-top: 1px solid color-mix(in oklab, var(--tone) 20%, transparent); }
 .integrity-verify { color: var(--text); }
 .integrity-caution { color: var(--text-2); }
 .integrity-next code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-                       background: color-mix(in oklab, var(--danger) 12%, transparent);
-                       padding: .05rem .35rem; border-radius: 5px; color: var(--danger); }
+                       background: color-mix(in oklab, var(--tone) 12%, transparent);
+                       padding: .05rem .35rem; border-radius: 5px; color: var(--tone); }
 /* Mobile (design D25): the timestamp drops below the title and links get a >=44px touch target. */
 @media (max-width: 560px) {
   .integrity.banner .integrity-when { margin-left: 0; flex-basis: 100%; }
@@ -307,7 +286,7 @@ pre.err { background: var(--danger-bg); border-color: var(--danger); }
 
 /* -- audit source strip ----------------------------------------------------- */
 /* Which storage an audit view reads (S3 history, archive) and what that storage can't do. The same
-   quiet tinted block as the neutral integrity strip, so the two read as one family. */
+   shape as the integrity banner, in a quiet neutral tone. */
 .source { display: flex; align-items: center; gap: .7rem;
           padding: .5rem .85rem; margin: .2rem 0 .6rem; border-radius: var(--radius-lg);
           background: var(--surface-2); font-size: var(--fs-sm); }
@@ -384,13 +363,25 @@ details.payload pre { margin: .5rem 0 0; white-space: pre-wrap; }
 th a { color: var(--text-3); display: inline-flex; align-items: center; gap: .25rem; }
 th a:hover { color: var(--text-2); text-decoration: none; }
 th a.active { color: var(--text); }
+tbody th a { color: var(--accent); }
 th a .dir { font-size: var(--fs-xs); }
 
 /* -- pagination -------------------------------------------------------------- */
 .pager { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
          gap: .75rem; margin-top: 1rem; font-size: var(--fs-sm); color: var(--text-2); }
-.pager .pg-nav { display: flex; align-items: center; gap: .9rem; }
-.pager .pg-current { color: var(--text); font-variant-numeric: tabular-nums; }
+.pager .pg-info { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.25rem; }
+.pager .pg-info b { font-weight: 400; color: var(--text); font-variant-numeric: tabular-nums; }
+.pager .pg-size { display: inline-flex; align-items: center; gap: .5rem; }
+.pager .pg-size summary { padding: .2rem .45rem .2rem .6rem; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+                          color: var(--text); font-size: var(--fs-sm); }
+.pager .pg-size .dropdown-menu { top: auto; bottom: calc(100% + 6px); right: auto; left: 0; }
+.pager .pg-pages { display: flex; align-items: center; gap: 2px; }
+.pg { display: inline-flex; align-items: center; justify-content: center; gap: .25rem; min-width: 2rem; height: 2rem;
+      padding: 0 .4rem; border-radius: var(--radius-sm); color: var(--text-2); font-variant-numeric: tabular-nums; }
+a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: none; }
+.pg.current { background: var(--surface-2); color: var(--text); font-weight: 500; }
+.pg.step { padding: 0 .6rem; color: var(--text); } .pg.step.off { color: var(--text-3); }
+.pg svg { width: 14px; height: 14px; }
 
 /* -- utilities --------------------------------------------------------------- */
 .right { text-align: right; }
@@ -400,3 +391,427 @@ th a .dir { font-size: var(--fs-xs); }
 .text-danger { color: var(--danger); }
 .cell-bar { width: 90px; }
 .cell-data { max-width: 240px; }
+
+/* -- storage tag ------------------------------------------------------------- */
+/* Names the backend a page reads (SQLite, PostgreSQL, …): a small neutral label beside the title. */
+.tag { display: inline-block; vertical-align: middle; margin-left: .6rem; padding: 1px 7px; border-radius: 4px;
+       background: var(--surface-2); color: var(--text-2); font-size: .69rem; font-weight: 500;
+       line-height: 18px; letter-spacing: .02em; white-space: nowrap; }
+
+/* -- page title with a one-sentence summary ---------------------------------- */
+.titlebar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+            gap: .75rem 1rem; margin: 1.4rem 0 1.25rem; }
+.titlebar > div { min-width: 0; }
+.titlebar h1 { margin: 0; overflow-wrap: anywhere; }
+.titlebar h1 .tag { max-width: 100%; box-sizing: border-box; white-space: normal; }
+.titlebar .lede { overflow-wrap: anywhere; margin: .25rem 0 0; font-size: var(--fs-md); color: var(--text-2); }
+.sec .note { font-size: var(--fs-sm); color: var(--text-2); }
+
+/* -- overview: needs attention ----------------------------------------------- */
+/* What asks for action, each with its action beside it; a plain divided list, not a card. */
+.attn { list-style: none; margin: .6rem 0 0; padding: 0; }
+.attn li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .7rem 0;
+           border-top: 1px solid var(--border); }
+.attn li:last-child { border-bottom: 1px solid var(--border); }
+.attn .what { flex: 1 1 280px; min-width: 0; display: flex; align-items: baseline; gap: .65rem; }
+.attn .what .dot { align-self: center; }
+.attn .what > div { min-width: 0; overflow-wrap: anywhere; }
+.attn .what b { font-weight: 600; }
+.attn .what span { color: var(--text-2); }
+.attn .what .tag { margin: 0 .5rem 0 0; }
+.attn .dot.danger, .home-logs .dot.danger { background: var(--st-failed); }
+.attn .dot.warn, .home-logs .dot.warn { background: var(--st-scheduled); }
+.home-logs .dot.ok { background: var(--ok); }
+/* On the audit pages the list sits between the header's rule and the log picker. */
+.log-alerts .attn { margin: 0; }
+.log-alerts .attn li:first-child { border-top: 0; }
+/* The dashboard overview: one block per part, two to a row. */
+.home-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Rules between the blocks, not around them: the attention list above already ends in one. */
+.home-part { min-width: 0; padding: 1.5rem 0; }
+.home-part:nth-child(odd) { padding-right: 1.75rem; border-right: 1px solid var(--border); }
+.home-part:nth-child(odd):last-child { border-right: 0; }
+.home-part:nth-child(even) { padding-left: 1.75rem; }
+.home-part:nth-child(n+3) { border-top: 1px solid var(--border); }
+@media (max-width: 860px) {
+  .home-parts { grid-template-columns: minmax(0, 1fr); }
+  .home-part:nth-child(n) { padding-left: 0; padding-right: 0; border-right: 0; }
+  .home-part:nth-child(n+2) { border-top: 1px solid var(--border); }
+}
+/* The overview's System section: four cells in the part blocks' rhythm. */
+.home-system { margin-top: .5rem; padding-top: 1.5rem; border-top: 1px solid var(--border); }
+.home-system .sec { margin-top: 0; align-items: baseline; }
+.sys-cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem 2rem; }
+.sys-cells > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.sys-cells .l { font-size: var(--fs-xs); color: var(--text-2); }
+.sys-cells .v { font-size: 1.375rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.sys-cells .d { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
+.sys-cells .v + .d { margin-top: .2rem; }
+.sys-cells .warn .l, .sys-cells .warn .v { color: var(--warn); }
+.sys-cells .dot { display: inline-block; margin-right: .4rem; vertical-align: .05em; }
+.sys-cells .dot.ok { background: var(--ok); } .sys-cells .dot.warn { background: var(--st-scheduled); }
+.sys-cells .pkgs { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .45rem; }
+.sys-cells .pkgs .tag { margin: 0; }
+@media (max-width: 860px) { .sys-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .sys-cells { grid-template-columns: minmax(0, 1fr); } }
+.home-part .sec { margin-top: 0; align-items: baseline; }
+.home-part h2 a { color: var(--text); }
+.home-part .sec a.note { white-space: nowrap; }
+.home-bar { margin: .9rem 0 1rem; }
+.statebar.home-bar:empty { background: var(--border); }
+.cols.home-cols { height: 34px; margin: .9rem 0 1rem; }
+.legend.home-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 520px) {
+  .legend.home-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-logs .mono { display: none; }
+}
+.legend > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.legend .n .sub { font-size: var(--fs-sm); font-weight: 400; color: var(--text-2); }
+.legend .n .sub.text-warn { color: var(--warn); }
+.home-logs { list-style: none; margin: .6rem 0 0; padding: 0; }
+.home-logs a { display: flex; align-items: center; gap: .65rem; padding: .55rem 0;
+  border-bottom: 1px solid var(--border); color: var(--text); }
+.home-logs a:hover { text-decoration: none; } .home-logs a:hover .name { text-decoration: underline; }
+.home-logs .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-logs .mono { font-size: var(--fs-sm); white-space: nowrap; }
+.home-logs .word { width: 6.5rem; text-align: right; font-size: var(--fs-sm); color: var(--text-2); }
+.home-logs .alarm { color: var(--danger); font-weight: 600; }
+.calm { margin: .6rem 0 0; padding: .7rem 0; border-block: 1px solid var(--border); color: var(--text-2); }
+
+/* -- overview: jobs by state ------------------------------------------------- */
+/* One proportional bar instead of a row of counters: the split is the message. */
+.statebar { display: flex; gap: 2px; height: 10px; border-radius: var(--radius-pill); overflow: hidden;
+            margin: .9rem 0 1rem; background: var(--surface-2); }
+.statebar i { flex: var(--n, 0) 0 6px; background: var(--text-3); }
+.statebar i.ready { background: var(--st-ready); } .statebar i.scheduled { background: var(--st-scheduled); }
+.statebar i.blocked { background: var(--st-blocked); } .statebar i.claimed { background: var(--st-claimed); }
+.statebar i.failed { background: var(--st-failed); }
+.legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: .75rem; }
+.legend a { display: flex; flex-direction: column; gap: .15rem; color: var(--text); min-width: 0; }
+.legend a:hover { text-decoration: none; }
+.legend .l { display: flex; align-items: center; gap: .4rem; font-size: var(--fs-xs); color: var(--text-2); }
+.legend .n { font-size: 1.375rem; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.legend a:hover .n { text-decoration: underline; }
+.legend .alarm .n, .legend .alarm .l { color: var(--danger); }
+
+/* -- overview: two tables side by side --------------------------------------- */
+.split { display: flex; flex-wrap: wrap; gap: 0 3.5rem; }
+.split > section { flex: 1 1 420px; min-width: 0; }
+.stack { display: flex; flex-direction: column; min-width: 0; }
+.stack .sub { font-size: var(--fs-sm); color: var(--text-2); }
+.state-word { display: inline-flex; align-items: center; gap: .4rem; font-size: var(--fs-sm); color: var(--text-2); }
+.state-word.text-warn { color: var(--warn); }
+.barcell .val { margin-right: 1.5rem; }
+.barcell .val.size { min-width: 4.75rem; }
+.nowrap { white-space: nowrap; }
+
+/* Cache: space by key prefix. Same bar and legend as the queue states, but in steps of the accent
+   so no segment borrows a state's meaning (red here would read as "failed"). */
+.statebar i.p1, .dot.p1 { background: var(--accent); }
+.statebar i.p2, .dot.p2 { background: color-mix(in oklab, var(--accent) 62%, var(--bg)); }
+.statebar i.p3, .dot.p3 { background: color-mix(in oklab, var(--accent) 34%, var(--bg)); }
+.statebar i.rest, .dot.rest { background: var(--text-3); }
+.legend.space { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.legend.space > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.legend.space .l { min-width: 0; } .legend.space .l .dot { flex: none; }
+.legend .c { font-size: var(--fs-xs); color: var(--text-2); }
+/* Cache entries: a key search, then one menu of links per facet (no script; each option is a
+   GET link), the active filters as chips and the count on the right. */
+.cache-fbar { position: relative; }
+.cache-search { flex: 0 1 18rem; min-width: 0; margin: 0; }
+.cache-search .fld { display: flex; align-items: center; gap: .45rem; height: 2.25rem; padding: 0 .6rem;
+  box-sizing: border-box; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text-3); }
+.cache-search .fld:focus-within { border-color: var(--accent); }
+.cache-search .ico { display: inline-flex; flex: none; } .cache-search .ico svg { width: 14px; height: 14px; }
+.cache-search input { flex: 1; min-width: 0; width: 100%; border: 0; outline: 0; background: none;
+  font: inherit; font-size: var(--fs-sm); color: var(--text); }
+.cache-facet > summary { height: 2.25rem; box-sizing: border-box; }
+.cache-facet .facet-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20;
+  width: min(17rem, calc(100vw - 2rem)); padding: 4px; box-sizing: border-box; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 28px -12px color-mix(in oklab, black 45%, transparent); }
+.facet-menu a { display: flex; align-items: center; gap: .5rem; padding: .45rem .6rem; border-radius: var(--radius-sm);
+  font-size: var(--fs-sm); color: var(--text); min-width: 0; }
+.facet-menu a:hover, .facet-menu a.active { text-decoration: none; background: var(--surface-2); }
+.facet-menu .chk { display: inline-flex; flex: none; width: 12px; color: var(--accent); }
+.facet-menu .chk svg { width: 12px; height: 12px; }
+.facet-menu .cut { flex: 1; min-width: 0; }
+.facet-menu .n { flex: none; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.cache-fbar .filter-chip { max-width: 100%; min-width: 0; }
+.cache-fbar .filter-chip .cut { min-width: 0; max-width: 18rem; }
+@media (max-width: 640px) {
+  /* The search takes its own row; a wrapped facet's menu opens from the bar's left edge, so it
+     never runs past the viewport. */
+  .cache-search { flex: 1 1 100%; }
+  .cache-fbar .cache-facet { position: static; }
+  .cache-fbar .cache-facet .facet-menu { width: 100%; }
+  .cache-fbar .fbar-count { flex-basis: 100%; margin-left: 0; }
+}
+
+/* Channels: activity per hour beside the busiest channels. */
+.split.wide-right > section:first-child { flex: 2 1 300px; }
+.split.wide-right > section:last-child { flex: 3 1 440px; }
+.split .sec { margin-top: 1.5rem; }
+.cols { display: flex; align-items: stretch; gap: 3px; height: 88px; }
+.cols > span { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.cols i { display: block; height: max(2px, var(--h, 0%)); background: var(--border-strong);
+          border-radius: 2px 2px 0 0; }
+.cols > span:hover i { background: var(--accent); }
+.cols-axis { display: flex; justify-content: space-between; margin-top: .4rem; font-size: var(--fs-xs);
+             color: var(--text-3); }
+.sec a.more { display: inline-flex; align-items: center; gap: .3rem; white-space: nowrap; }
+.sec a.more svg { width: 14px; height: 14px; }
+.ranked { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .55rem; }
+.ranked li { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.ranked .name { flex: 0 0 44%; min-width: 0; }
+.ranked a.name.active { color: var(--text); font-weight: 600; }
+.ranked .bar { flex: 1; }
+.ranked .count { min-width: 3rem; text-align: right; }
+.ranked .last { min-width: 4.25rem; text-align: right; font-size: var(--fs-sm); color: var(--text-3);
+                white-space: nowrap; }
+.sec h2 .filter-chip { margin-left: .5rem; font-weight: 400; vertical-align: middle; }
+tbody th.secondary { color: var(--text-2); }
+/* Each hour column links to that hour's messages. */
+.cols > a { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.cols > a:hover i, .cols > a:focus-visible i { background: var(--accent); }
+/* Channels message filters: payload search, two facets, removable chips, the count. */
+.channel-filters .fsearch { flex: 0 1 280px; min-width: 0; margin: 0; }
+.channel-filters .fsearch label { display: flex; align-items: center; gap: .5rem; height: 2.25rem;
+  box-sizing: border-box; padding: 0 .7rem; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--surface); color: var(--text-3); }
+.channel-filters .fsearch label:focus-within { border-color: var(--accent); }
+.channel-filters .fsearch .ico { display: inline-flex; }
+.channel-filters .fsearch svg { width: 14px; height: 14px; }
+.channel-filters .fsearch input { flex: 1; min-width: 0; height: 100%; border: 0; padding: 0;
+  background: none; color: var(--text); font: inherit; font-size: var(--fs-md); outline: none; }
+.channel-filters .facet > summary { height: 2.25rem; box-sizing: border-box; display: inline-flex;
+  align-items: center; gap: .4rem; }
+.channel-filters .facet-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20;
+  width: min(17rem, calc(100vw - 2rem)); box-sizing: border-box; padding: .25rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 28px -12px color-mix(in oklab, black 45%, transparent); }
+/* The Sent menu holds three short labels and sits right of Channel, so it stays narrow. */
+.channel-filters .facet-menu.narrow { width: max-content; min-width: 10rem; max-width: calc(100vw - 2rem); }
+.channel-filters .facet-menu .dropdown-opt { gap: 1rem; padding: .45rem .6rem; font-size: var(--fs-sm); }
+.channel-filters .facet-menu .dropdown-opt .cut { min-width: 0; }
+.channel-filters .facet-head { margin: .35rem .6rem .25rem; font-size: var(--fs-xs); color: var(--text-3); }
+.channel-filters .facet-form { display: flex; flex-direction: column; gap: .5rem; margin: .25rem 0 0;
+  padding: .5rem .6rem .4rem; border-top: 1px solid var(--border); }
+.channel-filters .facet-form label { display: flex; flex-direction: column; gap: .25rem; }
+.channel-filters .facet-form .facet-head { margin: 0; }
+.channel-filters .facet-form input { font: inherit; font-size: var(--fs-md); height: 2.25rem;
+  box-sizing: border-box; padding: 0 .6rem; min-width: 0; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--bg); color: var(--text); }
+.channel-filters .facet-form button { align-self: flex-end; }
+/* A chip holding a long channel name or search term truncates instead of widening the page. */
+.channel-filters .filter-chip { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.channel-filters .filter-chip .k { flex: none; }
+.channel-filters .filter-chip .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-filters .filter-chip svg { flex: none; }
+.search-note { margin: -.25rem 0 .75rem; font-size: var(--fs-xs); color: var(--text-3); }
+@media (max-width: 640px) {
+  /* The search takes its own row, so the facets start at the left edge and their menus fit. */
+  .channel-filters .fsearch { flex-basis: 100%; }
+  .channel-filters .fbar-count { margin-left: 0; flex-basis: 100%; }
+}
+
+/* -- filter bar: one Filter popover, the active filters as chips, the count on the right ------- */
+.fbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1.5rem 0 .75rem; }
+.fbar-count { margin-left: auto; font-size: var(--fs-sm); color: var(--text-2); }
+.fbar-count b { font-weight: 400; color: var(--text); font-variant-numeric: tabular-nums; }
+.fbar .filter-chip .k { color: var(--text-2); }
+.facet { position: relative; }
+.facet > summary { list-style: none; color: var(--text-2); }
+.facet > summary::-webkit-details-marker { display: none; }
+.facet > summary svg:last-child { width: 12px; height: 12px; }
+.facet[open] > summary { border-color: var(--accent); color: var(--text); }
+.facet > form { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; margin: 0;
+  width: min(34rem, calc(100vw - 2rem)); padding: 1rem; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 28px -12px color-mix(in oklab, black 45%, transparent);
+  grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.facet .audit-filters label.show-archived { justify-content: flex-start; align-self: end; }
+.facet .audit-filters p, .facet .audit-filters .filter-actions { grid-column: 1 / -1; margin: 0; }
+.facet .audit-filters p { font-size: var(--fs-xs); }
+.facet .audit-filters .filter-actions { justify-content: flex-end; }
+@media (max-width: 30rem) { .facet > form { grid-template-columns: minmax(0, 1fr); } }
+
+/* -- view tabs: two views of one thing, as a segmented control ------------------------------- */
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--radius); background: var(--surface-2); }
+.seg a { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .8rem;
+         border-radius: var(--radius-sm); font-size: var(--fs-sm); color: var(--text-2); }
+.seg a:hover { text-decoration: none; color: var(--text); }
+.seg a.active { background: var(--bg); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+.seg .n { font-variant-numeric: tabular-nums; color: var(--text-3); }
+
+/* -- audit overview ---------------------------------------------------------------------------- */
+.integrity-block { margin-top: 1.25rem; }
+.statebar.seal { margin-top: 1rem; }
+.statebar i.sealed, .dot.sealed { background: var(--ok); }
+.statebar.plain i.sealed, .legend.plain .dot.sealed { background: var(--text-2); }
+.statebar i.unsealed, .dot.unsealed { background: var(--warn); }
+.statebar i.unprotected, .dot.unprotected { background: var(--text-3); }
+.cols.days { gap: 8px; height: 104px; }
+.cols-axis.days { gap: 8px; }
+.cols-axis.days span { flex: 1; text-align: center; white-space: nowrap; overflow: hidden; }
+
+/* -- audit events: a journal, one heading per day ------------------------------------------- */
+table.audit .when { color: var(--text); }
+table.audit .sub { display: block; font-size: var(--fs-xs); color: var(--text-3);
+                   font-variant-numeric: tabular-nums; }
+table.audit td > a.cut:not(.mono):not(:hover) { color: var(--text); }
+table.audit .data { margin-top: .1rem; font-size: var(--fs-xs); color: var(--text-2); }
+table.audit .trace { font-size: var(--fs-sm); color: var(--text-2); }
+table.audit tr.day th { padding: 1.4rem 0 .4rem; font-size: var(--fs-md); font-weight: 600;
+                        color: var(--text); background: none; box-shadow: none; }
+table.audit tbody tr.day:first-child th { padding-top: .9rem; }
+table.audit .row-status-th, table.audit .row-status-cell { width: 26px; }
+table.audit tr.day .day-date { margin-left: .6rem; font-weight: 400; font-size: var(--fs-sm); color: var(--text-2); }
+/* A change under its subject: field, the old value struck through, the new one in body colour. */
+.data.change { display: block; margin-top: .1rem; font-size: var(--fs-xs); color: var(--text-2); }
+.data.change .field { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.data.change s { color: var(--text-3); }
+.data.change .to { color: var(--text); }
+
+/* -- audit overview: the verdict, archive facts, day columns as links ------------------------ */
+/* The verdict with room: shield and word at heading size, the facts on one note line beside it,
+   then the sentence saying what it covers. Tamper findings keep the <Integrity/> banner. */
+.verdict-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .7rem; }
+.verdict-head h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }  /* 18px: the verdict is the heading */
+.verdict-head .integrity-label { color: var(--text); }
+.verdict-head .integrity-facts, .verdict-head .integrity-when { margin-left: auto; font-size: var(--fs-sm); color: var(--text-2); }
+.verdict-icon { display: inline-flex; }
+.verdict-icon svg { width: 20px; height: 20px; }
+.verdict.ok .verdict-icon, .verdict.ok .integrity-word { color: var(--ok); }
+.verdict.neutral .verdict-icon { color: var(--text-3); }
+.verdict.neutral .integrity-word { color: var(--text-2); }
+.verdict-explain { margin: .4rem 0 0; max-width: 70ch; font-size: var(--fs-md); color: var(--text-2); }
+.verdict-detail { margin: .25rem 0 0; font-size: var(--fs-sm); color: var(--text-3); }
+.archive-facts { margin-top: 1.75rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }
+.archive-facts .sec { margin-top: 0; }
+.facts-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; margin-top: .75rem; }
+.facts-row > div { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.facts-row .k { font-size: var(--fs-xs); color: var(--text-2); }
+.facts-row .v { font-size: 1rem; font-weight: 600; }
+.facts-row .c { font-size: var(--fs-xs); color: var(--text-3); }
+.cols.days > a { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.cols.days > a:hover i, .cols.days > a:focus-visible i { background: var(--accent); }
+
+/* -- audit event detail ---------------------------------------------------------------------- */
+dl.facts { display: grid; grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr); margin: 0 0 1.5rem; }
+dl.facts > div { display: contents; }
+dl.facts dt, dl.facts dd { padding: .5rem 0; border-bottom: 1px solid var(--border); }
+dl.facts dt { padding-right: 1.5rem; font-size: var(--fs-sm); color: var(--text-2); }
+dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+table.changes .before { color: var(--text-2); }
+table.changes code { font-size: var(--fs-sm); }
+ul.related { margin: .25rem 0 1rem; padding-left: 1.1rem; }
+details.json { margin-top: 1rem; }
+details.json > summary { cursor: pointer; font-weight: 600; }
+details.json pre { margin-top: .5rem; }
+
+/* -- audit archive: batches that need a hand --------------------------------------------------- */
+.archive-attn { display: flex; gap: .6rem; align-items: flex-start; margin: 1rem 0 0; max-width: 78ch; color: var(--text-2); }
+.archive-attn p { margin: 0; }
+.archive-attn b { font-weight: 500; color: var(--text); }
+.archive-attn-icon { display: inline-flex; padding-top: .2rem; color: var(--warn); }
+.archive-attn-icon svg { width: 15px; height: 15px; }
+
+/* -- jobs list --------------------------------------------------------------- */
+.jobs .c-main a { color: var(--text); }
+.jobs .err { font-size: var(--fs-sm); color: var(--text-2); margin-top: 2px; font-family: inherit; }
+.jobs .err b { font-weight: 400; color: var(--danger); }
+.jobs .c-act { text-align: right; white-space: nowrap; }
+.jobs .c-act form + form { margin-left: .35rem; }
+.jobs .c-act button.icon { padding: .35rem .5rem; color: var(--text-2); }
+.jobs .c-act button.icon:hover { color: var(--danger); background: var(--danger-bg); }
+.filter-chip { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; padding: .1rem .3rem .1rem .55rem; border-radius: var(--radius-sm);
+               background: var(--surface-2); color: var(--text); font-size: var(--fs-sm); }
+.filter-chip:hover { text-decoration: none; background: var(--surface-3); }
+/* Job lists: search, one menu per filter, row checkboxes and the bulk actions. */
+.bulk-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.jobs-fbar form.search { flex: 0 1 18rem; min-width: 0; margin: 0; }
+.jobs-fbar form.search label { display: block; }
+.jobs-fbar input[type="search"] { box-sizing: border-box; width: 100%; font: inherit; font-size: var(--fs-sm);
+  padding: .35rem .65rem; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: transparent; color: var(--text); }
+.jobs-fbar input[type="search"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.facet > .facet-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20;
+  width: min(20rem, calc(100vw - 2rem)); max-height: 22rem; overflow-y: auto; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 28px -12px color-mix(in oklab, black 45%, transparent); }
+.facet-menu > a, .facet-menu > span { display: flex; align-items: center; gap: .5rem; padding: .4rem .6rem;
+  border-radius: var(--radius-sm); font-size: var(--fs-sm); color: var(--text); }
+.facet-menu > a:hover { text-decoration: none; background: var(--surface-2); }
+.facet-menu [aria-current] { background: var(--surface-2); }
+.facet-menu .ck { display: inline-flex; flex: none; width: 12px; color: var(--accent); }
+.facet-menu .ck svg { width: 12px; height: 12px; }
+.facet-menu .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facet-menu .n { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.jobs .c-sel { padding-right: 0; }
+.jobs .sel { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.jobs .sel input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+
+/* Job detail: the exception on one line, its traceback folded away. */
+.job-head .lede { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .45rem; }
+.job-head .lede .mono { overflow-wrap: anywhere; }
+.job-error .exc { margin: 0 0 .6rem; overflow-wrap: anywhere; }
+.job-error .exc b { font-weight: 600; color: var(--danger); }
+.job-error .trace summary { display: inline-flex; align-items: center; gap: .35rem; cursor: pointer;
+  list-style: none; font-size: var(--fs-sm); color: var(--text-2); }
+.job-error .trace summary::-webkit-details-marker { display: none; }
+.job-error .trace summary svg { width: 12px; height: 12px; transform: rotate(-90deg); }
+.job-error .trace[open] summary svg { transform: none; }
+.job-error .trace pre { margin-top: .5rem; }
+
+/* Overview: finished and failed jobs per hour, failures stacked on top in red. */
+.overview-split > section:first-child { flex: 3 1 420px; }
+.overview-split > section:last-child { flex: 2 1 300px; }
+.cols.jobs-hours i { height: var(--h, 0%); }
+.cols.jobs-hours i:last-child { min-height: 2px; }
+.cols.jobs-hours i.fail { background: var(--danger); }
+.cols.jobs-hours i.fail + i { border-radius: 0; }
+.cols.jobs-hours > span:hover i:not(.fail) { background: var(--accent); }
+
+.sr, .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* -- narrow screens ---------------------------------------------------------- */
+@media (max-width: 640px) {
+  body { padding-inline: 1rem; }
+  /* The part tabs drop to their own full-width row so the refresh and theme controls stay on screen. */
+  header.top .tabs { order: 3; flex-basis: 100%; }
+  header.top .tabs a { flex: 1 1 auto; text-align: center; padding: .5rem .35rem; }
+  nav.sub { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  nav.sub a { white-space: nowrap; min-height: 44px; }
+  nav.sub a.active { order: -1; }  /* the current section stays on screen */
+  /* A job becomes a block: class and error on top, meta on the left, 44px actions on the right. */
+  table.jobs, table.jobs tbody, table.jobs td, table.jobs tbody th { display: block; }
+  table.jobs thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.jobs tr:hover > * { background: none; box-shadow: none; }  /* stacked blocks: no row tint */
+  table.jobs tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .75rem; align-items: center;
+                  padding: .8rem 0; border-bottom: 1px solid var(--border); }
+  table.jobs td, table.jobs tbody th { padding: 0; border: 0; }
+  table.jobs .c-main { grid-column: 1 / -1; margin-bottom: .3rem; }
+  table.jobs .c-main .err { white-space: normal; }
+  table.jobs .c-meta { grid-column: 1; font-size: var(--fs-sm); color: var(--text-2); }
+  table.jobs .c-meta .stack { flex-direction: row; gap: .4rem; }
+  table.jobs .c-meta .lbl { position: static; width: auto; height: auto; clip-path: none; }
+  table.jobs .c-act { grid-column: 2; grid-row: 2 / span 3; }
+  table.jobs .c-act button { min-height: 44px; min-width: 44px; justify-content: center; }
+  .pg { min-width: 2.75rem; height: 2.75rem; }
+  .pager .pg-pages .num { display: none; }
+}
+
+/* Job lists on narrow screens: the row checkbox sits top right, beside the class and error. */
+@media (max-width: 640px) {
+  .jobs-fbar { position: relative; }
+  .jobs-fbar .facet { position: static; }  /* menus open under the bar, never off the screen */
+  .jobs-fbar form.search { flex: 1 1 100%; }
+  .jobs-fbar input[type="search"] { min-height: 44px; }
+  .jobs-fbar .facet > summary { min-height: 44px; }
+  table.jobs.selectable .c-main { grid-column: 1; grid-row: 1; }
+  table.jobs.selectable .c-sel { grid-column: 2; grid-row: 1; justify-self: end; align-self: start; }
+  table.jobs .sel { min-width: 44px; min-height: 44px; margin: -.6rem -.6rem 0 0; }
+  .bulk-actions button { min-height: 44px; }
+}

@@ -11,6 +11,7 @@ head, exactly as ``alembic stamp head`` would, so either path can be followed by
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import cache
 from importlib import import_module
 
@@ -75,3 +76,49 @@ def drop_all_and_unstamp(
     sync: a re-created schema re-stamps at whatever head is current then."""
     metadata.drop_all(bind)
     _version_table(version_table).drop(bind, checkfirst=True)
+
+
+@dataclass(frozen=True)
+class SchemaRevision:
+    """Where a package's schema stands against its bundled migrations.
+
+    ``state`` is ``"current"`` when the version table is stamped at the head revision,
+    ``"behind"`` when it is stamped at an older revision those migrations know (an ``alembic
+    upgrade`` is due), ``"unknown"`` when the stamp is a revision they do not know (most often a
+    database migrated by a newer release than the one installed here), and ``"unstamped"`` when
+    there is no stamp to compare. ``stamped`` and ``head`` are the revision ids behind it."""
+
+    state: str
+    stamped: str | None
+    head: str | None
+
+
+@cache
+def _known_revisions(migrations_package: str) -> frozenset[str]:
+    from alembic.script import ScriptDirectory
+
+    directory = import_module(migrations_package).__path__[0]
+    return frozenset(script.revision for script in ScriptDirectory(directory).walk_revisions())
+
+
+def schema_revision(
+    conn: Connection, *, migrations_package: str, version_table: str
+) -> SchemaRevision:
+    """Read a package's version stamp and compare it with its migrations (see
+    :class:`SchemaRevision`). One small query; the migrations are read once per process."""
+    from sqlalchemy import inspect
+
+    head = _head_revision(migrations_package)
+    if not inspect(conn).has_table(version_table):
+        return SchemaRevision("unstamped", None, head)
+    stamped = sorted(
+        row[0] for row in conn.execute(select(_version_table(version_table).c.version_num))
+    )
+    if not stamped:
+        return SchemaRevision("unstamped", None, head)
+    shown = ", ".join(stamped)
+    if head in stamped:
+        return SchemaRevision("current", head, head)
+    if set(stamped) <= _known_revisions(migrations_package):
+        return SchemaRevision("behind", shown, head)
+    return SchemaRevision("unknown", shown, head)

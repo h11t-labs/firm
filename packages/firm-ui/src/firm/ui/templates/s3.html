@@ -1,9 +1,9 @@
 {% extends "layout.html" %}
 {% block content %}
-<h1>S3 · {{ kind | title }}{% if name %} · {{ name }}{% endif %} <span class="pill warn" title="S3 backend for pilot use">Alpha</span></h1>
-<p class="mono secondary">{{ location }}</p>
+<div class="titlebar"><div><h1>S3 · {{ kind | title }}{% if name %} · {{ name }}{% endif %}<Tag text="Alpha" /></h1>
+<p class="lede mono">{{ location }}</p></div><ViewTabs items={{ views }} label="S3 backends" /></div>
 {% if summary %}
-<div class="cards">{% for k,v in summary.items() %}<Card label={{ k | replace("_"," ") | title }} number={{ v }} />{% endfor %}</div>
+<div class="tw"><table>{% for k,v in summary.items() %}<tr><th>{{ k | replace("_"," ") | title }}</th><td class="mono">{{ v }}</td></tr>{% endfor %}</table></div>
 {% endif %}
 {% for heading,items in [("Busiest channels",busiest),("Recent entries" if kind == "cache" else "Recent messages",recent)] %}
 {% if items %}

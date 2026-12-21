@@ -1,3 +1,4 @@
 {#def items #}
-{# `items` is a list of {state, url, count, active}; render.py builds the URLs and counts. #}
-<nav class="sub">{% for item in items %}<a class="{{ "active" if item.active else "" }}" href="{{ item.url }}"><Dot state={{ item.state }} />{{ item.state }}{% if item.count is not none %}<span class="n">{{ item.count }}</span>{% endif %}</a>{% endfor %}</nav>
+{# `items` is a list of {label, state, url, count, active}; render.py builds the URLs and counts.
+   The first item is the queue overview (no state, so no dot and no count). #}
+<nav class="sub" aria-label="Queue sections">{% for item in items %}<a class="{{ "active" if item.active else "" }}" href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{% if item.state %}<Dot state={{ item.state }} />{% endif %}{{ item.label }}{% if item.count is not none %}<span class="n">{{ item.count }}</span>{% endif %}</a>{% endfor %}</nav>

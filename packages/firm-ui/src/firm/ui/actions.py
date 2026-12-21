@@ -35,6 +35,11 @@ def discard(runtime: Runtime, job_id: int) -> bool:
     return maintenance.discard_job(runtime, job_id)
 
 
+def discard_failed(runtime: Runtime, job_id: int) -> bool:
+    """:func:`discard`, refused as well when the job is not failed any more."""
+    return maintenance.discard_job(runtime, job_id, only_failed=True)
+
+
 def clear_cache(engine: Engine) -> int:
     """Delete every cache entry. Returns how many rows were removed."""
     from firm.cache import Cache

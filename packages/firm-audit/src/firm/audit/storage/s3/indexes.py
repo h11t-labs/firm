@@ -47,16 +47,25 @@ class SearchEntry:
 
     @classmethod
     def matches_row(
-        cls, row: dict[str, Any], wanted: dict[str, str], since: datetime | None = None
+        cls,
+        row: dict[str, Any],
+        wanted: dict[str, str],
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> bool:
         """Check the fetched event before returning a hit from derived postings."""
-        if not wanted and since is None:
+        if not wanted and since is None and until is None:
             return True
         ref = EventRef(row["id"], row["entry_id"])
-        return cls.decode(ref, project(row)).matches(wanted, since)
+        return cls.decode(ref, project(row)).matches(wanted, since, until)
 
-    def matches(self, wanted: dict[str, str], since: datetime | None) -> bool:
+    def matches(
+        self, wanted: dict[str, str], since: datetime | None, until: datetime | None = None
+    ) -> bool:
+        """Exact field match, within ``since <= created_at < until`` when bounds are given."""
         if since is not None and self.created_at < since:
+            return False
+        if until is not None and self.created_at >= until:
             return False
         if "related_type" in wanted:
             pair = (wanted["related_type"], wanted["related_id"])
