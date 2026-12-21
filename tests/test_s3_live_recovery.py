@@ -181,3 +181,83 @@ def test_live_s3_replica_cycles(live_s3):
             print(f"{cycles} replica cycles verified in {elapsed:.1f}s")
             return
         time.sleep(min(5, seconds - elapsed))
+
+
+def _pressure(options, bursts):
+    """Offer eight concurrent operations per slot and reconcile acknowledged work."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from firm.queue import job
+
+    seen = []
+
+    @job()
+    def process(value):
+        seen.append(value)
+
+    with (
+        S3Cache(**options, max_publishers=1) as cache,
+        S3Queue(**options, max_publishers=1) as queue,
+        S3Channel(**options, max_publishers=1) as channel,
+        AuditLog(storage=S3Storage(**options, log_id=str(uuid4()), max_publishers=1)) as log,
+        ThreadPoolExecutor(8) as pool,
+    ):
+
+        def exercise(adapter, send):
+            gate = Barrier(8, timeout=30)
+
+            def submit(value):
+                gate.wait()
+                try:
+                    send(value)
+                except BlockingIOError:
+                    return None
+                return value
+
+            accepted = []
+            for n in range(bursts):
+                accepted.extend(
+                    v for v in pool.map(submit, range(n * 8, n * 8 + 8)) if v is not None
+                )
+            status = adapter.publisher_status()
+            assert status["active"] == 0
+            assert len(accepted) + status["rejected"] == bursts * 8
+            assert len(accepted) >= bursts
+            if "endpoint_url" in options:
+                assert status["rejected"] > 0, "live workload did not reach saturation"
+            print(
+                type(adapter).__name__, len(accepted), "committed,", status["rejected"], "rejected"
+            )
+            return accepted
+
+        counters = exercise(cache, lambda _: cache.increment("n"))
+        assert cache.get("n") == len(counters)
+        jobs = exercise(queue, lambda value: queue.enqueue(process, value))
+        assert queue.drain(len(jobs) + 1) == len(jobs)
+        assert sorted(seen) == jobs
+        messages = exercise(channel, lambda value: channel.broadcast("writes", str(value)))
+        assert channel.summary()["messages"] == len(messages)
+        events = exercise(log.storage, lambda value: log.record(str(value)))
+        assert log.count() == len(events)
+        assert sorted(int(row["action"]) for row in log.history(limit=len(events))) == events
+
+
+def test_memory_pressure():
+    from tests.audit.conftest import MemoryS3
+
+    _pressure({"bucket": "test", "client": MemoryS3(), "prefix": "pressure"}, 3)
+
+
+@pytest.mark.backend_contract
+def test_live_s3_pressure(live_s3):
+    primary, bucket, prefix = live_s3
+    _pressure(
+        {
+            "bucket": bucket,
+            "prefix": prefix,
+            "region": primary.meta.region_name,
+            "endpoint_url": primary.meta.endpoint_url,
+        },
+        10,
+    )

@@ -265,7 +265,12 @@ on your endpoint. Four independent pods with one such instance each can have
 The PR matrix exercises competing writers, crash recovery after a committed
 audit page, expired queue claims, counter persistence and channel catch-up on
 MinIO and RustFS. The RustFS job also stops and restarts its disposable server
-with clients connected. Weekly runs repeat concurrent producer cycles for five
+with clients connected. Both providers receive ten bursts of eight concurrent
+writes per adapter with one slot. Tests reconcile accepted operations and
+rejections against stored data. A separate four-process MinIO cluster on one
+runner loses a server, continues on a surviving endpoint and checks committed
+data through the restarted node. This does not exercise host or network failure.
+Weekly runs repeat concurrent producer cycles for five
 minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
 endpoint and SDK credentials as described in [testing](testing-and-contributing.md)
 and run:
