@@ -266,3 +266,67 @@ def test_s3_filtered_cursors_and_stale_worker():
         assert not q.workers()
         q.update_worker("cd", 1)
         assert list(q.workers()) == ["cd"]
+
+
+def test_retry_all_rechecks_state_across_pages():
+    q = S3Queue("b", client=MemoryS3())
+    task = job()(lambda: None)
+    q.enqueue_many([(task, (), {})] * 128)
+    q.enqueue(task)
+    q.fail(q.claim())
+    for _ in range(126):
+        q.acknowledge(q.claim())
+    owned = q.claim()
+    q.fail(q.claim())
+    app = DashboardApp(build_dashboard(queue_s3=q))
+    assert app.handle(UIRequest("POST", "/s3/queue/retry-all")).status == 303
+    assert q.size() == 2 and q.retry_all() == 0 and not q.failed()
+    q.acknowledge(owned)
+
+
+def test_overview_limits_and_redaction():
+    from firm.cache import S3Cache
+    from firm.channel import S3Channel
+
+    client = MemoryS3()
+    cache = S3Cache("b", client=client)
+    bus = S3Channel("b", client=client)
+    for k in ("secret-a", "secret-b"):
+        cache.set(k, "private")
+        bus.broadcast(k, "private")
+    bus.broadcast("secret-b", "private")
+    overview = bus.overview(1)
+    assert len(overview["recent"]) == 1
+    assert overview["top"][0]["messages"] == 2
+    assert len(cache.overview(1)["recent"]) == 1
+    app = DashboardApp(build_dashboard(cache_s3=cache, channel_s3=bus))
+    for part, title in (("cache", b"Recent entries"), ("channels", b"Busiest channels")):
+        result = app.handle(UIRequest("POST", f"/s3/{part}/summary"))
+        assert result.status == 200 and title in result.body
+        assert b"secret-" not in result.body and b"private" not in result.body
+
+
+def test_multi_queue_cli_drain_respects_explicit_order():
+    from click.testing import CliRunner
+
+    from firm.queue.cli import main
+
+    client = MemoryS3()
+    seen = []
+
+    @job(queue="mail")
+    def mail():
+        seen.append("mail")
+
+    @job(queue="audit")
+    def audit():
+        seen.append("audit")
+
+    S3Queue("b", client=client, name="mail").enqueue(mail)
+    S3Queue("b", client=client, name="audit").enqueue(audit)
+    with patch("boto3.client", return_value=client), patch.object(client, "close", create=True):
+        result = CliRunner().invoke(
+            main, ["s3", "--bucket", "b", "drain", "--queues", "audit,mail", "--import", __name__]
+        )
+        assert result.exit_code == 0, result.exception
+        assert seen == ["audit", "mail"]

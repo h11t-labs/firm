@@ -5,6 +5,14 @@
 {% if summary %}
 <div class="cards">{% for k,v in summary.items() %}<Card label={{ k | replace("_"," ") | title }} number={{ v }} />{% endfor %}</div>
 {% endif %}
+{% for heading,items in [("Busiest channels",busiest),("Recent entries" if kind == "cache" else "Recent messages",recent)] %}
+{% if items %}
+<Section title={{ heading }} />
+<div class="tw"><table><tr>{% for field in items[0] %}<th>{{ field | replace("_"," ") | title }}</th>{% endfor %}</tr>
+{% for item in items %}<tr>{% for field,value in item.items() %}<td class="mono">{% if field in ("topic","key") %}<span title="{{ value }}">{{ value[:16] }}…</span>{% elif field in ("inserted","created","last_at") %}{{ value[:19] | replace("T"," ") }}{% else %}{{ value }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</table></div>
+{% endif %}
+{% endfor %}
 <form method="post" action="{{ urls.prefix }}/s3/{{ kind }}/summary"><button>Calculate totals (full scan)</button></form>
 {% if kind == "cache" and limits != (none, none) %}
 <form method="post" action="{{ urls.prefix }}/s3/cache/trim"{{ confirm("Evict expired and oldest entries under the configured limits?") }}><button>Trim one batch</button> Limits · {{ limits[0] if limits[0] is not none else "unlimited" }} entries · {{ limits[1] if limits[1] is not none else "unlimited" }} bytes</form>
@@ -21,6 +29,7 @@
 <span>Local publishers {{ publishers.active }} / {{ publishers.limit or "unlimited" }} · Rejected {{ publishers.rejected }}</span>
 {% if paused %}<strong>Paused</strong>{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ 'resume' if paused else 'pause' }}"><button>{{ 'Resume' if paused else 'Pause' }}</button></form>
+<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/retry-all"{{ confirm("Retry every failed job in this queue?") }}><button>Retry all failed</button></form>
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/clear"{{ confirm("Discard ready jobs across all pages of this queue?") }}><button class="danger">Clear ready jobs</button></form>
 {% elif kind == "cache" %}
 {% if retention is not none %}<form class="inline" method="post" action="{{ urls.prefix }}/s3/cache/expire"{{ confirm("Remove expired entries across this S3 cache?") }}><button>Expire older than {{ retention }}s</button></form>{% endif %}

@@ -439,6 +439,9 @@ class _Handler:
         if not self._origin_ok():
             return self.error("Cross-origin POST rejected (CSRF guard).", 403)
         try:
+            if path == "/s3/queue/retry-all" and dash.queue_s3 is not None:
+                dash.queue_s3.retry_all()
+                return _redirect(self.urls.path("/s3/queue"))
             if path == "/s3/queue/clear" and dash.queue_s3 is not None:
                 dash.queue_s3.clear()
                 return _redirect(self.urls.path("/s3/queue"))
@@ -579,6 +582,14 @@ class _Handler:
             "[1-9][0-9]{0,18}" if kind == "queue" else "[a-f0-9]{64}", cursor
         ):
             return self.error("Invalid S3 cursor.", 400)
+        overview = {}
+        if totals:
+            if queue:
+                overview = {"summary": queue.summary()}
+            elif kind == "channels" and self.dash.channel_s3:
+                overview = self.dash.channel_s3.overview()
+            elif kind == "cache" and self.dash.cache_s3:
+                overview = self.dash.cache_s3.overview()
         return _html(
             render.s3_page(
                 kind=kind,
@@ -587,7 +598,9 @@ class _Handler:
                 location=f"s3://{source.store.bucket}/{source.root}",
                 name=getattr(source, "name", ""),
                 retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
-                summary=source.summary() if totals else None,
+                summary=overview.get("summary"),
+                busiest=overview.get("top", []),
+                recent=overview.get("recent", []),
                 limits=(getattr(source, "max_entries", None), getattr(source, "max_size", None)),
                 page=queue.inspect_page(cursor, status=status)
                 if queue
