@@ -70,7 +70,7 @@ Notes:
 
 ## Shared functional contracts
 
-The same 73 cases exercise SQLite and MemoryS3 by default. Set
+The same 74 cases exercise SQLite and MemoryS3 by default. Set
 `FIRM_TEST_PG_URL`, `FIRM_TEST_MYSQL_URL` or `FIRM_TEST_S3_BUCKET` to add
 PostgreSQL, MySQL or an S3 provider. Use isolated test databases only.
 The fixtures recreate the tested module's tables and remove versions under a
@@ -78,7 +78,7 @@ unique test prefix. Follow the RustFS setup below before using a live bucket.
 
 | Area | Shared cases | Coverage |
 |---|---:|---|
-| Cache | 27 | Reads, writes, misses, counters, multi-key operations, eviction and encryption |
+| Cache | 28 | Reads, writes, misses, counters, multi-key operations, eviction and encryption |
 | Channels | 14 | Delivery, ordering, subscription boundaries, binary messages and trim limits |
 | Audit | 23 | History, filters, replay, ownership, sealing, archive and pruning |
 | Queue | 9 | Priority, pause, scheduling, retries, cron, groups, drain, clear and async execution |
@@ -87,6 +87,8 @@ unique test prefix. Follow the RustFS setup below before using a live bucket.
 uv run python -m pytest tests -m backend_contract
 uv run python -m pytest tests -m backend_contract -k live_s3
 ```
+
+The benchmark matrix runs the selected contracts on SQLite, PostgreSQL, MySQL, RustFS and MinIO before timing each backend. It uses separate disposable databases and buckets. Both live S3 providers also run a conditional-write consistency race.
 
 Select `-m backend_contract -k postgres` for the PostgreSQL suite with a configured database.
 The queue fixture adapts SQL enqueue, dispatch and worker entry points to
@@ -114,7 +116,7 @@ docker run -d --rm --name bb_rustfs \
   -e RUSTFS_ACCESS_KEY=firm -e RUSTFS_SECRET_KEY=firm-test-secret \
   -e RUSTFS_VOLUMES=/data -e RUSTFS_CONSOLE_ENABLE=false \
   -p 127.0.0.1:9000:9000 \
-  rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+  rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
 curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
   --max-time 2 --retry-max-time 60 http://localhost:9000/health/ready
 

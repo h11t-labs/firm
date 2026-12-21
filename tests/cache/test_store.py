@@ -328,6 +328,24 @@ def test_increments_accept_negative_deltas(store):
     assert store.decrement("n", by=2) == 5
 
 
+def test_concurrent_counter_updates(store: Cache | S3Cache) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    store.set("busy", 10)
+    gate = Barrier(4)
+
+    def increment(_: int) -> list[int]:
+        gate.wait(timeout=10)
+        return [store.increment("busy") for _ in range(10)]
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(increment, range(4)))
+    assert sorted(value for lane in results for value in lane) == list(range(11, 51))
+    assert store.get("busy") == 50
+    assert not store.set("busy", 0, unless_exist=True)
+
+
 @pytest.mark.parametrize("bound", ["max_size", "max_entries"])
 def test_capacity_maintenance(store, bound):
     store.set("a", "value")

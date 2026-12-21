@@ -18,7 +18,14 @@ from .._core.database import (
 )
 from .._core.poller import default_on_error
 from . import schema
-from .entries import delete_entry, ensure_entry, read_entry, read_entry_locked, write_entry
+from .entries import (
+    delete_entry,
+    ensure_counter,
+    ensure_entry,
+    read_entry,
+    read_entry_locked,
+    write_entry,
+)
 from .expiry import Expiry, ExpiryLoop
 from .keys import key_hash, normalize_key
 from .serialization import Coder, JSONCoder, build_encrypted_coder
@@ -260,7 +267,7 @@ class Cache:
         # Serialize the read-modify-write: BEGIN IMMEDIATE on SQLite, SELECT ... FOR UPDATE on
         # Postgres/MySQL (after ensuring the row exists so there is something to lock).
         with immediate_transaction(self.engine) as conn:
-            ensure_entry(conn, kb, zero, self.encrypted)
+            ensure_counter(conn, kb, zero, self.encrypted)
             data = read_entry_locked(conn, kb, min_created_at=self._min_created_at())
             current = 0
             if data is not None:

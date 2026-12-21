@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+### Fixed
+
+- Counter updates acquire an exclusive lock during initialization to avoid a MySQL lock upgrade deadlock under concurrent increments.
+
 ### Added
 
 - Alpha `S3Cache` with per-key conditional writes, expiry and counters.

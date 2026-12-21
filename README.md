@@ -42,6 +42,19 @@ trimming and explicit dashboard totals. See the [shared functional contracts](do
 for coverage across SQL and S3. Only SQL can participate directly in an application
 database transaction. S3 operations across multiple objects have separate commit points.
 
+### Throughput and latency
+
+[Benchmark SQLite, PostgreSQL, MySQL, RustFS and MinIO](docs/backend-benchmarks.md)
+using the same operations. A short SQLite sample with 200 signed 1 KiB writes
+measured 5,868 events/s at 0.235 ms p99 with one writer on macOS arm64.
+Use the [Actions reports](https://github.com/h11t-labs/firm/actions/workflows/benchmarks.yml)
+for per-backend results, request counts and latency percentiles.
+
+```bash
+uv run python -m benchmarks --backend sqlite --items 200 --workers 1 4 > sqlite.jsonl
+uv run python -m benchmarks.report sqlite.jsonl
+```
+
 ### S3 at one million items
 
 [Reproduce the benchmarks](docs/s3-performance.md) with one million cache keys,
