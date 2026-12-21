@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Primary S3 storage now emits an alpha warning on first use and requires firm-core 1.2.
+
 - Migration `0007` indexes unchanged SQL archive members for counts and pagination.
 - Search and detail queries accept `include_archive=True` to check archive acknowledgements.
 - S3 index filenames fit the 255-byte component limit on filesystem-backed stores.
