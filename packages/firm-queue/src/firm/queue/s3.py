@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import math
 import re
 import threading
@@ -19,7 +18,7 @@ from .._core.s3.objects import MAX_OBJECT_BYTES, ObjectConflict, digest
 from .._core.s3.state import PAGE_SIZE, Document, encode
 from .concurrency import ConcurrencySpec
 from .hooks import HOOKS
-from .job import Job
+from .job import Job, perform_sync
 from .registry import REGISTRY
 from .s3_groups import Groups
 from .s3_publish import Publications
@@ -337,7 +336,7 @@ class S3Queue(Publications, Groups):
             self.on_error(exc)
 
     def fail(
-        self, claim: Claim, *, retry_after: float | None = None, error: Exception | None = None
+        self, claim: Claim, *, retry_after: float | None = None, error: BaseException | None = None
     ) -> None:
         """Keep exhausted jobs for manual retry or discard."""
 
@@ -498,14 +497,7 @@ class S3Queue(Publications, Groups):
         try:
             if now_utc() >= claim.deadline:
                 raise ObjectConflict("S3 job lease expired before execution")
-            result = job.perform(*args, **kwargs)
-            if inspect.isawaitable(result):
-
-                async def complete() -> Any:
-                    return await result
-
-                return asyncio.run(complete())
-            return result
+            return perform_sync(job, args, kwargs)
         finally:
             done.set()
             thread.join()
@@ -529,7 +521,7 @@ class S3Queue(Publications, Groups):
             with handler_scope(self):
                 value = self._perform(job, claim)
             encoded = self._encode_result(value) if self.keep_results else None
-        except Exception as exc:
+        except BaseException as exc:
             delay = job.retry_policy.retry_delay(claim.attempt) if job else None
             self.fail(claim, retry_after=delay, error=exc)
             self.on_error(exc)
