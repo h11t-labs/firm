@@ -45,7 +45,8 @@ firm-ui --audit-url postgresql://db/audit \
 `--audit-log` takes a database URL; `--audit-s3-log` a log id in the `--audit-s3-bucket`. From
 Python, pass `build_dashboard(audit_logs={"billing": url_or_engine, "exports": s3_log})`. The
 dashboard overview lists every log with its integrity state, so a tampered second log is not
-hidden behind a healthy first one. Every log is checked against the one `FIRM_AUDIT_KEY` of
+hidden behind a healthy first one; the audit pages repeat those alarms above the picker, whichever
+log is open. Every log is checked against the one `FIRM_AUDIT_KEY` of
 the dashboard process.
 
 It points at existing databases and buckets — it never creates or migrates a schema.

@@ -172,6 +172,72 @@ def test_home_names_the_log_that_needs_attention(tmp_path, monkeypatch) -> None:
     assert "integrity" not in queue.lower()
 
 
+def test_alarms_of_every_log_show_above_the_picker(tmp_path, monkeypatch) -> None:
+    main = _sql_log(tmp_path, "main", ("a",))
+    billing = _sql_log(tmp_path, "billing", ("a",))
+    broken = _sql_log(tmp_path, "broken", ("a",))
+
+    def status_row(conn):
+        if "billing" in str(conn.engine.url):
+            return _status(outcome="tampered", tampered_count=1)
+        if "broken" in str(conn.engine.url):
+            raise RuntimeError("unreachable")
+        return None
+
+    monkeypatch.setattr(audit_queries, "verify_status_row", status_row)
+    dash = build_dashboard(audit_url=main, audit_logs={"broken": broken, "billing": billing})
+    line = "<b>billing: integrity tampered</b>"
+    link = 'href="/audit/log/billing/overview">Open log</a>'
+    try:
+        app = DashboardApp(dash)
+        for path in ("/audit/overview", "/audit", "/audit/1"):  # another log is open
+            status, body, _ = _get(app, path)
+            assert status == 200
+            assert body.index(line) < body.index('<nav class="sub"')
+            assert link in body
+            # an unreadable log is reported, after the tampering, and does not break this page
+            assert body.index(line) < body.index("broken: integrity could not be read")
+        for path in ("/audit/log/billing/overview", "/audit/log/billing"):
+            _, body, _ = _get(app, path)
+            assert line in body and link not in body  # its full verdict is on the page
+        _, body, _ = _get(app, "/audit/log/billing/1")
+        assert line in body and link in body  # an event page has no verdict of its own
+    finally:
+        dash.close()
+
+
+def test_the_verdict_looks_the_same_on_overview_and_events(tmp_path, monkeypatch) -> None:
+    main = _sql_log(tmp_path, "main", ("a",))
+    status = _status(outcome="warning", warning_count=2)
+    monkeypatch.setattr(audit_queries, "verify_status_row", lambda conn: status)
+    dash = build_dashboard(audit_url=main)
+    try:
+        app = DashboardApp(dash)
+        blocks = []
+        for path in ("/audit/overview", "/audit"):
+            _, body, _ = _get(app, path)
+            start = body.index('<div class="verdict warn"')
+            blocks.append(body[start : body.index("</ul>", start)])
+    finally:
+        dash.close()
+    assert blocks[0] == blocks[1]
+
+
+def test_a_single_log_has_no_alarm_line(tmp_path, monkeypatch) -> None:
+    main = _sql_log(tmp_path, "main", ("a",))
+    monkeypatch.setattr(
+        audit_queries,
+        "verify_status_row",
+        lambda conn: _status(outcome="tampered", tampered_count=1),
+    )
+    dash = build_dashboard(audit_url=main)
+    try:
+        _, body, _ = _get(DashboardApp(dash), "/audit/overview")
+    finally:
+        dash.close()
+    assert "TAMPERED" in body and "log-alerts" not in body
+
+
 def test_cli_takes_named_logs(tmp_path, monkeypatch, capsys) -> None:
     from firm.ui import cli
 

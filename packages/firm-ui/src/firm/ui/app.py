@@ -1094,6 +1094,7 @@ class _Handler:
                 since, until = render.audit_period_range(period, now)
             except ValueError:
                 return self.error("Invalid time filter.", 400)
+        alerts = self._audit_alerts(own=source.key)
         with self._audit_source(source, listing=True) as (conn, queries):
             total = queries.audit_count(
                 conn,
@@ -1141,6 +1142,7 @@ class _Handler:
                     "show_archived": "0" if show_archived == "0" else "",
                 },
                 views=self._audit_views(source.key),
+                alerts=alerts,
                 base=source.base,
                 source=render.s3_source(conn) if source.is_s3 else None,
                 backend=self._audit_backend(source),
@@ -1170,6 +1172,21 @@ class _Handler:
             overview=overview,
         )
 
+    def _audit_alerts(self, own: str | None = None) -> list[dict[str, Any]]:
+        """Every log's integrity alarm, for above the picker; nothing when there is no picker. A
+        log that cannot be read becomes an alarm itself instead of failing the open log's page."""
+        sources = self.dash.audit_sources()
+        if len(sources) + (self.dash.audit_archive is not None) < 2:
+            return []
+        states: list[tuple[AuditSource, audit_queries.IntegrityState | None]] = []
+        for source in sources:
+            try:
+                with self._audit_source(source) as (conn, queries):
+                    states.append((source, self._integrity(conn, queries)))
+            except Exception:
+                states.append((source, None))
+        return render.audit_alerts(self.urls, states, own=own)
+
     @staticmethod
     def _audit_backend(source: AuditSource) -> str:
         """The title's storage tag; a named log shows its name before it."""
@@ -1177,6 +1194,7 @@ class _Handler:
         return f"{source.label} · {word}" if source.key.startswith("log:") else word
 
     def _audit_overview(self, source: AuditSource) -> UIResponse:
+        alerts = self._audit_alerts(own=source.key)
         with self._audit_source(source, listing=True) as (conn, queries):
             row_ctx = queries.row_integrity_context(conn)
             body = render.audit_overview_page(
@@ -1193,6 +1211,7 @@ class _Handler:
                 archive_counts=queries.audit_archive_counts(conn),
                 archive_url="/audit/archive" if self.dash.audit_archive is not None else None,
                 views=self._audit_views(source.key, overview=True),
+                alerts=alerts,
                 base=source.base,
                 source=render.s3_source(conn) if source.is_s3 else None,
                 backend=self._audit_backend(source),
@@ -1242,6 +1261,7 @@ class _Handler:
                 trail=trail,
                 page=page,
                 views=self._audit_views("archive"),
+                alerts=self._audit_alerts(),
                 theme=self._theme(),
                 urls=self.urls,
             )
@@ -1260,6 +1280,7 @@ class _Handler:
                 row_ctx=row_ctx,
                 back=source.base,
                 views=self._audit_views(source.key),
+                alerts=self._audit_alerts(),
                 theme=self._theme(),
                 request_path=self.request.full_path,
                 urls=self.urls,

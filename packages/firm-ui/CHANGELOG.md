@@ -17,6 +17,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   ones tagged with their storage) plus the archive. A log URL without an audit table is an error.
   The Queue overview's integrity warning reports the log most in need of attention and names it.
   `Dashboard.audit_sources()` lists the logs.
+  Integrity alarms of every log show above the picker on all audit pages, whichever log is open;
+  a log that cannot be read is reported there too.
 - A dashboard overview at `/` when more than one part is on, with an Overview tab in the header:
   one *Needs attention* list across all parts (each item tagged with its part), a block per part
   in that part's own form (queue state bar, cache space by prefix, channel messages per hour, a
@@ -27,6 +29,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Changed
 
+- An audit log's integrity verdict looks the same on its event list as on its overview.
 - Auto-refresh is one setting for the whole dashboard (cookie `firm_refresh`, 10 seconds by
   default) instead of one per part; the refresh form no longer sends a `part` field. The old
   per-part cookies are ignored.

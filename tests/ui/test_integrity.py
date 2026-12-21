@@ -62,11 +62,10 @@ def _state(status, config=None, **kw):
     return integrity_state(status, config or _cfg(), now=NOW, **kw)
 
 
-def test_render_ok_is_a_calm_strip(runtime) -> None:
+def test_render_ok_is_a_calm_verdict(runtime) -> None:
     body = _audit_html(_state(_status()))
-    assert 'class="integrity ok"' in body
-    assert 'class="integrity-icon"' in body  # shield medallion anchors the verdict
-    assert 'class="integrity-verdict"' in body  # "Integrity  OK", label + status word
+    assert 'class="verdict ok"' in body
+    assert 'class="verdict-icon"' in body  # the shield anchors the verdict
     assert ">Integrity</span>" in body
     assert ">OK</span>" in body
     # The strip's facts are labelled units, not one grey run-on.
@@ -80,15 +79,15 @@ def test_render_ok_is_a_calm_strip(runtime) -> None:
 
 def test_render_warning_itemizes_the_cause(runtime) -> None:
     body = _audit_html(_state(_status(outcome="warning", warning_count=2)))
-    assert 'class="integrity warn"' in body
-    assert 'class="integrity-icon"' in body
+    assert 'class="verdict warn"' in body
+    assert 'class="verdict-icon"' in body
     assert ">Warning</span>" in body
     assert "verify reported 2 warnings" in body
 
 
 def test_render_error_carries_the_failure_message(runtime) -> None:
     body = _audit_html(_state(_status(outcome="error", error_message="unknown key_id ab12")))
-    assert 'class="integrity warn"' in body
+    assert 'class="verdict warn"' in body
     assert ">Error</span>" in body
     assert "verify failed: unknown key_id ab12" in body
 
@@ -185,7 +184,7 @@ def test_render_never_ran_points_at_the_cron(runtime) -> None:
 
 def test_render_not_configured_is_neutral(runtime) -> None:
     body = _audit_html(integrity_state(None, _cfg(key=False, sealing=False), now=NOW))
-    assert 'class="integrity neutral"' in body
+    assert 'class="verdict neutral"' in body
     assert "Not configured" in body
     assert "set FIRM_AUDIT_KEY" in body
     assert 'role="alert"' not in body

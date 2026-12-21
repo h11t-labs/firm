@@ -244,41 +244,24 @@ pre.err { background: var(--danger-bg); border-color: var(--danger); }
 .empty svg { width: 30px; height: 30px; opacity: .55; }
 
 /* -- integrity (tamper-evidence) panel --------------------------------------- */
-/* A state-adaptive panel above the KPI cards: OK recedes to one calm line, TAMPERED expands to a
-   full-width banner that dominates (design D22, variant A). A tinted shield medallion anchors the
-   verdict in every state; per-state tints derive from the status tokens via color-mix, so there
-   is no new hue here. */
-/* A plain tinted block — no border, like the KPI cards below it; the fill alone carries the state.
-   Bottom margin matches the cards' gap so the vertical rhythm is even. */
-.integrity { display: flex; align-items: center; gap: .7rem;
-             padding: .5rem .85rem; margin: .2rem 0 .6rem; border-radius: var(--radius-lg);
-             background: var(--surface-2); font-size: var(--fs-sm); }
-.integrity.ok   { background: var(--ok-bg); }
-.integrity.warn { background: var(--warn-bg); }
+/* Every state but TAMPERED is the plain .verdict block below; TAMPERED is a full-width tinted
+   banner that dominates the page (design D22, variant A). */
+.integrity { display: flex; margin: .2rem 0 .6rem; border-radius: var(--radius-lg); font-size: var(--fs-sm); }
 
 /* The medallion: a tinted rounded square holding the shield. `currentColor` is set to the state
    tone just below, so both the 14%-tint fill and the full-strength glyph track it. */
 .integrity-icon { display: grid; place-items: center; flex: none; width: 30px; height: 30px;
                   border-radius: 9px; background: color-mix(in oklab, currentColor 14%, transparent); }
 .integrity-icon svg { width: 17px; height: 17px; }
-.integrity.ok      .integrity-icon { color: var(--ok); }
-.integrity.warn    .integrity-icon { color: var(--warn); }
 .integrity.danger  .integrity-icon { color: var(--danger); }
-.integrity.neutral .integrity-icon { color: var(--text-3); }
 
-/* Strip body: verdict on the left, facts pushed to the right edge, on one calm line that wraps
-   only when it must. */
-.integrity-body { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: .3rem .7rem; min-width: 0; }
-.integrity-verdict { display: inline-flex; align-items: baseline; gap: .4rem; }
+.integrity-body { min-width: 0; }
 .integrity-label { color: var(--text-3); }
 .integrity-word { font-weight: 600; }
-.integrity.ok      .integrity-word { color: var(--ok); }
-.integrity.warn    .integrity-word { color: var(--warn); }
-.integrity.neutral .integrity-word { color: var(--text-2); }
 .integrity-facts { margin-left: auto; }  /* the meta facts sit right-aligned against the verdict */
-.integrity-when, .integrity-detail { color: var(--text-2); min-width: 0; }
+.integrity-when { color: var(--text-2); min-width: 0; }
 
-/* OK strip facts: each is a labelled unit (muted key, brighter value) so three distinct metrics
+/* The OK verdict's facts: each is a labelled unit (muted key, brighter value) so three distinct metrics
    — freshness, coverage, unsealed tail — read apart instead of as one grey run-on. A dim dot
    separates units; within a unit the key and value sit tight together. */
 .integrity-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .8rem; }
@@ -467,6 +450,9 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 .attn .dot.danger, .home-logs .dot.danger { background: var(--st-failed); }
 .attn .dot.warn, .home-logs .dot.warn { background: var(--st-scheduled); }
 .home-logs .dot.ok { background: var(--ok); }
+/* On the audit pages the list sits between the header's rule and the log picker. */
+.log-alerts .attn { margin: 0; }
+.log-alerts .attn li:first-child { border-top: 0; }
 /* The dashboard overview: one block per part, two to a row. */
 .home-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 /* Rules between the blocks, not around them: the attention list above already ends in one. */

@@ -4,7 +4,7 @@
 {% block content %}
 <div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}</h1><p class="lede">{{ summary }}</p></div><ViewTabs items={{ tabs }} label="Audit views" /></div>
 {% if source %}<Source view={{ source }} />{% endif %}
-{% if integrity_view %}<Integrity view={{ integrity_view }} />{% endif %}
+{% if integrity_view %}<section class="integrity-block" aria-label="Integrity"><IntegrityVerdict view={{ integrity_view }} /></section>{% endif %}
 <div class="fbar">
 <details class="facet"><summary class="btn">{{ icons.filter }}Filter{{ icons.chevron }}</summary>
 <form method="get" action="{{ audit_base }}" class="filters audit-filters">

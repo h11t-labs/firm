@@ -620,19 +620,8 @@ def home_page(
         state = log["integrity"]
         name = log["label"] if len(logs) > 1 else "Audit log"
         if view["escalate"]:
-            attention.append(
-                {
-                    "part": "Audit",
-                    "tone": "danger" if state.tone == "danger" else "warn",
-                    "first": state.state == "tampered",
-                    "title": f"{log['label']}: integrity {view['word'].lower()}"
-                    if len(logs) > 1
-                    else f"Integrity {view['word'].lower()}",
-                    "detail": view["headline"] or view["detail"],
-                    "action": "Open log",
-                    "href": Markup(urls.path(log["base"] + "/overview")),
-                }
-            )
+            label = log["label"] if len(logs) > 1 else None
+            attention.append({"part": "Audit", **_integrity_alarm(urls, state, label, log["base"])})
         events = log["stats"]["events"]
         rows.append(
             {
@@ -663,9 +652,7 @@ def home_page(
                 "archive": Markup(urls.path("/audit/archive")) if archive else None,
             }
         )
-    # Proven tampering leads, then the other alarms, then warnings; otherwise the parts' order.
-    order = {"danger": 1, "warn": 2}
-    attention.sort(key=lambda a: 0 if a.get("first") else order.get(a["tone"], 3))
+    attention.sort(key=_alarm_order)
     for block in blocks:
         block["stats"] = [st for st in block.get("stats", []) if st is not None]
     return _render(
@@ -805,6 +792,28 @@ def _system_view(system: dict[str, Any]) -> dict[str, Any]:
         "sign_in": system["sign_in"],
         "key": key_line,
         "address": system.get("address") or "",
+    }
+
+
+def _alarm_order(item: dict[str, Any]) -> int:
+    """Proven tampering leads, then the other alarms, then warnings; otherwise as given."""
+    return 0 if item.get("first") else {"danger": 1, "warn": 2}.get(item["tone"], 3)
+
+
+def _integrity_alarm(
+    urls: Urls, state: IntegrityState, label: str | None, base: str
+) -> dict[str, Any]:
+    """One attention line for an audit log whose integrity state escalates."""
+    view = _integrity_view(urls, state, base)
+    assert view is not None
+    word = view["word"].lower()
+    return {
+        "tone": "danger" if state.tone == "danger" else "warn",
+        "first": state.state == "tampered",
+        "title": f"{label}: integrity {word}" if label else f"Integrity {word}",
+        "detail": view["headline"] or view["detail"],
+        "action": "Open log",
+        "href": Markup(urls.path(base + "/overview")),
     }
 
 
@@ -2289,6 +2298,7 @@ def audit_overview_page(
     refresh: int = 10,
     request_path: str = "/audit/overview",
     views: list[dict[str, Any]] | None = None,
+    alerts: list[dict[str, Any]] | None = None,
     base: str = "/audit",
     source: dict[str, Any] | None = None,
     backend: str | None = None,
@@ -2329,6 +2339,7 @@ def audit_overview_page(
         parts=parts,
         active_part="audit",
         subnav_items=views,
+        subnav_alerts=alerts,
         refresh=refresh,
         request_path=request_path,
         theme=theme,
@@ -2659,6 +2670,7 @@ def audit_page(
     refresh: int = 10,
     request_path: str = "/audit",
     views: list[dict[str, Any]] | None = None,
+    alerts: list[dict[str, Any]] | None = None,
     base: str = "/audit",
     source: dict[str, Any] | None = None,
     backend: str | None = None,
@@ -2728,6 +2740,7 @@ def audit_page(
         audit_href=_markup_fn(lambda *a, **kw: _audit_href(urls, *a, base=base, **kw)),
         source=source,
         subnav_items=views,
+        subnav_alerts=alerts,
         title="Audit",
         parts=parts,
         active_part="audit",
@@ -2766,6 +2779,7 @@ def audit_detail_page(
     row_ctx: dict[str, Any] | None = None,
     back: str = "/audit",
     views: list[dict[str, Any]] | None = None,
+    alerts: list[dict[str, Any]] | None = None,
     theme: str = "system",
     request_path: str = "",
     urls: Urls = ROOT_URLS,
@@ -2821,6 +2835,7 @@ def audit_detail_page(
         parts=parts,
         active_part="audit",
         subnav_items=views,
+        subnav_alerts=alerts,
         links=[
             (
                 Markup(
@@ -2879,6 +2894,33 @@ def audit_views(
             }
         )
     return views if len(views) > 1 else None
+
+
+def audit_alerts(
+    urls: Urls, states: list[tuple[Any, IntegrityState | None]], *, own: str | None
+) -> list[dict[str, Any]]:
+    """The integrity alarms above the log picker: every log's, whichever one is open, so a
+    tampered log is not hidden behind a healthy one. ``states`` pairs each source with its state,
+    ``None`` when the log could not be read. ``own`` is the key of the log whose full verdict is
+    on the page; its line needs no link."""
+    alerts = []
+    for source, state in states:
+        if state is None:
+            item: dict[str, Any] = {
+                "tone": "warn",
+                "title": f"{source.label}: integrity could not be read",
+                "detail": "",
+                "action": "Open log",
+                "href": Markup(urls.path(source.base + "/overview")),
+            }
+        elif state.escalate:
+            item = _integrity_alarm(urls, state, source.label, source.base)
+        else:
+            continue
+        if source.key == own:
+            item["href"] = None
+        alerts.append(item)
+    return sorted(alerts, key=_alarm_order)
 
 
 def audit_source_tag(source: Any) -> str:
@@ -2949,6 +2991,7 @@ def archive_page(
     trail: list[str] | None = None,
     page: int | None = 1,
     views: list[dict[str, Any]] | None = None,
+    alerts: list[dict[str, Any]] | None = None,
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
@@ -2994,6 +3037,7 @@ def archive_page(
         parts=parts,
         active_part="audit",
         subnav_items=views,
+        subnav_alerts=alerts,
         theme=theme,
         urls=urls,
         source=source,
