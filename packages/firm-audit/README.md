@@ -1,7 +1,7 @@
 # firm-audit
 
 Append-only audit log for Python. Store events in **SQLite**, **PostgreSQL**, or
-**MySQL/MariaDB**, or use optional **S3 storage** without an audit database or persistent volume.
+**MySQL/MariaDB**, or use optional **S3 primary storage (alpha)** without an audit database or persistent volume.
 One `AuditLog` shares event preparation, signing, sealing, verification and retention across
 both storage backends.
 
