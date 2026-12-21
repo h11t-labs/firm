@@ -3,6 +3,7 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true ]]
 root=$(mktemp -d "$RUNNER_TEMP/firm-cluster.XXXXXXXX")
+export FIRM_REJOIN_CHECKPOINT="$root/versions.json"
 export MINIO_ROOT_USER="$AWS_ACCESS_KEY_ID" MINIO_ROOT_PASSWORD="$AWS_SECRET_ACCESS_KEY"
 export FIRM_TEST_S3_BUCKET=firm-failover FIRM_TEST_S3_REQUIRED=1
 export FIRM_TEST_S3_ENDPOINT=http://127.0.0.1:19000
