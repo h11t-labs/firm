@@ -11,6 +11,7 @@ from threading import Lock
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from ...._core.s3 import warn_alpha
 from ...._core.s3.lease import Lease
 from ...._core.s3.objects import ObjectStore, Receipt, digest, error_code
 from ...event_format import canonical, uuid_text
@@ -82,6 +83,7 @@ class S3Storage:
         if identifier is None:
             raise ValueError("S3Storage requires a log_id")
         self.log_id = uuid_text(identifier)
+        warn_alpha()
         self.store = (
             bucket
             if isinstance(bucket, ObjectStore)
