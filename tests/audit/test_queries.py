@@ -6,7 +6,10 @@ The filter contract mirrors ``history()`` (see ``test_history.py``): a paired ``
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
+from sqlalchemy import event
 
 from firm.audit import AuditLog, Ref, queries
 
@@ -198,6 +201,24 @@ def test_audit_daily_buckets_by_utc_day_oldest_first(audit: AuditLog) -> None:
     assert days is not None
     assert [d["count"] for d in days] == [0, 0, 0, 0, 1, 0, 2]
     assert days[-1]["day"] == now.date() and days[0]["day"] == (now - timedelta(days=6)).date()
+
+
+def test_audit_daily_binds_naive_utc_whatever_the_session_timezone(audit: AuditLog) -> None:
+    from firm._core.clock import now_utc
+
+    bound: list = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        for params in getattr(context, "compiled_parameters", None) or []:  # none on raw SQL
+            bound.extend(v for v in params.values() if isinstance(v, datetime))
+
+    event.listen(audit.engine, "before_cursor_execute", capture)
+    try:
+        with audit.engine.connect() as conn:
+            queries.audit_daily(conn, now_utc())
+    finally:
+        event.remove(audit.engine, "before_cursor_execute", capture)
+    assert bound and all(value.tzinfo is None for value in bound)
 
 
 def test_audit_actions_ranks_by_count_then_name(audit: AuditLog) -> None:

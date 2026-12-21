@@ -87,7 +87,8 @@ def audit_daily(conn: Connection, now: datetime, days: int = 7) -> list[dict[str
     """Events recorded on each of the last ``days`` UTC calendar days ending with ``now``'s,
     oldest day first, as ``{"day": date, "count": int}``. One pass over the ``created_at`` index.
     Always a list here; the S3 counterpart returns ``None`` when it cannot answer cheaply."""
-    edges = _day_edges(now, days)
+    # Naive UTC, as stored: an aware bound would make PostgreSQL shift it to the session's zone.
+    edges = [edge.replace(tzinfo=None) for edge in _day_edges(now, days)]
     buckets = [
         func.coalesce(
             func.sum(

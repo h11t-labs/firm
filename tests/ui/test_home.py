@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
+import pytest
 import sqlalchemy
 
 from firm._core.database import create_engine_for
@@ -131,6 +132,62 @@ def test_system_section_reports_a_schema_behind(tmp_path) -> None:
     assert "cache at 0001, head is " in body
     assert "alembic -c alembic.cache.ini upgrade head" in body
     assert "alembic.audit.ini" not in body  # only the module that is behind
+
+
+@pytest.mark.parametrize("table", ["firm_queue_failed_executions", "firm_cache_entries"])
+def test_an_unreadable_part_is_an_attention_line_not_an_error_page(tmp_path, table: str) -> None:
+    url = _all_parts(tmp_path)
+    dash = build_dashboard(database_url=url)
+    try:
+        app = DashboardApp(dash)
+        with create_engine_for(url).begin() as conn:
+            conn.execute(sqlalchemy.text(f"DROP TABLE {table}"))
+        body = _home(app)
+    finally:
+        dash.close()
+    part = "Queue" if "queue" in table else "Cache"
+    assert f"<b>{part} could not be read</b>" in body
+    assert f'href="/{part.lower()}">Open {part.lower()}</a>' in body
+    assert "Open channels" in body  # the other parts still show
+
+
+def test_an_unreadable_audit_log_is_an_attention_line_not_an_error_page(
+    tmp_path, monkeypatch
+) -> None:
+    from firm.audit import queries as audit_queries
+
+    def broken(conn):
+        raise RuntimeError("unreachable")
+
+    monkeypatch.setattr(audit_queries, "audit_stats", broken)
+    dash = build_dashboard(database_url=_all_parts(tmp_path))
+    try:
+        body = _home(DashboardApp(dash))
+    finally:
+        dash.close()
+    assert "<b>Integrity could not be read</b>" in body
+    assert '<span class="word">Not readable</span>' in body
+    assert "Open queue" in body
+
+
+def test_system_section_survives_an_unreadable_version_table(tmp_path, monkeypatch) -> None:
+    from firm.ui import app as app_module
+
+    real = app_module.schema_revision
+
+    def revision(conn, *, migrations_package, version_table):
+        if "cache" in version_table:
+            raise RuntimeError("permission denied")
+        return real(conn, migrations_package=migrations_package, version_table=version_table)
+
+    monkeypatch.setattr(app_module, "schema_revision", revision)
+    dash = build_dashboard(database_url=_all_parts(tmp_path))
+    try:
+        body = _home(DashboardApp(dash))
+    finally:
+        dash.close()
+    assert '<span class="v">1 not readable</span>' in body
+    assert "cache: could not be read" in body and "the other 3 at head" in body
 
 
 def _now():

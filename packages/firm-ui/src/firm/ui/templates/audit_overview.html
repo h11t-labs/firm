@@ -6,7 +6,7 @@
 <section class="integrity-block" aria-label="Integrity">
 <IntegrityVerdict view={{ integrity_view }} facts={{ verdict_facts }} />
 {% if seals %}
-<div class="statebar seal{{ " plain" if seals_plain else "" }}" aria-hidden="true">{% for s in seals %}<i class="{{ s.cls }}" style="--n:{{ s.count }}"></i>{% endfor %}</div>
+<div class="statebar seal{{ " plain" if seals_plain else "" }}" aria-hidden="true">{% for s in seals if s.count %}<i class="{{ s.cls }}" style="--n:{{ s.count }}"></i>{% endfor %}</div>
 <div class="legend space{{ " plain" if seals_plain else "" }}">
 {% for s in seals %}<div><span class="l"><span class="dot {{ s.cls }}"></span>{{ s.label }}</span><span class="n">{{ s.count | num }}</span><span class="c">{{ s.note }}</span></div>
 {% endfor %}

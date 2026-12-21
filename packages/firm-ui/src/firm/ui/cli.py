@@ -142,7 +142,8 @@ def _named(
     for value in values or []:
         name, sep, rest = value.partition("=")
         if not sep or not name or not rest:
-            parser.error(f"{flag} takes NAME=VALUE, got {value!r}")
+            # The value may be a database URL with a password in it, so it is not echoed.
+            parser.error(f"{flag} takes NAME=VALUE")
         if name in dict(pairs):
             parser.error(f"audit log name {name!r} is used twice")
         pairs.append((name, rest))

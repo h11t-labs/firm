@@ -240,6 +240,9 @@ def test_home_keeps_calm_states_out_of_attention(runtime) -> None:
     assert '<span class="word">OK</span>' in body
 
 
-def test_home_keeps_a_non_liveness_verifier_warning_out_of_attention(runtime) -> None:
+def test_home_lists_every_verifier_warning_with_its_first_finding(runtime) -> None:
     body = _home_html(_state(_status(outcome="warning", warning_count=2)))
-    assert _attention(body) == "" and '<span class="word">Warning</span>' in body
+    items = _attention(body)
+    assert "<b>Integrity warning</b> <span>· verify reported 2 warnings" in items
+    assert "nothing needs attention" not in body.lower()
+    assert '<span class="word">Warning</span>' in body

@@ -2,7 +2,7 @@
 them, no JS framework.
 
 Actions are ordinary POST forms (so the UI works with JavaScript disabled); auto-refreshing pages
-use a ``<meta refresh>``. The stylesheet is a static file (``static/style.css``) and the few icons
+use a ``<meta refresh>`` (the failed jobs list a small script, so ticked rows survive). The stylesheet is a static file (``static/style.css``) and the few icons
 are inline SVG, so the dashboard loads no external fonts, scripts, or stylesheets. Templates
 autoescape by default; helpers whose output is trusted markup (icons, URLs built from
 already-encoded pieces) are wrapped in ``Markup`` so they pass through unescaped.
@@ -25,7 +25,7 @@ from markupsafe import Markup, escape
 
 from firm._core.clock import now_utc
 from firm.audit.queries import DEFAULT_SORT, IntegrityState, row_status
-from firm.queue.queries import STATES
+from firm.queue.queries import STATES, exception_line
 
 
 @dataclass(frozen=True)
@@ -328,7 +328,7 @@ _GLOBALS: dict[str, Any] = {
 _ENV.globals.update(_GLOBALS)
 
 # The presentation layer is a set of real components under ``templates/components/*.jinja``
-# (``<Card/>``, ``<Pagination/>``, ...), rendered by JinjaX. The catalog copies this module's
+# (``<Tag/>``, ``<Pagination/>``, ...), rendered by JinjaX. The catalog copies this module's
 # Jinja globals/filters at construction, so components can use ``num``, ``dt``,
 # ``icons`` etc.; adding the ``JinjaX`` extension to ``_ENV`` lets the page templates invoke
 # components with the ``<Component/>`` tag syntax. Components decide *markup only* -- every value
@@ -344,17 +344,6 @@ _ENV.add_extension(JinjaX)
 # -- component data builders -------------------------------------------------------------------
 # These turn raw values into the plain dicts/lists the components render. Keeping the branching
 # and arithmetic here (instead of inside the templates) is what makes the components "dumb".
-
-
-def _card(
-    label: str,
-    number: str,
-    *,
-    state: str | None = None,
-    href: str | None = None,
-    failed: bool = False,
-) -> dict[str, Any]:
-    return {"label": label, "number": number, "state": state, "href": href, "failed": failed}
 
 
 def _bar_pct(value: float, max_value: float) -> int:
@@ -469,29 +458,15 @@ def backend_label(name: str | None) -> str | None:
     return _BACKEND_LABELS.get(name, name) if name else None
 
 
-# ``traceback.format_exception`` ends with "package.ExcName: message" (or the bare name), unindented.
-# The class name must look like one (leading capital), so a "hint: ..." line is never taken for it.
-_EXCEPTION_LINE = re.compile(
-    r"(?P<name>(?:[A-Za-z_]\w*\.)*[A-Z]\w*)(?:: (?P<message>.*))?",
-)
-
-
 def _error_view(error: str | None) -> dict[str, str] | None:
     """A failed job's recorded traceback reduced to what a list row can show: the exception's
-    name and message, read from the last unindented ``module.Error: message`` line. When no line
-    looks like that (free text, an unconventional class name) the last line is shown whole as the
+    name and message (:func:`firm.queue.queries.exception_line`). When no line looks like one (free text, an unconventional class name) the last line is shown whole as the
     message, with no name — never a stray word dressed up as an exception."""
     lines = [line.rstrip() for line in (error or "").splitlines() if line.strip()]
     if not lines:
         return None
-    for line in reversed(lines):
-        match = _EXCEPTION_LINE.fullmatch(line)
-        if match is not None:
-            return {
-                "name": match["name"].rsplit(".", 1)[-1],
-                "message": match["message"] or "",
-                "title": line,
-            }
+    if (found := exception_line(error)) is not None:
+        return {"name": found["name"], "message": found["message"], "title": found["line"]}
     last = lines[-1].strip()
     return {"name": "", "message": last, "title": last}
 
@@ -504,6 +479,7 @@ def home_page(
     channel: dict[str, Any] | None = None,
     audit: list[dict[str, Any]] | None = None,
     archive: bool = False,
+    unreadable: list[str] | None = None,
     system: dict[str, Any] | None = None,
     refresh: int = 10,
     request_path: str = "/",
@@ -517,12 +493,24 @@ def home_page(
     ``cache_stats`` plus ``largest`` (the biggest entries, for the space bar), ``oldest`` and
     ``backend``; ``channel`` is ``channel_stats`` plus ``last_at``, ``hourly`` and ``backend``;
     ``audit`` has one entry per log with its ``label``, ``tag``, ``base``, ``stats``
-    (``audit_stats``) and ``integrity`` state. An audit log only lands under *Needs attention*
-    when its integrity state escalates (tampered, or a verify or sealer that stopped), the same
-    rule the audit pages use. ``system`` is the *System* section's facts (see
+    (``audit_stats``) and ``integrity`` state, the last two ``None`` for a log that could not be
+    read. An audit log lands under *Needs attention* when its verdict is anything but calm, the
+    same rule as its banner on the audit pages. ``unreadable`` names the other parts whose
+    database could not be read; they get an attention line and no block. ``system`` is the *System* section's facts (see
     ``DashboardApp``); without it the section is left out."""
     attention: list[dict[str, Any]] = []
     blocks: list[dict[str, Any]] = []
+    for part in unreadable or []:
+        attention.append(
+            {
+                "tone": "danger",
+                "part": part.capitalize(),
+                "title": f"{part.capitalize()} could not be read",
+                "detail": "details are in the server log",
+                "action": f"Open {part}",
+                "href": Markup(urls.path(f"/{part}")),
+            }
+        )
     if queue is not None:
         counts = queue["counts"]
         for item in _attention(urls, counts, queue["queue_rows"], queue["processes"]):
@@ -615,23 +603,25 @@ def home_page(
     logs = audit or []
     rows = []
     for log in logs:
-        view = _integrity_view(urls, log["integrity"], log["base"])
-        assert view is not None
         state = log["integrity"]
         name = log["label"] if len(logs) > 1 else "Audit log"
-        if view["escalate"]:
-            label = log["label"] if len(logs) > 1 else None
-            attention.append({"part": "Audit", **_integrity_alarm(urls, state, label, log["base"])})
-        events = log["stats"]["events"]
+        label = log["label"] if len(logs) > 1 else None
+        alarm = _integrity_alarm(urls, state, label, log["base"])
+        if alarm is not None:
+            attention.append({"part": "Audit", **alarm})
+        tone = state.tone if state is not None else "warn"
+        events = log["stats"]["events"] if log["stats"] is not None else None
         rows.append(
             {
                 "name": name,
                 "tag": log["tag"],
                 "href": Markup(urls.path(log["base"] + "/overview")),
-                "tone": {"danger": "danger", "warn": "warn", "ok": "ok"}.get(state.tone, ""),
-                "word": view["word"],
-                "alarm": state.tone == "danger",
-                "events": f"{_num(events)} {'event' if events == 1 else 'events'}",
+                "tone": {"danger": "danger", "warn": "warn", "ok": "ok"}.get(tone, ""),
+                "word": _INTEGRITY_WORD[state.state] if state is not None else "Not readable",
+                "alarm": tone == "danger",
+                "events": f"{_num(events)} {'event' if events == 1 else 'events'}"
+                if events is not None
+                else "—",
             }
         )
     if logs or archive:
@@ -742,15 +732,18 @@ def _system_view(system: dict[str, Any]) -> dict[str, Any]:
     behind = [s for s in schemas if s["state"] == "behind"]
     unknown = [s for s in schemas if s["state"] == "unknown"]
     unstamped = [s for s in schemas if s["state"] == "unstamped"]
+    unreadable = [s for s in schemas if s["state"] == "unreadable"]
     current = [s for s in schemas if s["state"] == "current"]
     schema_lines: list[str] = []
     commands: list[str] = []
     for s in (behind + unknown)[:2]:
         schema_lines.append(f"{s['part']} at {s['stamped']}, head is {s['head']}")
+    if unreadable:
+        schema_lines.append(f"{', '.join(s['part'] for s in unreadable)}: could not be read")
     if unstamped:
         names = ", ".join(s["part"] for s in unstamped)
         schema_lines.append(f"{names}: no version stamp")
-    if current and (behind or unknown or unstamped):
+    if current and len(current) < len(schemas):
         schema_lines.append(f"the other {len(current)} at head")
     if behind:
         schema = {"value": f"{len(behind)} behind", "tone": "warn"}
@@ -762,8 +755,11 @@ def _system_view(system: dict[str, Any]) -> dict[str, Any]:
     elif unknown:
         schema = {"value": f"{len(unknown)} newer", "tone": "warn"}
         schema_lines.append("migrated by a newer release than this one")
-    elif unstamped and not current:
-        schema = {"value": "Not stamped", "tone": ""}
+    elif unreadable:
+        schema = {"value": f"{len(unreadable)} not readable", "tone": "warn"}
+    elif unstamped:
+        value = f"{len(unstamped)} not stamped" if current else "Not stamped"
+        schema = {"value": value, "tone": ""}
     else:
         schema = {"value": "All at head" if schemas else "—", "tone": ""}
         if schemas and not schema_lines:
@@ -801,17 +797,31 @@ def _alarm_order(item: dict[str, Any]) -> int:
 
 
 def _integrity_alarm(
-    urls: Urls, state: IntegrityState, label: str | None, base: str
-) -> dict[str, Any]:
-    """One attention line for an audit log whose integrity state escalates."""
-    view = _integrity_view(urls, state, base)
-    assert view is not None
-    word = view["word"].lower()
+    urls: Urls, state: IntegrityState | None, label: str | None, base: str
+) -> dict[str, Any] | None:
+    """One attention line for an audit log whose verdict asks for action (whatever its own page
+    shows as a banner), or that could not be read (``state`` is ``None``); ``None`` when calm."""
+    detail = ""
+    if state is None:
+        word = "could not be read"
+    elif state.tone not in ("danger", "warn"):
+        return None
+    else:
+        view = _integrity_view(urls, state, base)
+        assert view is not None
+        word = view["word"].lower()
+        detail = view["headline"] or view["detail"]
+        # "1 cause" says nothing here: name the first one instead.
+        if state.tone == "warn" and view["findings"]:
+            first, *rest = view["findings"]
+            detail = " ".join(part for part in (first["ref"], first["why"]) if part)
+            if rest:
+                detail += f" (+{len(rest)} more)"
     return {
-        "tone": "danger" if state.tone == "danger" else "warn",
-        "first": state.state == "tampered",
+        "tone": "danger" if state is not None and state.tone == "danger" else "warn",
+        "first": state is not None and state.state == "tampered",
         "title": f"{label}: integrity {word}" if label else f"Integrity {word}",
-        "detail": view["headline"] or view["detail"],
+        "detail": detail,
         "action": "Open log",
         "href": Markup(urls.path(base + "/overview")),
     }
@@ -1149,6 +1159,7 @@ def jobs_page(
     queue_menu: list[dict[str, Any]] | None = None,
     class_menu: list[dict[str, Any]] | None = None,
     error_menu: list[dict[str, Any]] | None = None,
+    failed_upto: int | None = None,
     backend: str | None = None,
     refresh: int = 5,
     request_path: str = "/jobs",
@@ -1157,7 +1168,8 @@ def jobs_page(
 ) -> str:
     """One state's job list. ``filters`` (keyed as in :data:`JOB_FILTERS`) narrow it to
     ``filtered_total`` of ``all_total`` jobs; the ``*_menu`` groups (``{"name", "count"}``) fill
-    the filter bar's menus. Without them the page falls back to ``counts`` and the queue alone."""
+    the filter bar's menus. Without them the page falls back to ``counts`` and the queue alone.
+    ``failed_upto`` marks the newest failure on record: acting on all matches stops there."""
     filters = {key: None for key, _ in JOB_FILTERS} | {"queue": queue} | (filters or {})
     if state != "failed":
         filters["exception"] = None
@@ -1201,6 +1213,7 @@ def jobs_page(
             "fields": [
                 ("state", state),
                 *((param, value) for key, param in JOB_FILTERS if (value := filters[key])),
+                *([("failed_upto", str(failed_upto))] if failed_upto is not None else []),
                 ("return", request_path),
             ],
         }
@@ -2511,7 +2524,6 @@ def _integrity_view(
         "icon": Markup(_ICONS[_INTEGRITY_ICON[state.state]]),
         "word": _INTEGRITY_WORD[state.state],
         "explain": _INTEGRITY_EXPLAIN[state.state],
-        "escalate": state.escalate,
         "role_alert": state.state == "tampered",
         # What asks for action is a tinted banner, red or amber; the calm states are plain text.
         "layout": "banner" if state.tone in ("danger", "warn") else "plain",
@@ -2918,17 +2930,8 @@ def audit_alerts(
     on the page; its line needs no link."""
     alerts = []
     for source, state in states:
-        if state is None:
-            item: dict[str, Any] = {
-                "tone": "warn",
-                "title": f"{source.label}: integrity could not be read",
-                "detail": "",
-                "action": "Open log",
-                "href": Markup(urls.path(source.base + "/overview")),
-            }
-        elif state.escalate:
-            item = _integrity_alarm(urls, state, source.label, source.base)
-        else:
+        item = _integrity_alarm(urls, state, source.label, source.base)
+        if item is None:
             continue
         if source.key == own:
             item["href"] = None

@@ -305,6 +305,60 @@ def test_bulk_retry_of_all_matching_walks_every_match(dashboard, runtime) -> Non
     assert _failed_ids(runtime) == {ids["mail"]}
 
 
+def test_bulk_discard_leaves_alone_what_failed_after_the_page_was_drawn(dashboard, runtime) -> None:
+    ids = _failures(runtime)
+    with runtime.engine.connect() as conn:
+        mark = conn.execute(
+            select(schema.failed_executions.c.id).where(
+                schema.failed_executions.c.job_id == ids["charge1"]
+            )
+        ).scalar()
+    fields = [("state", "failed"), ("scope", "matching"), ("error", "GatewayTimeout")]
+    page = DashboardApp(dashboard).handle(
+        UIRequest("GET", "/jobs", query="state=failed", headers=Headers())
+    )
+    assert b'name="failed_upto"' in page.body
+    _app_post(dashboard, "/jobs/discard", [*fields, ("failed_upto", str(mark))])
+    assert _failed_ids(runtime) == {ids["charge2"], ids["mail"]}
+
+
+def test_a_row_action_returns_to_the_list_it_came_from(dashboard, runtime) -> None:
+    ids = _failures(runtime)
+    back = "/jobs?state=failed&class=app.Charge&page=2"
+    response = _app_post(dashboard, f"/job/{ids['charge1']}/retry", [("return", back)])
+    assert ("Location", back) in response.headers
+    for unsafe in ("//evil.example", "/\t/evil.example", "/a\r\nX: y"):
+        response = _app_post(dashboard, f"/job/{ids['charge2']}/retry", [("return", unsafe)])
+        assert ("Location", "/") in response.headers
+
+
+def test_a_failed_row_names_the_exception_not_a_line_of_its_message() -> None:
+    error = (
+        "Traceback (most recent call last):\n  ...\n"
+        "psycopg.errors.UniqueViolation: duplicate key\nDETAIL:  Key (id)=(1) already exists.\n"
+    )
+    view = render._error_view(error)
+    assert view is not None
+    assert (view["name"], view["message"]) == ("UniqueViolation", "duplicate key")
+
+
+def test_the_refresh_waits_for_ticked_rows_only_where_there_are_any(dashboard, runtime) -> None:
+    _failures(runtime)
+    app = DashboardApp(dashboard)
+    failed = app.handle(UIRequest("GET", "/jobs", query="state=failed", headers=Headers())).body
+    ready = app.handle(UIRequest("GET", "/jobs", query="state=ready", headers=Headers())).body
+    meta = b'<meta http-equiv="refresh" content="10">'
+    assert b"<noscript>" + meta + b"</noscript>" in failed and b"location.reload()" in failed
+    assert meta in ready and b"<script" not in ready
+
+
+def test_ids_too_long_to_parse_are_not_found(dashboard) -> None:
+    response = DashboardApp(dashboard).handle(
+        UIRequest("GET", "/job/" + "9" * 5000, headers=Headers())
+    )
+    assert response.status == 404
+
+
 def test_all_matching_without_a_filter_is_refused(dashboard, runtime) -> None:
     ids = _failures(runtime)
     for path in ("/jobs/discard", "/jobs/retry"):

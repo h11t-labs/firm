@@ -109,7 +109,7 @@ def test_job_groups_count_per_queue_and_class_within_the_other_filters(engine, s
     assert {g["name"] for g in gateway_queues} == {"billing", "default"}
 
 
-def test_failed_exceptions_names_each_error_with_an_exact_count(engine, seed) -> None:
+def test_failed_exceptions_counts_exactly_only_within_its_sample(engine, seed) -> None:
     _seed_failures(seed)
     with engine.connect() as conn:
         everything = queries.failed_exceptions(conn)
@@ -124,8 +124,32 @@ def test_failed_exceptions_names_each_error_with_an_exact_count(engine, seed) ->
         {"name": "GatewayTimeout", "count": 1},
         {"name": "ValueError", "count": 1},
     ]
-    # The names come from a sample of the newest; the count of a sampled name is still exact.
-    assert from_one_row == [{"name": "ValueError", "count": 1}]
+    # More failures than the sample: the names stay, but nothing searches every traceback.
+    assert from_one_row == [{"name": "ValueError", "count": None}]
+
+
+def test_job_ids_up_to_a_mark_leave_out_later_failures(engine, seed) -> None:
+    first = seed.failed()
+    with engine.connect() as conn:
+        mark = queries.newest_failure(conn)
+    later = seed.failed()
+    with engine.connect() as conn:
+        assert queries.job_ids(conn, "failed", failed_upto=mark) == [first]
+        assert queries.job_ids(conn, "failed") == [first, later]
+        with pytest.raises(ValueError, match="failed jobs only"):
+            queries.job_ids(conn, "ready", failed_upto=mark)
+
+
+def test_exception_name_is_not_taken_from_inside_a_multi_line_message() -> None:
+    error = (
+        "Traceback (most recent call last):\n  ...\npsycopg.errors.UniqueViolation: duplicate key\n"
+        "DETAIL:  Key (id)=(1) already exists.\n\n"
+        "The above exception was the direct cause of the following exception:\n\n"
+        "Traceback (most recent call last):\n  ...\n"
+        "sqlalchemy.exc.IntegrityError: (psycopg.errors.UniqueViolation) duplicate key\n"
+        "DETAIL:  Key (id)=(1) already exists.\n[SQL: INSERT ...]\n"
+    )
+    assert queries.exception_name(error) == "IntegrityError"
 
 
 def test_exception_name_reads_the_last_exception_line() -> None:

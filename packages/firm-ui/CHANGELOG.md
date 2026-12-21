@@ -15,7 +15,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   named logs beside the default SQL and S3 logs. Each gets its own overview, event list and detail
   pages under `/audit/log/NAME`, and the Audit tab gets a picker with one pill per log (named
   ones tagged with their storage) plus the archive. A log URL without an audit table is an error.
-  The Queue overview's integrity warning reports the log most in need of attention and names it.
   `Dashboard.audit_sources()` lists the logs.
   Integrity alarms of every log show above the picker on all audit pages, whichever log is open;
   a log that cannot be read is reported there too.
@@ -25,15 +24,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   row per audit log with its verdict), and a *System* section: firm, Python and SQLAlchemy
   versions, the databases and S3 buckets in use, each part's schema against its migrations, the
   sign-in and whether the audit key is set. `DashboardApp(started_at=…)` sets the start time it
-  shows.
+  shows. A part or log that cannot be read becomes an attention line instead of an error page.
+- Use **Show archived** (on by default) to include archived events and keep Filter and Reset together on narrow screens.
+- Show an archive icon and detail status for SQL and S3 events with a confirmed archive copy.
+- Filter SQL and S3 audit events by related object and open timelines from event details.
+- An `AuditLog` configured with `S3Storage` is shown on the same audit page as SQL (`/audit/s3`): cards, filters,
+  sorting, pagination, the integrity strip and per-row status, under a source strip naming the
+  bucket, prefix and stream. Routes share dashboard authentication, themes, and mount prefixes.
+- A read-only archive view lists the archive's batches (status, event count, time range, signed
+  rows) and opens each as a verified batch with each event's recorded signature. Pages of 25
+  show their number and First / Prev / Next; Prev reaches ten pages back, and there is no total
+  because an archive lists forward only.
+- SQL and S3 audit logs can be shown side by side: the audit tab gets a Database / S3 / Archive
+  switcher (`/audit`, `/audit/s3`, `/audit/archive`) when more than one view is configured.
+  `--audit-archive-prefix` defaults to `firm-audit`, matching `ObjectStore`.
 
 ### Changed
+
+- Every audit log with a warning, an error or no verify run yet is listed under *Needs attention*
+  and above the log picker, not only one whose verify or sealer stopped.
+- Retry and discard on a job row return to the filtered list they were pressed on.
 
 - An audit log's integrity verdict looks the same on its event list as on its overview, and a
   warning, an error and a log never verified use the tampered banner's design in amber.
 - Auto-refresh is one setting for the whole dashboard (cookie `firm_refresh`, 10 seconds by
   default) instead of one per part; the refresh form no longer sends a `part` field. The old
-  per-part cookies are ignored.
+  per-part cookies are ignored. The failed jobs list waits with refreshing while a row is ticked
+  or a filter menu is open, so a selection is not lost.
 - The queue overview moves from `/` to `/queue` (with one part on, `/` still shows it). It no
   longer carries the audit integrity banner: an audit log that needs attention is listed on the
   dashboard overview and keeps its banner on its own audit pages. Pause and resume now return to
@@ -47,11 +64,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   one the row simply shows no error.
   Long class and queue names are cut with an ellipsis instead of pushing the actions off-screen.
 - Job lists get a filter bar: a search on the job class, menus for queue, class and (failed
-  jobs) error with the count each choice leaves, the active filters as removable chips and
+  jobs) error with the count each choice leaves (errors go uncounted past 200 failures), the active filters as removable chips and
   "N of M jobs · Clear filters". `?queue=` keeps working; the new parameters are `class`,
   `error` and `q`. Failed jobs get a checkbox per row and **Retry selected** / **Discard
   selected**; with a filter active, **Retry all N matching** and **Discard all N matching**
-  act on every match (all through `firm.queue`'s one-job retry and discard, no JavaScript
+  act on every match that had failed when the page was drawn (all through `firm.queue`'s one-job retry and discard, no JavaScript
   needed). The queue overview charts finished and failed jobs per hour over the last 24 hours.
   The job detail page shows the exception name and message, with the traceback folded away.
   Needs a `firm-queue` release with `filtered_jobs`, `count_jobs`, `job_ids`, `job_groups`,
@@ -121,22 +138,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 - Pages declare `lang="en"`, wrap their content in `<main>`, and tables on the queue tab use
   `<thead>` with scoped headers.
 
-### Added
+### Fixed
 
-- Use **Show archived** (on by default) to include archived events and keep Filter and Reset together on narrow screens.
-- Show an archive icon and detail status for SQL and S3 events with a confirmed archive copy.
-- Filter SQL and S3 audit events by related object and open timelines from event details.
-
-- An `AuditLog` configured with `S3Storage` is shown on the same audit page as SQL (`/audit/s3`): cards, filters,
-  sorting, pagination, the integrity strip and per-row status, under a source strip naming the
-  bucket, prefix and stream. Routes share dashboard authentication, themes, and mount prefixes.
-- A read-only archive view lists the archive's batches (status, event count, time range, signed
-  rows) and opens each as a verified batch with each event's recorded signature. Pages of 25
-  show their number and First / Prev / Next; Prev reaches ten pages back, and there is no total
-  because an archive lists forward only.
-- SQL and S3 audit logs can be shown side by side: the audit tab gets a Database / S3 / Archive
-  switcher (`/audit`, `/audit/s3`, `/audit/archive`) when more than one view is configured.
-  `--audit-archive-prefix` defaults to `firm-audit`, matching `ObjectStore`.
+- A failed job shows the exception it ended with, not a later line of a multi-line message
+  (PostgreSQL's `DETAIL: ...`).
+- `--audit-log` without a name no longer prints the value, which may hold a database password.
+- A job or event id of thousands of digits is a 404 instead of a 500, and a `return` path with
+  control characters is ignored.
 
 ## [1.1.0] - 2026-12-03
 

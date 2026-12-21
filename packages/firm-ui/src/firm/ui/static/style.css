@@ -104,15 +104,6 @@ nav.sub a.active { background: var(--surface-2); color: var(--text); }
 nav.sub a .n { font-variant-numeric: tabular-nums; opacity: .7; }
 nav.sub a .k { font-size: var(--fs-xs); color: var(--text-3); }
 
-/* -- KPI cards --------------------------------------------------------------- */
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); gap: .6rem; margin-top: .4rem; }
-.card { display: flex; flex-direction: column; gap: .45rem; padding: .7rem .85rem; border-radius: var(--radius-lg);
-        background: var(--surface-2); color: inherit; }
-a.card:hover { text-decoration: none; background: var(--surface-3); }
-.card .l { display: flex; align-items: center; gap: .4rem; font-size: var(--fs-xs); color: var(--text-2); }
-.card .n { font-size: var(--fs-xl); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
-.card.failed { background: var(--danger-bg); }
-.card.failed .n, .card.failed .l { color: var(--danger); }
 /* Status dots — one modifier per job state; base is the muted fallback. */
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-3); }
 .dot.ready { background: var(--st-ready); }
@@ -126,9 +117,6 @@ a.card:hover { text-decoration: none; background: var(--surface-3); }
 .sec { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 2rem 0 .6rem; }
 .pagehead { display: flex; align-items: center; gap: .7rem; margin: .2rem 0 1rem; }
 .pagehead h1 { margin: 0; }
-.pagehead-actions { margin-left: auto; display: flex; gap: .5rem; }
-.listhead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 1.3rem 0 .3rem; }
-.listhead h1 { margin: 0; }
 .crumb { display: inline-flex; align-items: center; gap: .3rem; font-size: var(--fs-sm); color: var(--text-2); margin: 1rem 0 .2rem; }
 
 /* -- tables ------------------------------------------------------------------ */
@@ -187,11 +175,9 @@ table.fixed { table-layout: fixed; }
 .pill { display: inline-flex; align-items: center; gap: .35rem; font-size: var(--fs-xs);
         padding: .12rem .55rem; border-radius: var(--radius-pill);
         background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); }
-.pill.lg { gap: .4rem; font-size: var(--fs-sm); padding: .2rem .6rem; }
 .pill.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .pill.danger { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
-.pill.accent { background: var(--accent-bg); color: var(--accent); border-color: transparent; }
 
 /* -- inline progress bar ----------------------------------------------------- */
 .bar { display: block; height: 6px; border-radius: var(--radius-pill); background: var(--surface-3); overflow: hidden; min-width: 48px; }
@@ -222,21 +208,6 @@ pre.err { background: var(--danger-bg); border-color: var(--danger); }
 .kv > div { padding: .55rem .75rem; box-shadow: inset -1px -1px 0 var(--border); min-width: 0; }
 .kv .k { font-size: var(--fs-xs); color: var(--text-3); margin-bottom: .2rem; }
 .kv .v { font-size: var(--fs-md); overflow-wrap: anywhere; }
-
-/* -- ranked bar list (busiest channels) -------------------------------------- */
-.barlist { display: flex; flex-direction: column; }
-.barlist .row { display: flex; align-items: center; gap: .7rem; padding: .35rem 0; }
-.barlist .name { width: 34%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.barlist .track { flex: 1; height: 20px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
-.barlist .track i { display: block; height: 100%; width: var(--fill, 0); background: var(--accent); opacity: .38; border-radius: 6px; }
-.barlist .count { width: 3rem; text-align: right; font-variant-numeric: tabular-nums; }
-.barlist .last { width: 4rem; text-align: right; font-size: var(--fs-xs); color: var(--text-3); }
-
-/* -- message feed ------------------------------------------------------------ */
-.feed { display: flex; flex-direction: column; }
-.feed .row { display: flex; align-items: center; gap: .7rem; padding: .55rem 0; border-bottom: 1px solid var(--border); }
-.feed .pl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
-.feed .age { font-size: var(--fs-xs); color: var(--text-3); }
 
 /* -- empty state ------------------------------------------------------------- */
 .empty { display: flex; flex-direction: column; align-items: center; gap: .5rem; color: var(--text-3);
@@ -430,9 +401,10 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 /* -- page title with a one-sentence summary ---------------------------------- */
 .titlebar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
             gap: .75rem 1rem; margin: 1.4rem 0 1.25rem; }
-.titlebar h1 { margin: 0; }
-.titlebar .lede { margin: .25rem 0 0; font-size: var(--fs-md); color: var(--text-2); }
-.titlebar .lede a { white-space: nowrap; }
+.titlebar > div { min-width: 0; }
+.titlebar h1 { margin: 0; overflow-wrap: anywhere; }
+.titlebar h1 .tag { max-width: 100%; box-sizing: border-box; white-space: normal; }
+.titlebar .lede { overflow-wrap: anywhere; margin: .25rem 0 0; font-size: var(--fs-md); color: var(--text-2); }
 .sec .note { font-size: var(--fs-sm); color: var(--text-2); }
 
 /* -- overview: needs attention ----------------------------------------------- */
@@ -443,6 +415,7 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
 .attn li:last-child { border-bottom: 1px solid var(--border); }
 .attn .what { flex: 1 1 280px; min-width: 0; display: flex; align-items: baseline; gap: .65rem; }
 .attn .what .dot { align-self: center; }
+.attn .what > div { min-width: 0; overflow-wrap: anywhere; }
 .attn .what b { font-weight: 600; }
 .attn .what span { color: var(--text-2); }
 .attn .what .tag { margin: 0 .5rem 0 0; }
@@ -753,7 +726,7 @@ details.json pre { margin-top: .5rem; }
 .jobs .c-act form + form { margin-left: .35rem; }
 .jobs .c-act button.icon { padding: .35rem .5rem; color: var(--text-2); }
 .jobs .c-act button.icon:hover { color: var(--danger); background: var(--danger-bg); }
-.filter-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .1rem .3rem .1rem .55rem; border-radius: var(--radius-sm);
+.filter-chip { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; padding: .1rem .3rem .1rem .55rem; border-radius: var(--radius-sm);
                background: var(--surface-2); color: var(--text); font-size: var(--fs-sm); }
 .filter-chip:hover { text-decoration: none; background: var(--surface-3); }
 /* Job lists: search, one menu per filter, row checkboxes and the bulk actions. */

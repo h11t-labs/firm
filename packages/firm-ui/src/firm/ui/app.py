@@ -327,7 +327,9 @@ class _Handler:
         is restricted to a same-site relative path — that closes off using it as an open redirect
         (``//host`` and ``/\\host`` are both protocol-relative to a browser)."""
         return_to = fields.get("return", [""])[0]
-        if not return_to.startswith("/") or return_to[:2] in ("//", "/\\"):
+        # Browsers drop tabs and newlines from a URL, which could turn "/<tab>/host" into "//host".
+        unsafe = any(ord(char) < 0x20 for char in return_to)
+        if unsafe or not return_to.startswith("/") or return_to[:2] in ("//", "/\\"):
             return self.urls.path("/")
         return return_to
 
@@ -338,6 +340,14 @@ class _Handler:
         if fields.get("return"):
             return self._return_to(fields)
         return self.urls.path("/queue")
+
+    def _jobs_return(self, form: bytes | dict[str, list[str]]) -> str:
+        """Where a job action goes back to: the filtered list that sent it when it says so, else
+        the failed jobs."""
+        fields = parse_qs(form.decode("utf-8")) if isinstance(form, bytes) else form
+        if fields.get("return"):
+            return self._return_to(fields)
+        return self.urls.path("/jobs?state=failed")
 
     def _set_refresh(self, fields: dict[str, list[str]]) -> UIResponse:
         """Handle a refresh-control POST: validate, set the one cookie every page reads, and
@@ -464,13 +474,13 @@ class _Handler:
                 if job_id is None:
                     return self._not_found()
                 actions.retry(dash.queue, job_id)
-                return _redirect(self.urls.path("/jobs?state=failed"))
+                return _redirect(self._jobs_return(body))
             if (m := re.fullmatch(r"/job/(\d+)/discard", path)) and dash.queue is not None:
                 job_id = _parse_id(m.group(1))
                 if job_id is None:
                     return self._not_found()
                 actions.discard(dash.queue, job_id)
-                return _redirect(self.urls.path("/jobs?state=failed"))
+                return _redirect(self._jobs_return(body))
             if path in ("/jobs/retry", "/jobs/discard") and dash.queue is not None:
                 return self._bulk_jobs(path.rsplit("/", 1)[1], parse_qs(body.decode("utf-8")))
             if path == "/failed/retry-all" and dash.queue is not None:
@@ -584,52 +594,48 @@ class _Handler:
     def _home(self) -> UIResponse:
         dash = self.dash
         now = now_utc()
-        queue = cache = channel = None
-        if dash.queue is not None:
-            with dash.queue.engine.connect() as conn:
-                queue = {
-                    "counts": queue_queries.state_counts(conn),
-                    "queue_rows": queue_queries.queue_rows(conn, now),
-                    "processes": queue_queries.processes(conn, now),
-                    "backend": render.backend_label(dash.queue.engine.dialect.name),
-                }
-        if dash.cache is not None:
-            with dash.cache.connect() as conn:
-                cache = {
-                    **cache_queries.cache_stats(conn),
-                    "largest": cache_queries.cache_entries(
-                        conn, limit=render.CACHE_SPACE_SAMPLE, sort="size"
-                    ),
-                    "oldest": cache_queries.cache_oldest_created_at(conn),
-                    "backend": render.backend_label(dash.cache.dialect.name),
-                }
-        if dash.channel is not None:
-            with dash.channel.connect() as conn:
-                channel = {
-                    **channel_queries.channel_stats(conn),
-                    "last_at": channel_queries.channel_last_message_at(conn),
-                    "hourly": channel_queries.channel_hourly(conn, now.replace(microsecond=0)),
-                    "backend": render.backend_label(dash.channel.dialect.name),
-                }
+        parts: dict[str, dict[str, Any] | None] = {}
+        unreadable: list[str] = []
+        # A part that cannot be read becomes an attention line: this page reports trouble, so it
+        # must not be what breaks. The key is the part's page, which the line links to.
+        readers: list[tuple[str, bool, Callable[[datetime], dict[str, Any]]]] = [
+            ("queue", dash.queue is not None, self._home_queue),
+            ("cache", dash.cache is not None, self._home_cache),
+            ("channels", dash.channel is not None, self._home_channel),
+        ]
+        for part, on, read in readers:
+            try:
+                parts[part] = read(now) if on else None
+            except Exception as exc:
+                traceback.print_exception(exc, file=sys.stderr)
+                parts[part] = None
+                unreadable.append(part)
         logs = []
         for source in dash.audit_sources():
-            with self._audit_source(source) as (conn, queries):
-                logs.append(
-                    {
-                        "label": source.label,
-                        "tag": render.audit_source_tag(source),
-                        "base": source.base,
-                        "stats": queries.audit_stats(conn),
-                        "integrity": self._integrity(conn, queries),
-                    }
-                )
+            stats = integrity = None
+            try:
+                with self._audit_source(source) as (conn, queries):
+                    stats, integrity = queries.audit_stats(conn), self._integrity(conn, queries)
+            except Exception as exc:
+                traceback.print_exception(exc, file=sys.stderr)
+                stats = integrity = None
+            logs.append(
+                {
+                    "label": source.label,
+                    "tag": render.audit_source_tag(source),
+                    "base": source.base,
+                    "stats": stats,
+                    "integrity": integrity,
+                }
+            )
         body = render.home_page(
             dash.parts,
-            queue=queue,
-            cache=cache,
-            channel=channel,
+            queue=parts["queue"],
+            cache=parts["cache"],
+            channel=parts["channels"],
             audit=logs,
             archive=dash.audit_archive is not None,
+            unreadable=unreadable,
             system=self._system(),
             refresh=self._refresh_seconds(),
             request_path=self.request.full_path,
@@ -637,6 +643,41 @@ class _Handler:
             urls=self.urls,
         )
         return _html(body)
+
+    def _home_queue(self, now: datetime) -> dict[str, Any]:
+        assert self.dash.queue is not None
+        engine = self.dash.queue.engine
+        with engine.connect() as conn:
+            return {
+                "counts": queue_queries.state_counts(conn),
+                "queue_rows": queue_queries.queue_rows(conn, now),
+                "processes": queue_queries.processes(conn, now),
+                "backend": render.backend_label(engine.dialect.name),
+            }
+
+    def _home_cache(self, now: datetime) -> dict[str, Any]:
+        engine = self.dash.cache
+        assert engine is not None
+        with engine.connect() as conn:
+            return {
+                **cache_queries.cache_stats(conn),
+                "largest": cache_queries.cache_entries(
+                    conn, limit=render.CACHE_SPACE_SAMPLE, sort="size"
+                ),
+                "oldest": cache_queries.cache_oldest_created_at(conn),
+                "backend": render.backend_label(engine.dialect.name),
+            }
+
+    def _home_channel(self, now: datetime) -> dict[str, Any]:
+        engine = self.dash.channel
+        assert engine is not None
+        with engine.connect() as conn:
+            return {
+                **channel_queries.channel_stats(conn),
+                "last_at": channel_queries.channel_last_message_at(conn),
+                "hourly": channel_queries.channel_hourly(conn, now.replace(microsecond=0)),
+                "backend": render.backend_label(engine.dialect.name),
+            }
 
     def _system(self) -> dict[str, Any]:
         """How this dashboard and the parts it reads are set up, for the overview's *System*
@@ -650,10 +691,16 @@ class _Handler:
         def database(engine: Engine, part: str, package: str, table: str) -> None:
             # Parts that share a database share an entry, though each holds its own engine.
             key = engine.url.render_as_string(hide_password=True)
-            with engine.connect() as conn:  # connecting also lets the dialect read the version
-                revision = schema_revision(
-                    conn, migrations_package=f"{package}.migrations", version_table=table
-                )
+            revision: dict[str, Any] = {"state": "unreadable", "stamped": None, "head": None}
+            try:
+                with engine.connect() as conn:  # connecting also lets the dialect read the version
+                    revision = vars(
+                        schema_revision(
+                            conn, migrations_package=f"{package}.migrations", version_table=table
+                        )
+                    )
+            except Exception as exc:
+                traceback.print_exception(exc, file=sys.stderr)
             entry = databases.setdefault(
                 key,
                 {
@@ -666,7 +713,7 @@ class _Handler:
             )
             entry["parts"].append(part)
             module = package.removeprefix("firm.")
-            schemas.append({"part": part, "module": module, **vars(revision)})
+            schemas.append({"part": part, "module": module, **revision})
 
         if dash.queue is not None:
             database(dash.queue.engine, "queue", "firm.queue", queue_schema.VERSION_TABLE)
@@ -744,6 +791,8 @@ class _Handler:
         queue = filters["queue"]
         narrowed = any(value for key, value in filters.items() if key != "queue")
         with dash.queue.engine.connect() as conn:
+            # Read before the list, so the mark never covers a failure the page does not count.
+            failed_upto = queue_queries.newest_failure(conn) if state == "failed" else None
             # The state sub-nav keeps counting within the queue, as it always has.
             counts = queue_queries.state_counts(conn, queue=queue)
             all_total = counts.get(state, 0)
@@ -801,6 +850,7 @@ class _Handler:
                 queue_menu=queue_menu,
                 class_menu=class_menu,
                 error_menu=error_menu,
+                failed_upto=failed_upto,
                 backend=render.backend_label(dash.queue.dialect.name),
                 refresh=self._refresh_seconds(),
                 request_path=self.request.full_path,
@@ -813,12 +863,13 @@ class _Handler:
         """Retry or discard failed jobs from a list's bulk form: the ticked rows (``scope``
         ``selected``) or every job the list's filters match (``matching``). Every write goes
         through the queue's own one-job functions; the ids come from the queue's read queries,
-        so only jobs that are failed right now are touched."""
+        so only jobs that are failed right now are touched. ``matching`` leaves alone what failed
+        after the form was drawn (its ``failed_upto`` mark)."""
         runtime = self.dash.queue
         assert runtime is not None
         if fields.get("state", [""])[0] != "failed":
             return self.error("Bulk actions apply to failed jobs only.", 400)
-        act = actions.retry if action == "retry" else actions.discard
+        act = actions.retry if action == "retry" else actions.discard_failed
         scope = fields.get("scope", ["selected"])[0]
         if scope == "selected":
             selected = {
@@ -836,6 +887,12 @@ class _Handler:
             # Never let a lost filter widen "all matching" into every failed job.
             if not any(filters.values()):
                 return self.error("Choose a filter before acting on all matching jobs.", 400)
+            # Stop at the newest failure the form was drawn with: what failed since was not seen.
+            raw = fields.get("failed_upto", [""])[0]
+            upto = _parse_id(raw) if re.fullmatch(r"[0-9]+", raw) else None
+            if upto is None:
+                with runtime.engine.connect() as conn:
+                    upto = queue_queries.newest_failure(conn)
             after = 0
             while True:
                 with runtime.engine.connect() as conn:
@@ -847,6 +904,7 @@ class _Handler:
                         exception=filters["exception"],
                         search=filters["search"],
                         after=after,
+                        failed_upto=upto,
                     )
                 if not ids:
                     break
@@ -855,8 +913,7 @@ class _Handler:
                 after = ids[-1]
         else:
             return self.error("Unknown bulk scope.", 400)
-        fallback = {"return": [self.urls.path("/jobs?state=failed")]}
-        return _redirect(self._return_to(fields if "return" in fields else fallback))
+        return _redirect(self._jobs_return(fields))
 
     def _job(self, job_id: int, queue: str | None) -> UIResponse:
         dash = self.dash
@@ -1294,6 +1351,8 @@ _MAX_ID = 2**63 - 1  # BIGINT PKs; a longer digit run can't be a row id
 def _parse_id(raw: str) -> int | None:
     """Parse a route id; None for values no BIGINT column can hold (-> 404, not a DBAPI
     error surfacing as a 500)."""
+    if len(raw) > 40:  # int() itself refuses thousands of digits with a ValueError
+        return None
     value = int(raw)
     return value if value <= _MAX_ID else None
 

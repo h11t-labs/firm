@@ -15,8 +15,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   jobs, the exception class named in the traceback (`exception_matches`, a portable substring
   test; a chained traceback also matches its earlier exceptions). `job_ids` walks matches by id
   for bulk actions. `job_groups` counts a state's jobs per queue or class, and
-  `failed_exceptions` lists the exception classes of recent failures with exact counts
-  (`exception_name` reads one traceback). `jobs_by_state` now delegates to `filtered_jobs`.
+  `failed_exceptions` lists the exception classes of recent failures, with exact counts up to
+  its `sample` of 200 failures and `None` past it (`exception_line` and `exception_name` read one
+  traceback). `job_ids(failed_upto=newest_failure(conn))` leaves out what fails later. `jobs_by_state` now delegates to `filtered_jobs`.
+- `maintenance.discard_job(..., only_failed=True)` refuses a job that is not failed any more.
 - `queries.jobs_per_hour(conn, now, hours=24)`: jobs finished and failed in each of the last
   hours, as range counts over `jobs.finished_at` and `failed_executions.created_at`.
 

@@ -294,10 +294,12 @@ def job_ids(
     search: str | None = None,
     among: Collection[int] | None = None,
     after: int = 0,
+    failed_upto: int | None = None,
     limit: int = 500,
 ) -> list[int]:
     """Ids of jobs in ``state`` matching the :func:`filtered_jobs` filters, ascending and above
-    ``after``, at most ``limit`` of them; ``among`` further restricts them to the given ids.
+    ``after``, at most ``limit`` of them; ``among`` further restricts them to the given ids, and
+    ``failed_upto`` (failed jobs only) to failures recorded up to :func:`newest_failure`'s mark.
 
     Built for bulk actions: walk the matches by passing the last id back as ``after``, so jobs
     an action leaves in place (a discard refused for a running job) are never revisited."""
@@ -313,7 +315,17 @@ def job_ids(
     ).where(_jobs.c.id > after)
     if among is not None:
         stmt = stmt.where(_jobs.c.id.in_(list(among)))
+    if failed_upto is not None:
+        if state != "failed":
+            raise ValueError("failed_upto applies to failed jobs only")
+        stmt = stmt.where(_failed.c.id <= failed_upto)
     return [row[0] for row in conn.execute(stmt.order_by(_jobs.c.id).limit(limit))]
+
+
+def newest_failure(conn: Connection) -> int:
+    """A mark for the failures recorded so far (0 with none): pass it to :func:`job_ids` as
+    ``failed_upto`` so a bulk action leaves alone what fails after the operator looked."""
+    return conn.execute(select(func.max(_failed.c.id))).scalar() or 0
 
 
 def job_groups(
@@ -353,14 +365,32 @@ def job_groups(
 _EXCEPTION_LINE = re.compile(r"(?P<name>(?:[A-Za-z_]\w*\.)*[A-Z]\w*)(?:: (?P<message>.*))?")
 
 
-def exception_name(error: str | None) -> str | None:
-    """The bare class name of the exception a recorded traceback ends with (``GatewayTimeout``
-    for ``app.errors.GatewayTimeout: ...``), or ``None`` when no unindented line looks like one."""
-    for line in reversed((error or "").splitlines()):
+def exception_line(error: str | None) -> dict[str, str] | None:
+    """The exception a recorded traceback ends with, as ``{"name", "message", "line"}``: the bare
+    class name (``GatewayTimeout`` for ``app.errors.GatewayTimeout: ...``), the rest of that line
+    and the whole line. ``None`` when no unindented line looks like one.
+
+    Reads the first such line after the last ``Traceback`` header: a chained traceback ends with
+    the exception that was raised last, and a multi-line message may hold lines that look like an
+    exception themselves (PostgreSQL's ``DETAIL:  Key (id)=(1) already exists.``)."""
+    lines = (error or "").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("Traceback (most recent")]
+    for line in lines[starts[-1] + 1 if starts else 0 :]:
         match = _EXCEPTION_LINE.fullmatch(line.rstrip())
         if match is not None:
-            return match["name"].rsplit(".", 1)[-1]
+            return {
+                "name": match["name"].rsplit(".", 1)[-1],
+                "message": match["message"] or "",
+                "line": line.rstrip(),
+            }
     return None
+
+
+def exception_name(error: str | None) -> str | None:
+    """The bare class name of the exception a recorded traceback ends with (``GatewayTimeout``
+    for ``app.errors.GatewayTimeout: ...``), or ``None``; see :func:`exception_line`."""
+    found = exception_line(error)
+    return found["name"] if found else None
 
 
 def failed_exceptions(
@@ -377,8 +407,9 @@ def failed_exceptions(
 
     The names come from the ``sample`` newest failed jobs (tracebacks are read and parsed with
     :func:`exception_name`, so older, rarer errors may be missing); at most ``limit`` are kept.
-    Each count is then exact: one pass counts every failed job :func:`exception_matches` the
-    name, i.e. what filtering by it yields. The other filters narrow both steps."""
+    With no more than ``sample`` failed jobs each count is exact: what filtering by
+    :func:`exception_matches` yields. With more it is ``None``, since counting would search every
+    traceback in the table, on a page that refreshes. The other filters narrow both steps."""
     _check_window(sample, 0)
     _check_window(limit, 0)
     filters = {"queue": queue, "class_name": class_name, "exception": None, "search": search}
@@ -386,12 +417,15 @@ def failed_exceptions(
         _failed.c.job_id.desc()
     )
     seen: dict[str, int] = {}
-    for (error,) in conn.execute(recent.limit(sample)):
+    errors = [error for (error,) in conn.execute(recent.limit(sample + 1))]
+    for error in errors[:sample]:
         if (name := exception_name(error)) is not None:
             seen[name] = seen.get(name, 0) + 1
     names = sorted(seen, key=lambda name: (-seen[name], name))[:limit]
     if not names:
         return []
+    if len(errors) > sample:
+        return [{"name": name, "count": None} for name in names]
     counts = [
         func.coalesce(func.sum(case((exception_matches(name), 1), else_=0)), 0) for name in names
     ]

@@ -4,7 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {%- if refresh %}
+{%- if bulk is defined and bulk %}
+{# A page with row checkboxes: reloading would clear them, so wait while any is ticked or a filter
+   menu is open. Without JavaScript it reloads like every other page. #}
+<noscript><meta http-equiv="refresh" content="{{ refresh }}"></noscript>
+<script>setInterval(function () { if (!document.querySelector(".c-sel input:checked, details.facet[open]")) location.reload(); }, {{ refresh }} * 1000);</script>
+{%- else %}
 <meta http-equiv="refresh" content="{{ refresh }}">
+{%- endif %}
 {%- endif %}
 <link rel="icon" href="{{ favicon }}">
 <link rel="stylesheet" href="{{ urls.static }}">
