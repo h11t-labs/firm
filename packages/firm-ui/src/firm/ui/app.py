@@ -439,6 +439,9 @@ class _Handler:
         if not self._origin_ok():
             return self.error("Cross-origin POST rejected (CSRF guard).", 403)
         try:
+            if path == "/s3/queue/clear" and dash.queue_s3 is not None:
+                dash.queue_s3.clear()
+                return _redirect(self.urls.path("/s3/queue"))
             if path in ("/s3/queue/pause", "/s3/queue/resume") and dash.queue_s3 is not None:
                 dash.queue_s3.set_paused(path.endswith("/pause"))
                 return _redirect(self.urls.path("/s3/queue"))
@@ -568,6 +571,10 @@ class _Handler:
         source = sources.get(kind)
         if source is None:
             return self._not_found()
+        queue = self.dash.queue_s3 if kind == "queue" else None
+        status = self.request.params.get("state", [""])[0] if queue else ""
+        if queue and status and status not in queue.states:
+            return self.error("Invalid job state.", 400)
         if cursor and not re.fullmatch(
             "[1-9][0-9]{0,18}" if kind == "queue" else "[a-f0-9]{64}", cursor
         ):
@@ -582,7 +589,12 @@ class _Handler:
                 retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
                 summary=source.summary() if totals else None,
                 limits=(getattr(source, "max_entries", None), getattr(source, "max_size", None)),
-                page=source.inspect_page(cursor),
+                page=queue.inspect_page(cursor, status=status)
+                if queue
+                else source.inspect_page(cursor),
+                states=queue.states if queue else (),
+                selected_state=status,
+                workers=queue.workers() if queue else {},
                 publishers=self.dash.queue_s3.publisher_status()
                 if kind == "queue" and self.dash.queue_s3
                 else {},
@@ -593,7 +605,7 @@ class _Handler:
                 if kind == "queue" and self.dash.queue_s3
                 else {},
                 cursor=cursor,
-                refresh=0 if totals else self._refresh_seconds("s3"),
+                refresh=0 if totals or status else self._refresh_seconds("s3"),
                 request_path=self.request.full_path,
                 theme=self._theme(),
                 urls=self.urls,
