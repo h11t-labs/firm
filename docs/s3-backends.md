@@ -58,7 +58,12 @@ checks that the node sees an independent probe overwritten during the outage.
 A stale probe triggers a warning and a bounded wait. The application assertions
 run once. Cluster health alone is insufficient evidence of visibility. The probe
 is a test diagnostic and cannot guarantee freshness of unrelated keys.
-This does not exercise host or network failure.
+In [a MinIO failover run](https://github.com/h11t-labs/firm/actions/runs/50898105157/job/157111252747)
+the restarted endpoint returned counter 1 after the survivor verified 2, even
+after the probe had caught up. This is a stale read, with no evidence yet of
+permanent loss. Keep recovering nodes out of application traffic until the
+provider can guarantee current reads and conditional writes across keys.
+This test does not exercise host or network failure.
 Weekly runs repeat concurrent producer cycles for five
 minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
 endpoint and SDK credentials as described in [testing](testing-and-contributing.md)

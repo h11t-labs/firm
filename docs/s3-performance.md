@@ -90,12 +90,13 @@ The default auto-trim setting can add reads and writes to older pages.
 
 | Operation | LIST | GET | PUT | Local time |
 |---|---:|---:|---:|---:|
-| Publish individually | 1,000,000 | 1,007,812 | 1,000,000 | 41.27 s |
-| Dashboard, one topic | 2 | 1 | 0 | 0.48 ms |
-| Deliver all messages | 0 | 7,813 | 0 | — |
-| Idle poll | 0 | 1 | 0 | — |
-| Trim all messages | 9 | 7,813 | 7,813 | 207 ms |
+| Publish individually | 1,000,000 | 1,007,812 | 1,000,000 | 209.66 s |
+| Dashboard, one topic | 2 | 1 | 0 | 18.89 ms |
+| Deliver all messages | 0 | 7,813 | 0 | 3.44 s |
+| Idle poll | 0 | 1 | 0 | 0.065 ms |
+| Trim all messages | 9 | 7,813 | 7,813 | 1.16 s |
 
+This table uses the same offline rerun under concurrent test load.
 Publishing these short messages rewrote about 3.23 GB of page bodies. Catch-up
 read 49.5 MB. Message size and how often the listener polls affect these totals.
 
