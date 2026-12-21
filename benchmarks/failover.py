@@ -1,35 +1,20 @@
 """Cross-node reads before and after the fourth disposable MinIO process rejoins."""
 
+import json
 import os
 import sys
-import time
 from contextlib import closing
+from pathlib import Path
 
 import boto3
 
+from firm._core.s3.rejoin import differences, snapshot, wait_ready
 from firm.audit import AuditLog, S3Storage
 from firm.cache import S3Cache
 from firm.channel import S3Channel
 from firm.queue import S3Queue, job
 
 from .workloads import require
-
-
-def _wait_for_rejoin(endpoint: str, bucket: str) -> None:
-    """Check a separate overwritten object before routing Firm traffic to this node."""
-    start = time.monotonic()
-    with closing(boto3.client("s3", endpoint_url=endpoint)) as client:
-        for attempt in range(60):
-            with closing(client.get_object(Bucket=bucket, Key="rejoin-probe")["Body"]) as body:
-                observed = body.read()
-            if observed == b"degraded":
-                print(f"Rejoin probe visible after {time.monotonic() - start:.3f}s")
-                return
-            require(observed == b"seed", f"unexpected probe value {observed!r}")
-            if not attempt:
-                print("::warning::MinIO reported cluster health before seeing the new probe")
-            time.sleep(0.5)
-    raise AssertionError("MinIO served a stale probe throughout rejoin")
 
 
 def main(phase: str) -> None:
@@ -44,8 +29,12 @@ def main(phase: str) -> None:
             client.put_bucket_versioning(
                 Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
             )
+    checkpoint = Path(os.environ["FIRM_REJOIN_CHECKPOINT"])
     if phase == "rejoined":
-        _wait_for_rejoin(endpoint, bucket)
+        with closing(boto3.client("s3", endpoint_url=endpoint)) as client:
+            expected_versions = json.loads(checkpoint.read_text())
+            elapsed = wait_ready(client, bucket, "", expected_versions)
+            print(f"Rejoined after {elapsed:.2f}s across {len(expected_versions)} keys")
     seen: list[str] = []
 
     @job()
@@ -78,8 +67,11 @@ def main(phase: str) -> None:
             queue.enqueue(process, phase)
             log.record(phase)
             require(cache.get("n") == (1 if phase == "seed" else 2), "writer counter mismatch")
-            with closing(boto3.client("s3", endpoint_url=endpoint)) as client:
-                client.put_object(Bucket=bucket, Key="rejoin-probe", Body=phase.encode())
+    if phase == "degraded":
+        with closing(boto3.client("s3", endpoint_url=endpoint)) as client:
+            versions = snapshot(client, bucket, "")
+            require(not differences(client, bucket, "", versions), "survivor inconsistent")
+            checkpoint.write_text(json.dumps(versions))
     print(f"Verified MinIO {phase} at {endpoint}")
 
 
