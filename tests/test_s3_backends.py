@@ -21,6 +21,28 @@ def client():
     return MemoryS3()
 
 
+@pytest.mark.parametrize("backend", [S3Queue, S3Channel, S3Cache, "audit"])
+def test_alpha_warning_only_on_first_primary_s3_use(client, backend, monkeypatch):
+    from uuid import uuid4
+
+    from firm._core import s3
+    from firm._core.s3.objects import ObjectStore
+    from firm.audit import S3Storage
+    from firm.audit.archive.store import Archive
+
+    monkeypatch.setattr(s3, "_warned_pid", None)
+    with pytest.warns(RuntimeWarning, match="alpha.*production") as caught:
+        Archive(ObjectStore("b", prefix="archive", client=client))
+        assert not caught
+        if backend == "audit":
+            S3Storage("b", client=client, log_id=str(uuid4())).close()
+        else:
+            backend("b", client=client).close()
+        assert len(caught) == 1
+        S3Cache("b", client=client).close()
+        assert len(caught) == 1
+
+
 def test_cache_methods_and_isolation(client):
     with S3Cache("b", client=client) as cache, S3Cache("b", client=client, prefix="other") as other:
         assert cache.set("a", None, unless_exist=True)

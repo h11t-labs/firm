@@ -4,6 +4,9 @@
 > Use these backends for pilots. APIs and object layouts may change. Test recovery
 > and sustained load on your S3 provider before relying on them for critical work.
 > SQL backends and archive-only destinations are outside this designation.
+>
+> Firm emits a `RuntimeWarning` when the process first opens a primary S3 backend
+> in any environment. Imports and archive-only use do not trigger it.
 
 The adapters use an existing bucket without a database or local volume.
 Install only the modules you need. Each extra supplies the optional S3 client.
