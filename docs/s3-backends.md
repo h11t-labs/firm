@@ -105,6 +105,9 @@ remain independent of heartbeat status. One-shot calls have no persistent regist
 
 Use `queue.drain(limit=100)` or `firm-queue s3 --bucket my-bucket drain --import myapp.jobs`
 to drain ready jobs. Continuous `work` accepts `--threads` and `--polling-interval`.
+Both commands accept `--queues urgent,default` for explicitly ordered queue names.
+This overrides the group name. S3 does not expand SQL queue wildcards. Use
+`retry-all` to requeue failed jobs across all pages, preserving active claims.
 Use `jobs --state failed` or the dashboard filter for ready, scheduled, claimed,
 blocked, failed or finished jobs. Filters may scan all pages. Failed attempts expose
 only the exception class. The dashboard hides arguments, error messages and results.
@@ -165,7 +168,11 @@ The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by defau
 CLI `stats` returns the same metadata as JSON.
 Choose **Calculate totals** or CLI `summary` for an explicit full namespace scan.
 Totals are observations across multiple objects and may move during concurrent writes.
-The totals page disables automatic refresh. Pass the next cursor to `stats --cursor`.
+The totals page disables automatic refresh. It also shows up to 25 recent cache
+entries or the 25 busiest channels and most recent messages, all from the same
+scan. These views display hashes, timestamps and sizes, never raw payloads.
+Use `cache.overview(limit=25)` and `channel.overview(limit=25)` for the same
+summaries. The normal queue view loads worker presence only on request. Pass the next cursor to `stats --cursor`.
 Queue views read only metadata. Cache and channel views fetch one object per
 displayed key or topic, showing hashed identifiers and omitting payloads.
 A topic sequence is a high-water mark with possible gaps. Message counts cover
