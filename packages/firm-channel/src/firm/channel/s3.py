@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import heapq
 import math
 import threading
 from base64 import b64decode, b64encode
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import chain
 from typing import Any
 
 from .._core.clock import now_utc
@@ -40,7 +42,7 @@ class S3Channel(Paged):
         polling_interval: float = 1.0,
         auto_trim: bool = True,
         trim_batch_size: int | None = None,
-        on_error: Callable[[BaseException], None] = default_on_error,
+        on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
         if not (0 < polling_interval < math.inf and 0 <= message_retention < math.inf):
             raise ValueError("invalid polling interval or retention")
@@ -61,7 +63,8 @@ class S3Channel(Paged):
         self.auto_trim = auto_trim
         self._lock = threading.Lock()
         self._subscriptions: dict[str, list[_Subscription]] = {}
-        self._listener = _Listener(self, polling_interval, on_error)
+        self.on_error = on_error if on_error is not None else default_on_error
+        self._listener = _Listener(self, polling_interval, self.on_error)
         self._started = False
         self._closed = False
 
@@ -115,14 +118,46 @@ class S3Channel(Paged):
         return removed
 
     def summary(self) -> dict[str, int]:
+        return self.overview(0)["summary"]
+
+    def overview(self, limit: int = 25) -> Document:
+        """One explicit namespace scan, retaining only bounded metadata samples."""
+        if not 0 <= limit <= 100:
+            raise ValueError("invalid overview limit")
         topics = messages = size = 0
+        recent: list[tuple[str, str, int, int]] = []
+        top: list[tuple[int, str, str]] = []
         for key in self.store.iter_keys(self.root):
             topics += 1
-            for page, _ in self._pages(key):
-                rows = self._read(page)[0].get("messages", [])
-                messages += len(rows)
-                size += sum(len(b64decode(r[2])) for r in rows)
-        return {"topics": topics, "messages": messages, "payload_bytes": size}
+            name = key.removeprefix(self.root)
+            count = 0
+            last = ""
+            pages = self.store.iter_objects(self._prefix(key), skip_empty=True)
+            for page, _ in chain([(key, None)], pages):
+                for ident, stamp, data in self._read(page)[0].get("messages", []):
+                    length = len(b64decode(data))
+                    last = max(last, stamp)
+                    size += length
+                    count += 1
+                    heapq.heappush(recent, (stamp, name, ident, length))
+                    if len(recent) > limit:
+                        heapq.heappop(recent)
+            if count:
+                messages += count
+                heapq.heappush(top, (count, name, last))
+                if len(top) > limit:
+                    heapq.heappop(top)
+        return {
+            "summary": {"topics": topics, "messages": messages, "payload_bytes": size},
+            "top": [
+                {"messages": n, "topic": name, "last_at": stamp}
+                for n, name, stamp in sorted(top, reverse=True)
+            ],
+            "recent": [
+                {"created": stamp, "topic": name, "sequence": ident, "bytes": length}
+                for stamp, name, ident, length in sorted(recent, reverse=True)
+            ],
+        }
 
     def broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
         data = b64encode(payload.encode() if isinstance(payload, str) else payload).decode()
