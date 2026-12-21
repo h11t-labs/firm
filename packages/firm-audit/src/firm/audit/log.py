@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from functools import lru_cache
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from sqlalchemy import Connection, Engine
 
@@ -32,6 +32,19 @@ AnchorCallback = Callable[[str, int | None, int, str, datetime], None]
 #: The integrity-alert callback's signature: one :class:`~firm.audit.verify.IntegrityAlert` per
 #: verify run that detected tampering (critical) or a warning. Defaults to a one-line stderr sink.
 FindingCallback = Callable[[IntegrityAlert], None]
+
+
+class _QueryFilters(TypedDict, total=False):
+    subject: Reference
+    actor: Reference
+    related_to: Reference
+    subject_type: str | None
+    subject_id: Any
+    actor_type: str | None
+    actor_id: Any
+    action: str | None
+    correlation_id: str | None
+    archived: bool | None
 
 
 @lru_cache(maxsize=8)
@@ -297,6 +310,57 @@ class AuditLog:
         from .storage.s3.outbox import flush
 
         return flush(engine, self, limit=limit)
+
+    @contextmanager
+    def _query_source(self) -> Generator[tuple[Any, Any]]:
+        from . import queries
+        from .storage.s3 import S3Storage
+        from .storage.s3 import queries as s3_queries
+
+        if isinstance(self.storage, S3Storage):
+            yield s3_queries, self
+        elif isinstance(self.storage, SqlStorage):
+            with self.engine.connect() as conn:
+                yield queries, conn
+        else:
+            raise TypeError("search requires a SQL or S3 audit adapter")
+
+    def stats(self) -> dict[str, Any]:
+        """Event count, distinct actions and latest timestamp for this log."""
+        with self._query_source() as (queries, source):
+            return queries.audit_stats(source)
+
+    def count(self, **filters: Unpack[_QueryFilters]) -> int:
+        """Count a search selection across all pages."""
+        with self._query_source() as (queries, source):
+            return queries.audit_count(source, **filters)
+
+    def search(
+        self,
+        *,
+        sort: str = "created_at",
+        dir: str = "desc",
+        limit: int = 25,
+        offset: int = 0,
+        include_archive: bool = False,
+        **filters: Unpack[_QueryFilters],
+    ) -> list[dict[str, Any]]:
+        """Search a stable page using the dashboard's filters and ordering."""
+        with self._query_source() as (queries, source):
+            return queries.audit_search(
+                source,
+                sort=sort,
+                dir=dir,
+                limit=limit,
+                offset=offset,
+                include_archive=include_archive,
+                **filters,
+            )
+
+    def detail(self, event_id: int, *, include_archive: bool = False) -> dict[str, Any] | None:
+        """Fetch a numeric event with its integrity and optional archive metadata."""
+        with self._query_source() as (queries, source):
+            return queries.audit_detail(source, event_id, include_archive=include_archive)
 
     def history(
         self,

@@ -70,7 +70,7 @@ Notes:
 
 ## Shared functional contracts
 
-The same 74 cases exercise SQLite and MemoryS3 by default. Set
+The same 94 cases exercise SQLite and MemoryS3 by default. Set
 `FIRM_TEST_PG_URL`, `FIRM_TEST_MYSQL_URL` or `FIRM_TEST_S3_BUCKET` to add
 PostgreSQL, MySQL or an S3 provider. Use isolated test databases only.
 The fixtures recreate the tested module's tables and remove versions under a
@@ -80,7 +80,7 @@ unique test prefix. Follow the RustFS setup below before using a live bucket.
 |---|---:|---|
 | Cache | 28 | Reads, writes, misses, counters, multi-key operations, eviction and encryption |
 | Channels | 14 | Delivery, ordering, subscription boundaries, binary messages and trim limits |
-| Audit | 23 | History, filters, replay, ownership, sealing, archive and pruning |
+| Audit | 43 | History, search, pagination, sorting, grouped replay, ownership, sealing, archive and pruning |
 | Queue | 9 | Priority, pause, scheduling, retries, cron, groups, drain, clear and async execution |
 
 ```bash
