@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- S3 reads can reuse supplied bytes after a conditional GET returns 304.
+
 - Pollers accept a non-blocking stop request.
 
 ### Added

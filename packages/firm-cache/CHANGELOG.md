@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Optional local_cache_bytes bounds ETag-revalidated encoded S3 cache values.
+
 ### Fixed
 
 - Counter updates acquire an exclusive lock during initialization to avoid a MySQL lock upgrade deadlock under concurrent increments.

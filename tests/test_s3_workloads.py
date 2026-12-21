@@ -218,7 +218,9 @@ def test_channel_workload():
             assert b"Latest Page Messages" in dashboard(channel_s3=writer)
             assert client.count["GET"] == 1 and client.count["LIST"] == 2
         with client.measure("channel_catchup"):
-            assert reader._dispatch_new() == received == N
+            while received < N:
+                assert reader._dispatch_new() > 0
+            assert received == N
             assert client.count["GET"] == pages
 
         def poll_idle():
@@ -227,7 +229,7 @@ def test_channel_workload():
         latency("channel_idle_latency", poll_idle)
         with client.measure("channel_idle"):
             assert reader._dispatch_new() == 0
-            assert client.count["GET"] <= 1
+            assert client.count["GET"] <= 1 and not client.count["LIST"]
         with (
             patch("firm.channel.s3.now_utc", return_value=now_utc() + timedelta(days=2)),
             client.measure("channel_trim"),

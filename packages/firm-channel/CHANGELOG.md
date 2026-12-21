@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- S3 listeners follow sealed pages from the subscriber cursor without listing topic history.
+
 - Auto-trim can reach all sealed S3 pages, including those past page 128.
 
 ### Added

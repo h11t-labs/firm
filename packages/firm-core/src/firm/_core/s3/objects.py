@@ -213,12 +213,17 @@ class ObjectStore:
                 return
             after = objects[-1][0]
 
-    def read_tagged(self, key: str) -> tuple[bytes, str] | None:
-        """The current bytes and ETag (for a compare-and-swap), or ``None`` when absent."""
+    def read_tagged(
+        self, key: str, *, cached: tuple[bytes, str] | None = None
+    ) -> tuple[bytes, str] | None:
+        """Revalidate optional immutable bytes with the server on every read."""
         self._check_key(key)
+        condition = {"IfNoneMatch": cached[1]} if cached else {}
         try:
-            response = self.client.get_object(Bucket=self.bucket, Key=key)
+            response = self.client.get_object(Bucket=self.bucket, Key=key, **condition)
         except Exception as exc:
+            if cached and error_code(exc) in {"NotModified", "304"}:
+                return cached
             if error_code(exc) in {"NoSuchKey", "404"}:
                 return None
             raise

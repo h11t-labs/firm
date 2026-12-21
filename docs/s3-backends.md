@@ -76,6 +76,10 @@ and recovery without restarting healthy clients. Queue handlers must remain idem
 
 ## Cache
 
+Set `local_cache_bytes` to retain that many bytes of encoded S3 values per instance.
+The default is zero. Reads validate the ETag with a conditional GET. A 304 saves
+the transfer while still checking expiry locally. This does not save requests.
+
 ```python
 from firm.cache import S3Cache
 
@@ -113,6 +117,11 @@ with S3Channel("my-bucket", message_retention=300) as channel:
     channel.broadcast("updates", b"refresh")
     received.wait(5)
 ```
+
+Listeners read directly from the cursor page. A quiet subscription takes one
+GET per poll. A poll processes up to 64 pages per topic and wakes immediately
+if it hits the cap. Auto-trim samples an older page uniformly on each broadcast.
+Schedule explicit trim passes when expiry deadlines matter.
 
 Each subscription starts at the last committed sequence on that topic. A background
 listener polls each subscribed topic every second by default. Callbacks receive bytes
