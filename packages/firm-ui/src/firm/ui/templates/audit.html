@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% macro field(name, label) %}<label>{{ label }}<input type="text" name="{{ name }}" value="{{ filters.get(name, "") }}"></label>{% endmacro %}
 {% block content %}
-<h1>Audit</h1>
+<h1>Audit{% if source %} <span class="pill warn" title="S3 backend for pilot use">Alpha</span>{% endif %}</h1>
 {% if source %}<Source view={{ source }} />{% endif %}
 {% if integrity_view %}<Integrity view={{ integrity_view }} />{% endif %}
 <div class="cards">

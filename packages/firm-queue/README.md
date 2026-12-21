@@ -4,6 +4,8 @@ Database-backed background jobs for Python — a pure-Python port of Rails'
 [Solid Queue](https://github.com/rails/solid_queue). No Redis required: jobs live in your
 existing **SQLite**, **PostgreSQL**, or **MySQL/MariaDB** database.
 
+**S3 backend (alpha)** — Install `firm-queue[s3]` for pilots. See the [S3 guide](https://github.com/h11t-labs/firm/blob/main/docs/s3-backends.md).
+
 Part of [firm](https://github.com/h11t-labs/firm), a port of the Rails 8 Solid stack.
 
 ```bash

@@ -199,7 +199,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--audit-s3-bucket",
         default=os.getenv("FIRM_AUDIT_S3_BUCKET"),
-        help="Bucket of an S3 audit log; adds the S3 view to the audit tab "
+        help="Bucket of an S3 audit log (alpha); adds the S3 view to the audit tab "
         "(needs --audit-s3-log-id).",
     )
     parser.add_argument(
@@ -253,7 +253,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Prompt for a password, print a hash for FIRM_UI_PASSWORD_HASH, and exit.",
     )
     for module in ("queue", "cache", "channel"):
-        parser.add_argument(f"--{module}-s3-bucket")
+        parser.add_argument(f"--{module}-s3-bucket", help=f"S3 {module} backend (alpha)")
         parser.add_argument(f"--{module}-s3-prefix", default=f"firm-{module}")
     parser.add_argument("--queue-s3-name", default="default")
     parser.add_argument(

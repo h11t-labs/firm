@@ -8,7 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
-- Experimental `S3Cache` with per-key conditional writes, expiry and counters.
+- Alpha `S3Cache` with per-key conditional writes, expiry and counters.
 
 ## [1.2.0] - 2026-12-03
 
