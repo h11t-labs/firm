@@ -330,3 +330,62 @@ def test_multi_queue_cli_drain_respects_explicit_order():
         )
         assert result.exit_code == 0, result.exception
         assert seen == ["audit", "mail"]
+
+
+def test_mixed_permit_policies_preserve_only_blocked_job():
+    q = S3Queue("b", client=MemoryS3())
+    spec = {"group": "shared", "key": lambda: "key"}
+    block = job(concurrency=spec)(lambda: None)
+    drop = job(concurrency={**spec, "on_conflict": "discard"})(lambda: None)
+    q.enqueue(block)
+    held = q.claim()
+    q.enqueue(block)
+    q.enqueue(drop)
+    assert q.claim() is None
+    q.acknowledge(held)
+    assert q.drain() == 1
+
+
+def test_discard_progress_does_not_exhaust_claim_retries():
+    q = S3Queue("b", client=MemoryS3())
+    drop = job(concurrency={"on_conflict": "discard"})(lambda: None)
+    q.enqueue(drop)
+    held = q.claim()
+    q.enqueue_many([(drop, (), {})] * 32)
+    q.enqueue(job()(lambda: None))
+    assert q.drain() == 1
+    q.acknowledge(held)
+
+
+def test_continuous_worker_survives_sweep_error():
+    from click.testing import CliRunner
+
+    from firm.queue.cli import main
+
+    client = MemoryS3()
+    with (
+        patch("boto3.client", return_value=client),
+        patch.object(client, "close", create=True),
+        patch("firm.queue.cli.S3Worker") as worker,
+        patch.object(S3Queue, "sweep_arguments", side_effect=[TimeoutError(), 0]) as sweep,
+        patch("time.sleep", side_effect=KeyboardInterrupt),
+    ):
+        result = CliRunner().invoke(
+            main,
+            [
+                "s3",
+                "--bucket",
+                "b",
+                "work",
+                "--queues",
+                "a,b",
+                "--import",
+                __name__,
+                "--sweep-interval",
+                "10",
+            ],
+        )
+    assert sweep.call_count == 2
+    assert "TimeoutError" in result.stderr
+    worker.return_value.start.assert_called_once()
+    worker.return_value.stop.assert_called_once()
