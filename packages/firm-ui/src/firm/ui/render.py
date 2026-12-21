@@ -757,6 +757,7 @@ def _system_view(system: dict[str, Any]) -> dict[str, Any]:
     unstamped = [s for s in schemas if s["state"] == "unstamped"]
     current = [s for s in schemas if s["state"] == "current"]
     schema_lines: list[str] = []
+    commands: list[str] = []
     for s in (behind + unknown)[:2]:
         schema_lines.append(f"{s['part']} at {s['stamped']}, head is {s['head']}")
     if unstamped:
@@ -766,7 +767,11 @@ def _system_view(system: dict[str, Any]) -> dict[str, Any]:
         schema_lines.append(f"the other {len(current)} at head")
     if behind:
         schema = {"value": f"{len(behind)} behind", "tone": "warn"}
-        schema_lines.append("run alembic upgrade head")
+        # Each module migrates on its own, so name the command per module, not per part.
+        commands = [
+            f"alembic -c alembic.{module}.ini upgrade head"
+            for module in dict.fromkeys(s["module"] for s in behind)
+        ]
     elif unknown:
         schema = {"value": f"{len(unknown)} newer", "tone": "warn"}
         schema_lines.append("migrated by a newer release than this one")
@@ -777,17 +782,14 @@ def _system_view(system: dict[str, Any]) -> dict[str, Any]:
         if schemas and not schema_lines:
             schema_lines.append(", ".join(s["part"] for s in schemas))
 
+    # The key only says what this process has: the writers and the verifier hold their own.
     key = system.get("audit_key")
-    logs = system.get("audit_logs") or 0
-    if key is None:
-        key_line = None
-    elif key:
+    key_line = None
+    if key is not None:
         key_line = {
-            "tone": "ok",
-            "text": f"audit key set, checks {logs} {'log' if logs == 1 else 'logs'}",
+            "tone": "ok" if key else "",
+            "text": "FIRM_AUDIT_KEY set here" if key else "FIRM_AUDIT_KEY not set here",
         }
-    else:
-        key_line = {"tone": "warn", "text": "audit key not set"}
     started = system["started_at"]
     return {
         "note": f"up {_humanize((now_utc() - started).total_seconds())} · started "
@@ -799,6 +801,7 @@ def _system_view(system: dict[str, Any]) -> dict[str, Any]:
         "storage_lines": storage_lines,
         "schema": schema,
         "schema_lines": schema_lines,
+        "schema_commands": commands,
         "sign_in": system["sign_in"],
         "key": key_line,
         "address": system.get("address") or "",

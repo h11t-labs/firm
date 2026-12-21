@@ -5647,8 +5647,9 @@ It points at existing databases and buckets — it never creates or migrates a s
   the channels' messages per hour, and one row per audit log with its integrity verdict. A
   *System* section at the bottom shows the installed firm versions with Python and SQLAlchemy,
   each database (kind, version, host or SQLite file; never credentials) and S3 bucket in use,
-  whether every part's schema is at the head of its migrations (a part behind names the
-  `alembic upgrade` it needs), how people sign in, and whether the audit key is set. The
+  whether every part's schema is at the head of its migrations (for a part behind, with the
+  `alembic -c alembic.<module>.ini upgrade head` it needs), how people sign in, and whether `FIRM_AUDIT_KEY` is set in the
+  dashboard's own process. The
   queue overview itself moves to `/queue`; with only one part on, the root leads straight to that
   part, as before.
 - **Auto-refresh** — one setting for the whole dashboard (header menu, saved in a cookie;

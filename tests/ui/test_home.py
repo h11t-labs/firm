@@ -3,15 +3,20 @@ on every attention item."""
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import sqlalchemy
 
 from firm._core.database import create_engine_for
-from firm.audit import AuditLog
+from firm.audit import AuditLog, S3Storage
+from firm.audit.archive import Archive
+from firm.audit.object_store import ObjectStore
 from firm.cache import Cache
 from firm.channel import Channel
 from firm.queue import schema as queue_schema
 from firm.ui import build_dashboard
 from firm.ui.app import DashboardApp, UIRequest
+from tests.audit.conftest import MemoryS3
 
 
 def _home(app: DashboardApp, **request) -> str:
@@ -70,7 +75,8 @@ def test_attention_items_carry_their_part(tmp_path) -> None:
     assert '<span class="tag">Queue</span><b>billing is paused</b>' in body
 
 
-def test_system_section_lists_versions_storage_schemas_and_sign_in(tmp_path) -> None:
+def test_system_section_lists_versions_storage_schemas_and_sign_in(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("FIRM_AUDIT_KEY", raising=False)
     from importlib import metadata
 
     dash = build_dashboard(database_url=_all_parts(tmp_path))
@@ -86,7 +92,25 @@ def test_system_section_lists_versions_storage_schemas_and_sign_in(tmp_path) -> 
     assert str(tmp_path) not in body
     assert '<span class="v">All at head</span>' in body  # create_schema stamps each part
     assert '<span class="v">None here</span>' in body
-    assert "audit key not set" in body
+    assert "FIRM_AUDIT_KEY not set here" in body
+
+
+def test_system_section_names_each_s3_bucket_with_what_is_on_it(tmp_path) -> None:
+    url = f"sqlite:///{tmp_path / 'cache.db'}"
+    with Cache(url, create_schema=True) as cache:
+        cache.set("a", "b")
+    client = MemoryS3()
+    log = AuditLog(storage=S3Storage("events", log_id=str(UUID(int=1)), client=client))
+    log.record("invoice.paid", subject=("Invoice", 7))
+    archive = Archive(ObjectStore("cold", client=client))
+    dash = build_dashboard(cache_url=url, audit_s3=log, audit_archive=archive)
+    try:
+        body = _home(DashboardApp(dash))
+    finally:
+        dash.close()
+    assert '<span class="d">S3 <span class="mono">events</span> · audit</span>' in body
+    assert '<span class="d">S3 <span class="mono">cold</span> · archive</span>' in body
+    assert '<span class="mono">cache.db</span>' in body
 
 
 def test_system_section_reports_a_schema_behind(tmp_path) -> None:
@@ -105,7 +129,8 @@ def test_system_section_reports_a_schema_behind(tmp_path) -> None:
         dash.close()
     assert '<div class="warn"><span class="l">Schemas</span><span class="v">1 behind</span>' in body
     assert "cache at 0001, head is " in body
-    assert "run alembic upgrade head" in body
+    assert "alembic -c alembic.cache.ini upgrade head" in body
+    assert "alembic.audit.ini" not in body  # only the module that is behind
 
 
 def _now():

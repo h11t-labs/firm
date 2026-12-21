@@ -665,7 +665,8 @@ class _Handler:
                 },
             )
             entry["parts"].append(part)
-            schemas.append({"part": part, **vars(revision)})
+            module = package.removeprefix("firm.")
+            schemas.append({"part": part, "module": module, **vars(revision)})
 
         if dash.queue is not None:
             database(dash.queue.engine, "queue", "firm.queue", queue_schema.VERSION_TABLE)
@@ -697,7 +698,6 @@ class _Handler:
                 f"{request.scheme}://{request.host}{request.prefix}/" if request.host else ""
             ),
             "audit_key": bool(os.environ.get(_AUDIT_KEY_ENV)) if sources else None,
-            "audit_logs": len(sources),
         }
 
     def _overview(self) -> UIResponse:
@@ -1316,20 +1316,19 @@ def _server_version(engine: Engine) -> str | None:
 
 
 def _database_host(engine: Engine) -> str:
-    """Where an engine's database lives, for display: ``host:port``, or nothing for SQLite.
+    """Where an engine's database lives, for display: ``host:port``, or nothing for a file.
     Never the user name or password."""
     url = engine.url
-    if url.get_backend_name() == "sqlite":
-        return ""
     return f"{url.host}:{url.port}" if url.host and url.port else (url.host or "")
 
 
 def _database_name(engine: Engine) -> str:
-    """The database's name, or a SQLite file's name without its directory."""
+    """The database's name; for one without a host (a SQLite file), the file's name without its
+    directory."""
     database = engine.url.database or ""
-    if engine.url.get_backend_name() == "sqlite":
-        return Path(database).name if database and database != ":memory:" else "in memory"
-    return database
+    if engine.url.host:
+        return database
+    return Path(database).name if database and database != ":memory:" else "in memory"
 
 
 def _bucket_of(source: Any) -> str | None:

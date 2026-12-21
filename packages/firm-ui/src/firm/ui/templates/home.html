@@ -48,7 +48,7 @@
 <div class="sys-cells">
 <div><span class="l">firm-ui</span><span class="v">{{ system.ui }}</span><span class="d">{{ system.runtime }}</span>{% if system.packages %}<span class="pkgs">{% for p in system.packages %}<Tag text={{ p }} />{% endfor %}</span>{% endif %}</div>
 <div><span class="l">Storage</span><span class="v">{{ system.storage }}</span>{% for line in system.storage_lines %}<span class="d">{{ line.lead }}<span class="mono">{{ line.mono }}</span>{{ line.tail }}</span>{% endfor %}</div>
-<div{% if system.schema.tone %} class="{{ system.schema.tone }}"{% endif %}><span class="l">Schemas</span><span class="v">{{ system.schema.value }}</span>{% for line in system.schema_lines %}<span class="d">{{ line }}</span>{% endfor %}</div>
+<div{% if system.schema.tone %} class="{{ system.schema.tone }}"{% endif %}><span class="l">Schemas</span><span class="v">{{ system.schema.value }}</span>{% for line in system.schema_lines %}<span class="d">{{ line }}</span>{% endfor %}{% for command in system.schema_commands %}<span class="d mono">{{ command }}</span>{% endfor %}</div>
 <div><span class="l">Sign-in</span><span class="v">{{ system.sign_in }}</span>{% if system.key %}<span class="d"><span class="dot {{ system.key.tone }}"></span>{{ system.key.text }}</span>{% endif %}{% if system.address %}<span class="d mono">{{ system.address }}</span>{% endif %}</div>
 </div>
 </section>
