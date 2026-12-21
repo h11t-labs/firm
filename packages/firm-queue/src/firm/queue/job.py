@@ -7,7 +7,9 @@ becomes the stored ``class_name``.
 
 from __future__ import annotations
 
+import asyncio
 import functools
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -70,6 +72,26 @@ class Job:
 
     def enqueue_in(self, delta: timedelta, /, *args: Any, **kwargs: Any) -> int | None:
         return _enqueue.enqueue(self, args, kwargs, scheduled_at=now_utc() + delta)
+
+
+def perform_sync(task: Job, args: list[Any], kwargs: dict[str, Any]) -> Any:
+    """Finish an awaitable on the worker thread before acknowledging the claim."""
+    result = task.perform(*args, **kwargs)
+    if not inspect.isawaitable(result):
+        return result
+
+    async def complete() -> Any:
+        return await result
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        if inspect.iscoroutine(result):
+            result.close()
+        raise RuntimeError("run synchronous workers outside the event loop")
+    return asyncio.run(complete())
 
 
 def job(

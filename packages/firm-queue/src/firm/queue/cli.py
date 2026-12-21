@@ -7,6 +7,7 @@ register them, and a database URL via ``--database-url`` or ``FIRM_QUEUE_DATABAS
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import threading
 import time
@@ -21,6 +22,7 @@ from .dispatcher import dispatch_once, run_maintenance
 from .hooks import HOOKS
 from .recovery import ReaperLoop, reap_dead_processes, recover_orphaned_claims
 from .s3 import S3Queue
+from .s3_runtime import S3Worker
 from .supervisor import (
     DispatcherConfig,
     ForkSupervisor,
@@ -191,21 +193,142 @@ def maintenance(database_url: str | None, imports: tuple[str, ...]) -> None:
 s3 = s3_group(main, S3Queue, "firm-queue", click.option("--name", default="default"))
 
 
+@s3.command("workers")
+@click.pass_obj
+def s3_workers(queue: S3Queue) -> None:
+    click.echo(json.dumps(queue.workers()))
+
+
+@s3.command("jobs")
+@click.option("--state", type=click.Choice(S3Queue.states))
+@click.option("--cursor", default="")
+@click.pass_obj
+def s3_jobs(queue: S3Queue, state: str | None, cursor: str) -> None:
+    click.echo(json.dumps(queue.inspect_page(cursor, status=state or "")))
+
+
+def _selected(queue: S3Queue, names: str | None, keep: bool) -> list[S3Queue]:
+    """Borrow one SDK client for all named queues during this CLI invocation."""
+    queue.keep_results = keep
+    if names is None:
+        return [queue]
+    ordered = [name.strip() for name in names.split(",")]
+    if not all(ordered) or len(ordered) != len(set(ordered)) or any("*" in n for n in ordered):
+        raise click.UsageError("pass distinct explicit queue names")
+    return [
+        queue
+        if name == queue.name
+        else S3Queue(
+            queue.store.bucket,
+            client=queue.store.client,
+            prefix=queue.store.prefix,
+            name=name,
+            keep_results=keep,
+        )
+        for name in ordered
+    ]
+
+
+@s3.command("drain")
+@click.option("--queues", help="Comma-separated queue names in priority order")
+@click.option("--import", "imports", multiple=True, required=True)
+@click.option("--limit", type=click.IntRange(min=0), default=100)
+@click.option("--keep-results", is_flag=True)
+@click.pass_obj
+def s3_drain(
+    queue: S3Queue, queues: str | None, imports: tuple[str, ...], limit: int, keep_results: bool
+) -> None:
+    for module in imports:
+        importlib.import_module(module)
+    worker = S3Worker(*_selected(queue, queues, keep_results))
+    click.echo(f"processed {worker.drain(limit)} job(s)")
+
+
+@s3.command("clear")
+@click.confirmation_option(prompt="Discard ready jobs in this queue?")
+@click.pass_obj
+def s3_clear(queue: S3Queue) -> None:
+    click.echo(queue.clear())
+
+
 @s3.command("work")
+@click.option("--queues", help="Comma-separated queue names in priority order")
+@click.option("--threads", type=click.IntRange(min=1), default=1)
+@click.option("--polling-interval", type=click.FloatRange(min=0, min_open=True), default=1.0)
 @click.option("--import", "imports", multiple=True, required=True)
 @click.option("--once", is_flag=True)
+@click.option("--keep-results", is_flag=True)
+@click.option("--tasks", help="RecurringTask sequence in module:attribute form")
+@click.option(
+    "--sweep-interval", type=click.IntRange(min=1), help="Seconds between argument sweeps"
+)
 @click.pass_obj
-def s3_work(queue: S3Queue, imports: tuple[str, ...], once: bool) -> None:
+def s3_work(
+    queue: S3Queue,
+    queues: str | None,
+    imports: tuple[str, ...],
+    once: bool,
+    threads: int,
+    polling_interval: float,
+    keep_results: bool,
+    tasks: str | None,
+    sweep_interval: int | None,
+) -> None:
     import time
 
     for module in imports:
         importlib.import_module(module)
-    while True:
-        worked = queue.run_once()
-        if once:
-            return
-        if not worked:
+    selected = _selected(queue, queues, keep_results)
+    worker = S3Worker(*selected, threads=threads, polling_interval=polling_interval)
+    recurring = ()
+    if tasks:
+        module, _, attr = tasks.partition(":")
+        recurring = tuple(getattr(importlib.import_module(module), attr))
+        if {t.job.queue_name for t in recurring} - {q.name for q in selected}:
+            raise click.UsageError("recurring task refers to an unselected queue")
+
+    def maintenance() -> None:
+        nonlocal next_tick, next_sweep
+        now = time.monotonic()
+        tick = recurring and now >= next_tick
+        sweep = sweep_interval and now >= next_sweep
+        if tick:
+            next_tick = now + 5
+        if sweep_interval and sweep:
+            next_sweep = now + sweep_interval
+        for source in selected:
+            try:
+                if tick:
+                    source.tick([t for t in recurring if t.job.queue_name == source.name])
+                if sweep:
+                    source.sweep_arguments(dry_run=False)
+            except Exception as exc:
+                if once:
+                    raise
+                click.echo(
+                    f"S3 maintenance failed for {source.name} ({type(exc).__name__})", err=True
+                )
+                source.on_error(exc)
+
+    next_tick = next_sweep = 0.0
+    maintenance()
+    if once:
+        worker.run_once()
+        return
+    worker.start()
+    try:
+        while True:
             time.sleep(1)
+            maintenance()
+    finally:
+        worker.stop(timeout=None)
+
+
+@s3.command("retry-all")
+@click.confirmation_option(prompt="Retry every failed job in this queue?")
+@click.pass_obj
+def s3_retry_all(queue: S3Queue) -> None:
+    click.echo(queue.retry_all())
 
 
 @s3.command("retry")
@@ -223,6 +346,44 @@ def s3_retry(queue: S3Queue, ident: int) -> None:
 def s3_discard(queue: S3Queue, ident: int) -> None:
     if not queue.discard(ident):
         raise click.ClickException("Job is not failed")
+
+
+@s3.command("pause")
+@click.pass_obj
+def s3_pause(queue: S3Queue) -> None:
+    queue.set_paused(True)
+
+
+@s3.command("resume")
+@click.pass_obj
+def s3_resume(queue: S3Queue) -> None:
+    queue.set_paused(False)
+
+
+@s3.command("sweep")
+@click.option("--apply", is_flag=True, help="Delete unreferenced arguments after a dry run.")
+@click.pass_obj
+def s3_sweep(queue: S3Queue, apply: bool) -> None:
+    click.echo(queue.sweep_arguments(dry_run=not apply))
+
+
+@s3.command("result")
+@click.argument("ident", type=click.IntRange(min=1))
+@click.pass_obj
+def s3_result(queue: S3Queue, ident: int) -> None:
+    try:
+        click.echo(repr(queue.result(ident)))
+    except KeyError as exc:
+        raise click.ClickException("No retained result") from exc
+
+
+@s3.command("forget")
+@click.argument("ident", type=click.IntRange(min=1))
+@click.confirmation_option(prompt="Delete this result?")
+@click.pass_obj
+def s3_forget(queue: S3Queue, ident: int) -> None:
+    if not queue.forget(ident):
+        raise click.ClickException("No retained result")
 
 
 if __name__ == "__main__":  # pragma: no cover

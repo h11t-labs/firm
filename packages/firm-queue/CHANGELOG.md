@@ -8,7 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
-- Alpha `S3Queue` with renewable claims, scheduled jobs and retries.
+- Alpha `S3Queue` with renewable claims, scheduled jobs, retries, atomic batches, recurring jobs, concurrency groups, optional results and argument cleanup.
 - `queries.jobs_by_state(conn, "failed")` rows carry `error`, the recorded traceback text, so a
   list can show why each job failed without one `job_detail` call per row.
 - Filtered job reads in `firm.queue.queries`: `filtered_jobs`, `count_jobs` and `job_ids` narrow
@@ -22,6 +22,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 - `maintenance.discard_job(..., only_failed=True)` refuses a job that is not failed any more.
 - `queries.jobs_per_hour(conn, now, hours=24)`: jobs finished and failed in each of the last
   hours, as range counts over `jobs.finished_at` and `failed_executions.created_at`.
+
+### Fixed
+
+- SQL workers wait for async jobs to complete before acknowledging them. Malformed job
+  arguments and async exceptions now follow the job failure and retry policy.
 
 ## [1.1.0] - 2026-12-03
 

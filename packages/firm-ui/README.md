@@ -6,7 +6,7 @@ HTTP server with Jinja2 templates; nothing else in firm imports it.
 
 ```bash
 pip install firm-ui
-pip install "firm-ui[s3]"  # include S3 audit logs and archives
+pip install "firm-ui[s3]"  # include S3 queue, cache, channels, audit logs and archives
 ```
 
 ## Run it
@@ -19,6 +19,10 @@ firm-ui --database-url postgresql://localhost/app --host 127.0.0.1 --port 8787
 A tab appears for each firm part whose tables exist in the database you point it at. Parts in
 separate databases? Pass `--queue-url`, `--cache-url`, `--channel-url`, `--audit-url`
 individually.
+
+Use `firm-ui --queue-s3-bucket my-bucket --cache-s3-bucket my-bucket --channel-s3-bucket my-bucket`
+for S3-only operation. The S3 tab supports pause/resume, retry/discard, result deletion,
+recurring publication history, cache cleanup and channel trimming.
 
 ## Highlights
 

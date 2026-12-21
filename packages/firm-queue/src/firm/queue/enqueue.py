@@ -103,6 +103,10 @@ def enqueue(
     runtime: Runtime | None = None,
 ) -> int | None:
     """Persist ``job`` and return its ``job_id`` (``None`` if discarded on conflict)."""
+    from .s3_runtime import destination
+
+    if runtime is None and (queue := destination(job.queue_name)) is not None:
+        return queue.enqueue_at(scheduled_at or now_utc(), job, *args, **kwargs)
     rt = runtime or current_runtime()
     if scheduled_at is not None and scheduled_at.tzinfo is not None:
         # Timestamps are naive UTC internally, but the idiomatic

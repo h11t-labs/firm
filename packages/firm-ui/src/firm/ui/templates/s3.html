@@ -5,12 +5,33 @@
 {% if summary %}
 <div class="tw"><table>{% for k,v in summary.items() %}<tr><th>{{ k | replace("_"," ") | title }}</th><td class="mono">{{ v }}</td></tr>{% endfor %}</table></div>
 {% endif %}
+{% for heading,items in [("Busiest channels",busiest),("Recent entries" if kind == "cache" else "Recent messages",recent)] %}
+{% if items %}
+<Section title={{ heading }} />
+<div class="tw"><table><tr>{% for field in items[0] %}<th>{{ field | replace("_"," ") | title }}</th>{% endfor %}</tr>
+{% for item in items %}<tr>{% for field,value in item.items() %}<td class="mono">{% if field in ("topic","key") %}<span title="{{ value }}">{{ value[:16] }}…</span>{% elif field in ("inserted","created","last_at") %}{{ value[:19] | replace("T"," ") }}{% else %}{{ value }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</table></div>
+{% endif %}
+{% endfor %}
 <form method="post" action="{{ urls.prefix }}/s3/{{ kind }}/summary"><button>Calculate totals (full scan)</button></form>
 {% if kind == "cache" and limits != (none, none) %}
 <form method="post" action="{{ urls.prefix }}/s3/cache/trim"{{ confirm("Evict expired and oldest entries under the configured limits?") }}><button>Trim one batch</button> Limits · {{ limits[0] if limits[0] is not none else "unlimited" }} entries · {{ limits[1] if limits[1] is not none else "unlimited" }} bytes</form>
 {% endif %}
+{% if states %}
+<form method="get" action="{{ urls.prefix }}/s3/queue"><label>State <select name="state"><option value="">All jobs</option>{% for s in states %}<option value="{{ s }}"{% if selected_state == s %} selected{% endif %}>{{ s | title }}</option>{% endfor %}</select></label> <button>Filter jobs</button></form>
+<p class="secondary">Filtering may scan all pages. {% if workers is none %}<a href="{{ urls.prefix }}/s3/queue?workers=1">Show worker heartbeats</a>{% else %}Worker heartbeats · {{ workers | length }} active{% endif %}</p>
+{% if workers %}<div class="tw"><table><tr><th>Worker</th><th>Threads</th><th>Last seen (UTC)</th></tr>
+{% for ident,worker in workers.items() %}<tr><td class="mono">{{ ident[:12] }}</td><td>{{ worker.threads }}</td><td>{{ worker.heartbeat[:19] | replace("T"," ") }}</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% endif %}
 <Section title="Current page"><div class="actions">
-{% if kind == "cache" %}
+{% if kind == "queue" %}
+<span>Local publishers {{ publishers.active }} / {{ publishers.limit or "unlimited" }} · Rejected {{ publishers.rejected }}</span>
+{% if paused %}<strong>Paused</strong>{% endif %}
+<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ 'resume' if paused else 'pause' }}"><button>{{ 'Resume' if paused else 'Pause' }}</button></form>
+<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/retry-all"{{ confirm("Retry every failed job in this queue?") }}><button>Retry all failed</button></form>
+<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/clear"{{ confirm("Discard ready jobs across all pages of this queue?") }}><button class="danger">Clear ready jobs</button></form>
+{% elif kind == "cache" %}
 {% if retention is not none %}<form class="inline" method="post" action="{{ urls.prefix }}/s3/cache/expire"{{ confirm("Remove expired entries across this S3 cache?") }}><button>Expire older than {{ retention }}s</button></form>{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/cache/clear"{{ confirm("Clear the entire S3 cache across all pages?") }}><button class="danger">{{ icons.trash }}Clear all</button></form>
 {% elif kind == "channels" %}
@@ -26,12 +47,20 @@
 {% if kind == "queue" %}<td>{% if row.state == "failed" %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/retry"><button>Retry</button></form>
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/discard"{{ confirm("Discard this failed S3 job?") }}><button class="danger">Discard</button></form>
+{% elif row.state == "finished" %}
+<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/forget"{{ confirm("Delete this stored result?") }}><button class="danger">Forget result</button></form>
 {% endif %}</td>{% endif %}</tr>{% endfor %}
 </table></div>
 {% else %}<Empty text="No entries on this page." />{% endif %}
 <div class="actions">
-{% if cursor %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}">First page</a>{% endif %}
-{% if following %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}?cursor={{ following }}">Next page</a>{% endif %}
+{% if cursor %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}{% if selected_state %}?state={{ selected_state }}{% endif %}">First page</a>{% endif %}
+{% if following %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}?cursor={{ following }}{% if selected_state %}&amp;state={{ selected_state }}{% endif %}">Next page</a>{% endif %}
 </div>
 <p class="secondary">Times in UTC. {% if kind == "channels" %}Message counts cover the latest page of each topic. {% endif %}Automatic refresh incurs S3 requests.</p>
+{% if recurring %}
+<Section title="Last recurring publications"></Section>
+<div class="tw"><table><tr><th>Task</th><th>Cron (UTC)</th><th>Last period</th></tr>
+{% for task,record in recurring.items() %}<tr><td>{{ task }}</td><td class="mono">{{ record.schedule }}</td><td>{{ record.period }}</td></tr>{% endfor %}
+</table></div>
+{% endif %}
 {% endblock %}

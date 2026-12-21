@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import math
 import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import chain
 from typing import Any
 from uuid import uuid4
 
 from .._core.clock import now_utc
-from .._core.poller import InterruptiblePoller, default_on_error
 from .._core.s3.objects import MAX_OBJECT_BYTES, ObjectConflict, digest
-from .._core.s3.state import PAGE_SIZE, Document, Paged, encode
-from .job import Job
+from .._core.s3.state import PAGE_SIZE, Document, encode
+from .concurrency import ConcurrencySpec
+from .hooks import HOOKS
+from .job import Job, perform_sync
 from .registry import REGISTRY
+from .s3_groups import Groups
+from .s3_publish import Publications
+from .s3_runtime import S3Worker, handler_scope
 from .serialization import deserialize, serialize
 
 
@@ -33,9 +36,12 @@ class Claim:
     arguments: str
     attempt: int
     deadline: datetime
+    group: str = ""
+    limit: int = 1
+    duration: float | None = None
 
 
-class S3Queue(Paged):
+class S3Queue(Publications, Groups):
     """Paged job metadata with independent argument objects. Tasks must tolerate redelivery."""
 
     def __init__(
@@ -48,10 +54,18 @@ class S3Queue(Paged):
         region: str | None = None,
         endpoint_url: str | None = None,
         lease_seconds: float = 300,
-        on_error: Callable[[BaseException], None] = default_on_error,
+        keep_results: bool = False,
+        max_publishers: int | None = None,
+        on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
         if not name or not math.isfinite(lease_seconds) or lease_seconds <= 0:
             raise ValueError("queue name and positive lease duration required")
+        if max_publishers is not None and (type(max_publishers) is not int or max_publishers < 1):
+            raise ValueError("max_publishers must be a positive integer")
+        self.max_publishers = max_publishers
+        self._publishing = 0
+        self._rejected = 0
+        self._admission = threading.Lock()
         self.lease = timedelta(seconds=lease_seconds)
         if not self.lease:
             raise ValueError("lease duration too short")
@@ -64,9 +78,10 @@ class S3Queue(Paged):
             endpoint_url=endpoint_url,
         )
         self._candidates: dict[str, tuple[str | None, tuple[int, int] | None, datetime | None]] = {}
+        self.keep_results = keep_results
         self.name = name
         self.key = self.root + digest(name.encode())
-        self.on_error = on_error
+        self.on_error = on_error if on_error is not None else HOOKS.fire_error
         self._payloads = self.store.prefix + "arguments/v1/" + digest(name.encode()) + "/"
 
     def enqueue(self, job: Job, /, *args: Any, **kwargs: Any) -> int:
@@ -76,32 +91,45 @@ class S3Queue(Paged):
         return self.enqueue_at(now_utc() + delay, job, *args, **kwargs)
 
     def enqueue_at(self, when: datetime, job: Job, /, *args: Any, **kwargs: Any) -> int:
+        return self._publish([(job, args, kwargs)], when)[0]
+
+    def _prepare(
+        self, when: datetime, job: Job, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[Document, bytes]:
         if job.queue_name != self.name:
             raise ValueError("job belongs to a different queue")
-        if job.concurrency is not None:
-            raise ValueError("S3 queues do not support concurrency groups")
+
         if when.tzinfo is not None:
             when = when.astimezone(UTC).replace(tzinfo=None)
         arguments = serialize(args, kwargs).encode()
-        uid = uuid4().hex
-        row = {
+        row: Document = {
             "name": job.class_name,
-            "payload": uid,
             "priority": job.priority,
             "due": when.isoformat(),
             "owner": None,
             "attempt": 0,
             "failed": False,
         }
-        if len(encode(row)) + 256 > MAX_OBJECT_BYTES // PAGE_SIZE:
+        spec = job.concurrency
+        if spec is not None:
+            if (
+                not isinstance(spec, ConcurrencySpec)
+                or spec.limit < 1
+                or not math.isfinite(spec.duration)
+                or spec.duration < 0.001
+            ):
+                raise ValueError("invalid concurrency group")
+            row.update(
+                group=digest(spec.key_for(args, kwargs).encode()),
+                limit=spec.limit,
+                duration=spec.duration,
+                conflict=spec.on_conflict,
+            )
+        if len(arguments) > MAX_OBJECT_BYTES or len(encode(row)) + 512 > MAX_OBJECT_BYTES // (
+            2 * PAGE_SIZE
+        ):
             raise ValueError("S3 queue metadata page would be full")
-        self.store.put(self._payloads + uid, arguments)
-
-        def append(doc: Document, ident: int) -> bool:
-            doc.setdefault("jobs", {})[str(ident)] = row
-            return True
-
-        return self._append(self.key, append)
+        return row, arguments
 
     def _job_page(self, ident: int) -> str:
         if ident <= 0:
@@ -109,21 +137,33 @@ class S3Queue(Paged):
         return self._page(self.key, (ident - 1) // PAGE_SIZE)
 
     def claim(self) -> Claim | None:
+        blocked: set[str] = set()
         # A stale candidate never authorizes a claim. Recheck under the page CAS.
-        for _ in range(32):
+        contention = 0
+        while contention < 32:
             now = now_utc()
             best = None
             candidates = {}
             for key, tag in self._pages(self.key):
                 cached = self._candidates.get(key)
-                if cached and tag and cached[0] == tag and (cached[2] is None or cached[2] > now):
+                if (
+                    not blocked
+                    and cached
+                    and tag
+                    and cached[0] == tag
+                    and (cached[2] is None or cached[2] > now)
+                ):
                     candidates[key] = cached
                 else:
                     page, current = self._read(key)
                     ready = []
                     future = []
                     for ident, row in page.get("jobs", {}).items():
-                        if row["failed"]:
+                        if (
+                            row["failed"]
+                            or "result" in row
+                            or (row.get("group") in blocked and row["conflict"] == "block")
+                        ):
                             continue
                         due = datetime.fromisoformat(row["due"])
                         if due > now:
@@ -134,41 +174,79 @@ class S3Queue(Paged):
                 candidate = candidates[key][1]
                 if candidate is not None and (best is None or candidate < best):
                     best = candidate
-            self._candidates = candidates
-            if best is None:
+            if not blocked:
+                self._candidates = candidates
+            if best is None or self.paused():
                 return None
             _, ident = best
-            result = self._take(ident)
+            result, raced = self._take(ident, blocked)
+            if raced:
+                contention += 1
             if result is not None:
                 return result
-        raise ObjectConflict("S3 queue remained busy")
+        return None
 
-    def _take(self, ident: int) -> Claim | None:
+    def _take(self, ident: int, blocked: set[str]) -> tuple[Claim | None, bool]:
+        """Return the claim and whether another writer won this candidate."""
+
         def take(doc: Document) -> tuple[bool, tuple[str, Document] | None]:
             now = now_utc()
             row = doc.get("jobs", {}).get(str(ident))
-            if not row or row["failed"] or datetime.fromisoformat(row["due"]) > now:
+            if (
+                not row
+                or row["failed"]
+                or "result" in row
+                or datetime.fromisoformat(row["due"]) > now
+            ):
                 return False, None
             token = uuid4().hex
-            row.update(owner=token, due=(now + self.lease).isoformat())
+            lease = (
+                min(self.lease, timedelta(seconds=row["duration"]))
+                if "duration" in row
+                else self.lease
+            )
+            row.update(owner=token, due=(now + lease).isoformat())
             return True, (token, row)
 
         saved = self._change(self._job_page(ident), take)
         if saved is None:
-            return None
+            return None, True
         token, row = saved
         deadline = datetime.fromisoformat(row["due"])
         if now_utc() >= deadline:
             raise ObjectConflict("S3 job lease expired during claim")
+        claim = Claim(
+            ident,
+            token,
+            row["name"],
+            "",
+            row["attempt"] + 1,
+            deadline,
+            row.get("group", ""),
+            row.get("limit", 1),
+            row.get("duration"),
+        )
+        if not self._permit(claim.group, token, claim.limit, deadline):
+            if row["conflict"] == "discard":
+                self._discard_claim(claim)
+            else:
+                blocked.add(claim.group)
+
+                def unblock(doc: Document) -> tuple[bool, None]:
+                    self._owned(doc, claim).update(owner=None, due=now_utc().isoformat())
+                    return True, None
+
+                self._change(self._job_page(ident), unblock)
+            return None, False
         try:
             arguments = self.store.read(self._payload_key(row["payload"]))[0].decode()
         except (FileNotFoundError, ValueError) as exc:
-            self.fail(Claim(ident, token, row["name"], "", row["attempt"] + 1, deadline))
+            self.fail(claim)
             self.on_error(exc)
-            return None
+            return None, False
         if now_utc() >= deadline:
             raise ObjectConflict("S3 job lease expired during argument read")
-        return Claim(ident, token, row["name"], arguments, row["attempt"] + 1, deadline)
+        return replace(claim, arguments=arguments), False
 
     def _owned(self, doc: Document, claim: Claim) -> Document:
         row = doc.get("jobs", {}).get(str(claim.id))
@@ -180,24 +258,78 @@ class S3Queue(Paged):
             raise ObjectConflict("S3 job lease lost")
         return row
 
+    def _interval(self, claim: Claim) -> float:
+        return min(self.lease.total_seconds(), claim.duration or math.inf)
+
     def renew(self, claim: Claim) -> None:
+        deadline = now_utc() + timedelta(seconds=self._interval(claim))
+        self._permit(claim.group, claim.token, claim.limit, deadline, renew=True)
+
         def extend(doc: Document) -> tuple[bool, None]:
-            self._owned(doc, claim)["due"] = (now_utc() + self.lease).isoformat()
+            self._owned(doc, claim)["due"] = deadline.isoformat()
             return True, None
 
         self._change(self._job_page(claim.id), extend)
 
-    def acknowledge(self, claim: Claim) -> None:
+    def _release(self, claim: Claim) -> None:
+        try:
+            self._permit(claim.group, claim.token, claim.limit, None)
+        except Exception as exc:
+            self.on_error(exc)
+
+    def acknowledge(self, claim: Claim, result: Any = None) -> None:
+        if not self.keep_results:
+            self._discard_claim(claim)
+            return
+        self._complete(claim, self._encode_result(result))
+
+    def _encode_result(self, result: Any) -> str:
+        encoded = serialize((result,), {})
+        if len(encode(encoded)) > 32768:
+            raise ValueError("S3 job result exceeds 32 KiB")
+        return encoded
+
+    def _complete(self, claim: Claim, encoded: str) -> None:
+        def finish(doc: Document) -> tuple[bool, str]:
+            row = self._owned(doc, claim)
+            row.update(
+                result=encoded, owner=None, due=now_utc().isoformat(), attempt=row["attempt"] + 1
+            )
+            return True, row.pop("payload")
+
+        uid = self._change(self._job_page(claim.id), finish)
+        self._release(claim)
+        self._cleanup(uid)
+
+    def result(self, ident: int) -> Any:
+        row = self._read(self._job_page(ident))[0].get("jobs", {}).get(str(ident), {})
+        if "result" not in row:
+            raise KeyError(ident)
+        return deserialize(row["result"])[0][0]
+
+    def forget(self, ident: int) -> bool:
+        def remove(doc: Document) -> tuple[bool, bool]:
+            if "result" not in doc.get("jobs", {}).get(str(ident), {}):
+                return False, False
+            del doc["jobs"][str(ident)]
+            self._retire_if_empty(doc, "jobs")
+            return True, True
+
+        return self._change(self._job_page(ident), remove)
+
+    def _discard_claim(self, claim: Claim) -> None:
         def finish(doc: Document) -> tuple[bool, str]:
             row = self._owned(doc, claim)
             del doc["jobs"][str(claim.id)]
             self._retire_if_empty(doc, "jobs")
             return True, row["payload"]
 
-        self._cleanup(self._change(self._job_page(claim.id), finish))
+        uid = self._change(self._job_page(claim.id), finish)
+        self._release(claim)
+        self._cleanup(uid)
 
     def _payload_key(self, uid: str) -> str:
-        if not re.fullmatch("[a-f0-9]{32}", uid):
+        if not re.fullmatch("(?:[0-9]{22}-)?[a-f0-9]{32}", uid):
             raise ValueError("invalid S3 argument key")
         return self._payloads + uid
 
@@ -208,40 +340,88 @@ class S3Queue(Paged):
             # Completion is already durable. Never redeliver for cleanup failure.
             self.on_error(exc)
 
-    def fail(self, claim: Claim, *, retry_after: float | None = None) -> None:
+    def fail(
+        self, claim: Claim, *, retry_after: float | None = None, error: BaseException | None = None
+    ) -> None:
         """Keep exhausted jobs for manual retry or discard."""
 
         def reject(doc: Document) -> tuple[bool, None]:
             row = self._owned(doc, claim)
             row.update(owner=None, attempt=row["attempt"] + 1, failed=retry_after is None)
+            if error is not None:
+                row["error_type"] = type(error).__name__[:128]
             if retry_after is not None:
                 row["due"] = (now_utc() + timedelta(seconds=retry_after)).isoformat()
             return True, None
 
         self._change(self._job_page(claim.id), reject)
+        self._release(claim)
 
-    @staticmethod
-    def _state(row: Document, now: datetime) -> str:
+    states = ("ready", "scheduled", "claimed", "failed", "finished", "blocked")
+
+    def _state(self, row: Document, now: datetime, *, check_permits: bool = True) -> str:
+        if "result" in row:
+            return "finished"
         if row["failed"]:
             return "failed"
         if datetime.fromisoformat(row["due"]) > now:
             return "claimed" if row["owner"] else "scheduled"
+        if check_permits and row.get("group") and row["conflict"] == "block":
+            permits = self._read(self.store.prefix + "groups/v1/" + row["group"])[0]
+            if (
+                sum(datetime.fromisoformat(v) > now for v in permits.get("owners", {}).values())
+                >= row["limit"]
+            ):
+                return "blocked"
         return "ready"
 
-    def summary(self) -> dict[str, int]:
+    def summary(self) -> dict[str, int | float]:
         """One metadata scan, with no argument or result values in the response."""
         now = now_utc()
-        counts = dict.fromkeys(("ready", "scheduled", "claimed", "failed"), 0)
+        oldest = now
+        counts = dict.fromkeys(self.states, 0)
         pages = self.store.iter_objects(self._prefix(self.key), skip_empty=True)
         for key, _ in chain(pages, [(self.key, None)]):
             for row in self._read(key)[0].get("jobs", {}).values():
-                counts[self._state(row, now)] += 1
-        return counts
+                state = self._state(row, now)
+                counts[state] += 1
+                if state == "ready":
+                    oldest = min(oldest, datetime.fromisoformat(row["due"]))
+        return {**counts, "latency_seconds": (now - oldest).total_seconds()}
 
-    def inspect_page(self, cursor: str = "", limit: int = 25) -> Document:
+    def size(self) -> int:
+        return int(self.summary()["ready"])
+
+    def latency(self) -> float:
+        return self.summary()["latency_seconds"]
+
+    def clear(self) -> int:
+        """Remove ready jobs only. A concurrent claim invalidates the page CAS."""
+        cutoff = now_utc()
+
+        def remove(doc: Document) -> tuple[bool, list[str]]:
+            jobs = doc.get("jobs", {})
+            victims = [
+                k for k, r in jobs.items() if self._state(r, cutoff) == "ready" and not r["owner"]
+            ]
+            payloads = [jobs.pop(k)["payload"] for k in victims]
+            if victims:
+                self._retire_if_empty(doc, "jobs")
+            return bool(victims), payloads
+
+        removed = 0
+        for key, _ in self._pages(self.key):
+            for uid in self._change(key, remove):
+                self._cleanup(uid)
+                removed += 1
+        return removed
+
+    def inspect_page(self, cursor: str = "", limit: int = 25, *, status: str = "") -> Document:
         """Newest first. Never fetch job arguments or return ownership tokens."""
         if (cursor and not re.fullmatch("[1-9][0-9]{0,21}", cursor)) or not 1 <= limit <= 100:
             raise ValueError("invalid cursor or page size")
+        if status and status not in self.states:
+            raise ValueError("invalid job state")
         before = int(cursor) if cursor else None
         rows = []
         now = now_utc()
@@ -253,10 +433,12 @@ class S3Queue(Paged):
             for ident in sorted(jobs, key=int, reverse=True):
                 if before and int(ident) >= before:
                     continue
-                if len(rows) == limit:
-                    return {"rows": rows, "next": str(rows[-1]["id"])}
                 row = jobs[ident]
                 state = self._state(row, now)
+                if status and state != status:
+                    continue
+                if len(rows) == limit:
+                    return {"rows": rows, "next": str(rows[-1]["id"])}
                 rows.append(
                     {
                         "id": int(ident),
@@ -264,6 +446,7 @@ class S3Queue(Paged):
                         "state": state,
                         "priority": row["priority"],
                         "attempts": row["attempt"],
+                        "last_error": row.get("error_type", ""),
                         "due": row["due"],
                     }
                 )
@@ -283,6 +466,7 @@ class S3Queue(Paged):
             if not row or not row["failed"]:
                 return False, None
             if retry:
+                row.pop("error_type", None)
                 row.update(due=now_utc().isoformat(), failed=False, attempt=0)
             else:
                 del doc["jobs"][str(ident)]
@@ -294,18 +478,30 @@ class S3Queue(Paged):
             self._cleanup(payload)
         return payload is not None
 
+    def retry_all(self) -> int:
+        """Reset failed jobs per page, leaving active leases and completed jobs alone."""
+
+        def edit(doc: Document) -> tuple[bool, int]:
+            rows = [r for r in doc.get("jobs", {}).values() if r["failed"]]
+            for row in rows:
+                row.pop("error_type", None)
+                row.update(due=now_utc().isoformat(), failed=False, attempt=0)
+            return bool(rows), len(rows)
+
+        return sum(self._change(key, edit) for key, _ in self._pages(self.key))
+
     def retry(self, ident: int) -> bool:
         return self._resolve(ident, True)
 
     def discard(self, ident: int) -> bool:
         return self._resolve(ident, False)
 
-    def _perform(self, job: Job, claim: Claim) -> None:
+    def _perform(self, job: Job, claim: Claim) -> Any:
         """Keep renewing until the handler returns. A crash stops renewal."""
         done = threading.Event()
 
         def heartbeat() -> None:
-            while not done.wait(self.lease.total_seconds() / 3):
+            while not done.wait(self._interval(claim) / 3):
                 try:
                     self.renew(claim)
                 except Exception as exc:
@@ -318,13 +514,7 @@ class S3Queue(Paged):
         try:
             if now_utc() >= claim.deadline:
                 raise ObjectConflict("S3 job lease expired before execution")
-            result = job.perform(*args, **kwargs)
-            if inspect.isawaitable(result):
-
-                async def complete() -> None:
-                    await result
-
-                asyncio.run(complete())
+            return perform_sync(job, args, kwargs)
         finally:
             done.set()
             thread.join()
@@ -343,28 +533,25 @@ class S3Queue(Paged):
         job = None
         try:
             job = REGISTRY.lookup(claim.class_name)
-            if job.queue_name != self.name or job.concurrency is not None:
+            if job.queue_name != self.name or bool(job.concurrency) != bool(claim.group):
                 raise ValueError("job no longer compatible with this S3 queue")
-            self._perform(job, claim)
-        except Exception as exc:
+            with handler_scope(self):
+                value = self._perform(job, claim)
+            encoded = self._encode_result(value) if self.keep_results else None
+        except BaseException as exc:
             delay = job.retry_policy.retry_delay(claim.attempt) if job else None
-            self.fail(claim, retry_after=delay)
+            self.fail(claim, retry_after=delay, error=exc)
             self.on_error(exc)
         else:
-            self.acknowledge(claim)
+            if encoded is None:
+                self.acknowledge(claim)
+            else:
+                self._complete(claim, encoded)
         return True
 
-    def worker(self, *, polling_interval: float = 1.0) -> InterruptiblePoller:
+    def worker(self, *, polling_interval: float = 1.0, threads: int = 1) -> S3Worker:
         """Return a stopped worker. Stop it before closing this queue."""
-        return _Worker(self, polling_interval)
+        return S3Worker(self, polling_interval=polling_interval, threads=threads)
 
-
-class _Worker(InterruptiblePoller):
-    def __init__(self, queue: S3Queue, interval: float) -> None:
-        if interval <= 0:
-            raise ValueError("polling interval must be positive")
-        super().__init__(0, idle_interval=interval, name="firm-s3-worker", on_error=queue.on_error)
-        self.queue = queue
-
-    def poll(self) -> int:
-        return int(self.queue.run_once())
+    def drain(self, limit: int = 100) -> int:
+        return self.worker().drain(limit)

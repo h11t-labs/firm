@@ -21,7 +21,7 @@ from .._core.database import immediate_transaction
 from .._core.dialects import Dialect
 from . import schema, semaphore
 from .config import QueueSettings
-from .job import RetryPolicy
+from .job import RetryPolicy, perform_sync
 from .registry import REGISTRY, UnknownJob
 from .serialization import deserialize
 
@@ -68,9 +68,9 @@ def execute_claimed(runtime: Runtime, job_id: int, process_id: int | None = None
         )
         return False
 
-    args, kwargs = deserialize(row.arguments)
     try:
-        job.perform(*args, **kwargs)
+        args, kwargs = deserialize(row.arguments)
+        perform_sync(job, args, kwargs)
     except BaseException as exc:
         # BaseException on purpose: a job body raising SystemExit/KeyboardInterrupt must
         # still be finalized as a failure. Letting it escape would kill the worker's poll
