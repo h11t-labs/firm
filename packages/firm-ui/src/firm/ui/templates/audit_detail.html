@@ -1,16 +1,30 @@
 {% extends "layout.html" %}
+{% macro value_cell(value, text) %}{% if value is string %}{{ text }}{% else %}<code>{{ text }}</code>{% endif %}{% endmacro %}
 {% block content %}
 <a class="crumb" href="{{ back_url }}">{{ icons.back }}Audit</a>
-<div class="pagehead"><h1>Event #{{ event.id }}</h1></div>
-<Kv cells={{ cells }} />
-{% if links %}
-<Section title="References" />
-<ul>{% for href, label in links %}<li><a href="{{ href }}">{{ label }}</a></li>{% endfor %}</ul>
+<div class="titlebar"><div><h1>Event #{{ event.id }}</h1><p class="lede">{{ lede }}</p></div></div>
+<dl class="facts">
+{% for f in facts %}<div><dt>{{ f.label }}</dt><dd>{% if f.href %}<a href="{{ f.href }}" title="Events with this {{ f.label | lower }}">{{ f.value }}</a>{% else %}{{ f.value }}{% endif %}</dd></div>
+{% endfor %}
+</dl>
+{% if changes %}
+<div class="sec"><h2>Changes</h2><span class="note">{{ changes | length }} {{ "field" if changes | length == 1 else "fields" }}</span></div>
+<div class="tw"><table class="fixed changes"><thead><tr><th scope="col" style="width:24%">Field</th><th scope="col" style="width:38%">Before</th><th scope="col" style="width:38%">After</th></tr></thead>
+<tbody>
+{% for c in changes %}<tr><th scope="row" class="mono">{{ c.field }}</th>{% if c.pair %}<td class="before">{{ value_cell(c.before, c.before_text) }}</td><td>{{ value_cell(c.after, c.after_text) }}</td>{% else %}<td><Dash /></td><td>{{ value_cell(c.value, c.value_text) }}</td>{% endif %}</tr>
+{% endfor %}
+</tbody></table></div>
 {% endif %}
-{% for label, value in (("Data", event.data), ("Changes", event.changes), ("Context", event.context)) %}
+{% if links %}
+<div class="sec"><h2>Related objects</h2><span class="note">open the events of one</span></div>
+<ul class="related">{% for href, label in links %}<li><a href="{{ href }}">{{ label }}</a></li>{% endfor %}</ul>
+{% endif %}
+{% for label, value in (("Data", event.data), ("Context", event.context)) %}
 {% if value %}
-<Section title={{ label }} />
-<pre>{{ value | json_pretty }}</pre>
+<details class="json" open><summary>{{ label }}</summary><pre>{{ value | json_pretty }}</pre></details>
 {% endif %}
 {% endfor %}
+{% if event.changes %}
+<details class="json"><summary>Changes as recorded</summary><pre>{{ event.changes | json_pretty }}</pre></details>
+{% endif %}
 {% endblock %}

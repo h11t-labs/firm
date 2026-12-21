@@ -1,43 +1,79 @@
 {% extends "layout.html" %}
 {% block content %}
-<h1>Overview</h1>
-{# Integrity escalation (design D23): a TAMPERED or amber-liveness state surfaces here too, so the
-   alarm can't hide behind the audit tab; the calm OK strip stays audit-only. #}
-{% if integrity_view and integrity_view.escalate %}<Integrity view={{ integrity_view }} />{% endif %}
-<div class="cards">
-{% for card in cards %}<Card label={{ card.label }} number={{ card.number }} state={{ card.state }} href={{ card.href }} failed={{ card.failed }} />{% endfor %}
+<div class="titlebar"><h1>Overview{% if backend %}<Tag text={{ backend }} />{% endif %}</h1></div>
+<section>
+<div class="sec" style="margin-top:0"><h2>Needs attention</h2>{% if attention %}<span class="note">{{ attention | length }} {{ "item" if attention | length == 1 else "items" }}</span>{% endif %}</div>
+{% if attention %}
+<ul class="attn">
+{% for a in attention %}
+<li><div class="what"><span class="dot {{ a.tone }}"></span><div><b>{{ a.title }}</b>{% if a.detail %} <span>· {{ a.detail }}</span>{% endif %}</div></div>
+{% if a.post %}<form class="inline" method="post" action="{{ a.post }}"><button>{{ icons.play }}{{ a.action }}</button></form>{% else %}<a class="btn" href="{{ a.href }}">{{ a.action }}</a>{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p class="calm">Nothing needs attention: no failed jobs, no paused queues, every process is reporting.</p>
+{% endif %}
+</section>
+<div class="split overview-split">
+<section>
+<div class="sec"><h2>Jobs in the queue</h2><span class="note">{{ open_total | num }} open · <a href="{{ jobs_href("finished") }}">{{ counts.get("finished", 0) | num }} finished</a></span></div>
+<div class="statebar" aria-hidden="true">{% for s in segments %}{% if s.count %}<i class="{{ s.state }}" style="--n:{{ s.count }}"></i>{% endif %}{% endfor %}</div>
+<div class="legend">
+{% for s in segments %}<a href="{{ s.href }}"{% if s.alarm %} class="alarm"{% endif %}><span class="l"><Dot state={{ s.state }} />{{ s.state }}</span><span class="n">{{ s.count | num }}</span></a>
+{% endfor %}
+</div>
+</section>
+{% if hours %}
+<section>
+<div class="sec"><h2>Last {{ hours_span }} hours</h2><span class="note">{{ hours_finished | num }} finished · <span class="{{ "text-danger" if hours_failed else "" }}">{{ hours_failed | num }} failed</span></span></div>
+<div class="cols jobs-hours" role="img" aria-label="Jobs finished and failed per hour over the last {{ hours_span }} hours: {{ hours_finished | num }} finished, {{ hours_failed | num }} failed">{% for h in hours %}<span title="{{ h.title }}">{% if h.failed %}<i class="fail" style="--h:{{ h.fail }}%"></i>{% endif %}<i style="--h:{{ h.ok }}%"></i></span>{% endfor %}</div>
+<div class="cols-axis" aria-hidden="true"><span>{{ hours_span }}h ago</span><span>{{ hours_span // 2 }}h</span><span>now</span></div>
+</section>
+{% endif %}
 </div>
 <Section title="Queues" />
 {% if queue_rows %}
-<div class="tw"><table><tr><th>Queue</th><th>Ready</th><th>Latency</th><th></th></tr>
+<div class="tw"><table class="fixed" style="min-width:680px"><thead><tr><th scope="col" style="width:34%">Queue</th><th scope="col" style="width:28%">Ready</th><th scope="col" style="width:13%">Oldest waiting</th><th scope="col" style="width:11%">Status</th><th scope="col" style="width:14%"><span class="sr">Actions</span></th></tr></thead>
+<tbody>
 {% for q in queue_rows %}
-<tr><td><a href="{{ jobs_href("ready", q.name) }}">{{ q.name }}</a>{% if q.paused %} <span class="pill warn">{{ icons.pause }}paused</span>{% endif %}</td>
+<tr><th scope="row"><a class="cut" href="{{ jobs_href("ready", q.name) }}" title="{{ q.name }}">{{ q.name }}</a></th>
 <td><div class="barcell"><Bar pct={{ q.bar_pct }} /><span class="secondary tnum val">{{ q.size | num }}</span></div></td>
-<td><Latency cls={{ q.latency_tag.cls }} text={{ q.latency_tag.text }} /></td>
+<td class="tnum">{% if q.size %}<span class="text-{{ q.latency_tag.cls }}">{{ q.latency_tag.text }}</span>{% else %}<Dash />{% endif %}</td>
+<td>{% if q.paused %}<span class="state-word text-warn">Paused</span>{% else %}<span class="state-word"><span class="pulse"></span>Running</span>{% endif %}</td>
 <td class="right"><form class="inline" method="post" action="{{ urls.prefix }}/queue/{{ q.name | urlquote }}/{{ "resume" if q.paused else "pause" }}"><button>{{ icons.play if q.paused else icons.pause }}{{ "Resume" if q.paused else "Pause" }}</button></form></td></tr>
 {% endfor %}
-</table></div>
+</tbody></table></div>
 {% else %}
 <Empty text="No queues with ready jobs." />
 {% endif %}
-<Section title="Processes" />
+<div class="split">
+<section id="processes">
+<Section title="Processes">{% if processes %}<span class="note">{{ alive_count | num }} alive{% if stale_count %} · {{ stale_count | num }} stale{% endif %}</span>{% endif %}</Section>
 {% if processes %}
-<div class="tw"><table><tr><th>Process</th><th>Host</th><th>Heartbeat</th></tr>
+<div class="tw"><table class="fixed" style="min-width:400px"><thead><tr><th scope="col" style="width:44%">Process</th><th scope="col" style="width:28%">Host</th><th scope="col" style="width:28%">Heartbeat</th></tr></thead>
+<tbody>
 {% for p in processes %}
-<tr><td>{{ p.kind | string | capitalize }} <span class="secondary">{{ p.name }}</span></td>
-<td class="mono secondary">{{ p.hostname }} · {{ p.pid }}</td>
-<td><span class="hb"><span class="pulse{{ "" if p.alive else " off" }}"></span>{{ p.last_heartbeat_at | reltime }}{% if not p.alive %}<span class="pill">stale</span>{% endif %}</span></td></tr>
+<tr><th scope="row"><div class="stack"><span>{{ p.kind | string | capitalize }}</span><span class="sub mono cut" title="{{ p.name }}">{{ p.name }}</span></div></th>
+<td><span class="mono secondary cut" title="{{ p.hostname }} · {{ p.pid }}">{{ p.hostname }} · {{ p.pid }}</span></td>
+<td><span class="hb"><span class="pulse{{ "" if p.alive else " off" }}"></span>{{ p.last_heartbeat_at | reltime }}{% if not p.alive %} <span class="text-warn">stale</span>{% endif %}</span></td></tr>
 {% endfor %}
-</table></div>
+</tbody></table></div>
 {% else %}
 <Empty text="No running processes registered." />
 {% endif %}
+</section>
 {% if recurring %}
-<Section title="Recurring" />
-<div class="tw"><table><tr><th>Key</th><th>Schedule</th><th>Target</th><th>Queue</th></tr>
+<section>
+<Section title="Recurring"><span class="note">{{ recurring | length | num }} {{ "task" if recurring | length == 1 else "tasks" }}</span></Section>
+<div class="tw"><table class="fixed" style="min-width:400px"><thead><tr><th scope="col" style="width:38%">Task</th><th scope="col" style="width:34%">Schedule</th><th scope="col" style="width:28%">Queue</th></tr></thead>
+<tbody>
 {% for r in recurring %}
-<tr><td>{{ r.key }}</td><td><ScheduleBadge expr={{ r.schedule }} desc={{ r.schedule_desc }} /></td><td class="mono">{{ r.class_name or r.command }}</td><td><span class="pill">{{ r.queue_name }}</span></td></tr>
+<tr><th scope="row"><div class="stack"><span class="cut" title="{{ r.key }}">{{ r.key }}</span><span class="sub mono cut" title="{{ r.class_name or r.command }}">{{ r.class_name or r.command }}</span></div></th>
+<td><div class="stack">{% if r.schedule_desc %}<span>{{ r.schedule_desc }}</span><span class="sub mono">{{ r.schedule }}</span>{% else %}<span class="mono">{{ r.schedule }}</span>{% endif %}</div></td>
+<td><span class="secondary cut" title="{{ r.queue_name }}">{{ r.queue_name }}</span></td></tr>
 {% endfor %}
-</table></div>
+</tbody></table></div>
+</section>
 {% endif %}
+</div>
 {% endblock %}

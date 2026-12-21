@@ -131,8 +131,8 @@ def test_jobs_list_shows_refresh_control(base_url, seed) -> None:
     seed.ready()
     status, body = _get(base_url + "/jobs?state=ready")
     assert status == 200
-    assert "auto-refresh 5s" in body
-    assert '<meta http-equiv="refresh" content="5">' in body
+    assert "auto-refresh 10s" in body
+    assert '<meta http-equiv="refresh" content="10">' in body
 
 
 def test_job_detail_page_has_no_refresh_control(base_url, seed) -> None:
@@ -143,39 +143,39 @@ def test_job_detail_page_has_no_refresh_control(base_url, seed) -> None:
     assert "<meta http-equiv=" not in body
 
 
-def test_queue_overview_and_jobs_list_share_one_refresh_setting(base_url, seed) -> None:
+def test_every_page_shares_one_refresh_setting(base_url, seed) -> None:
     seed.ready()
-    fields = {"part": "queue", "seconds": "0", "return": "/"}
+    fields = {"seconds": "0", "return": "/"}
     _, headers = _post_form(base_url + "/settings/refresh", fields)
     cookie = headers["Set-Cookie"].split(";")[0]
-    # turning refresh off from the overview also turns it off on the jobs list -- one
-    # preference per part, not per exact page
-    _, body = _get_with_cookie(base_url + "/jobs?state=ready", cookie)
-    assert "auto-refresh off" in body
-    assert "<meta http-equiv=" not in body
+    # turning refresh off on one page turns it off on every page, in every part
+    for path in ("/jobs?state=ready", "/queue", "/cache", "/channels", "/audit"):
+        _, body = _get_with_cookie(base_url + path, cookie)
+        assert "auto-refresh off" in body, path
+        assert "<meta http-equiv=" not in body, path
 
 
 def test_overview_queue_name_links_to_filtered_jobs(base_url, seed) -> None:
     seed.ready(queue="mailers")
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
     assert 'href="/jobs?state=ready&queue=mailers"' in body
 
 
-def test_overview_recurring_schedule_shows_readable_tooltip(base_url, seed) -> None:
+def test_overview_recurring_schedule_shows_readable_description(base_url, seed) -> None:
     seed.recurring_task(key="auto-sync", schedule="*/10 * * * *")
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
-    assert 'title="Every 10 minutes"' in body
-    assert ">*/10 * * * *<" in body  # the raw expression still shows as the visible text
+    assert ">Every 10 minutes<" in body  # the description leads
+    assert ">*/10 * * * *<" in body  # the raw expression still shows beneath it
 
 
-def test_overview_recurring_unrecognized_schedule_has_no_tooltip(base_url, seed) -> None:
+def test_overview_recurring_unrecognized_schedule_shows_only_the_expression(base_url, seed) -> None:
     # a weekday range isn't one of the summarized shapes -- must not guess a description
     seed.recurring_task(key="weekdays", schedule="0 9 * * 1-5")
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
-    assert '<span class="pill mono">0 9 * * 1-5</span>' in body
+    assert '<span class="mono">0 9 * * 1-5</span>' in body
 
 
 def test_jobs_page_scoped_to_queue_preserves_filter(base_url, seed) -> None:
@@ -184,7 +184,7 @@ def test_jobs_page_scoped_to_queue_preserves_filter(base_url, seed) -> None:
     seed.ready(queue="default")
     status, body = _get(base_url + "/jobs?state=ready&queue=mailers")
     assert status == 200
-    assert "queue: mailers" in body
+    assert '<span class="k">queue</span> mailers' in body  # the active filter, as a chip
     # the badge count and sub-nav pill both reflect the queue-scoped count, not the global one
     assert ">2<" in body
     assert ">3<" not in body
@@ -207,7 +207,8 @@ def test_jobs_list_page_size_selector_present(base_url, seed) -> None:
     seed.ready()
     status, body = _get(base_url + "/jobs?state=ready")
     assert status == 200
-    assert "Show 50" in body  # jobs list defaults to 50, unlike audit's 25
+    assert "Rows per page" in body
+    assert "<summary>50<" in body  # jobs list defaults to 50, unlike audit's 25
     assert 'class="dropdown-opt active" href="/jobs?state=ready">50' in body
     assert 'href="/jobs?state=ready&per_page=10">10' in body
 
@@ -217,19 +218,19 @@ def test_jobs_list_pagination_with_many_jobs(base_url, seed) -> None:
         seed.ready()
     status, body = _get(base_url + "/jobs?state=ready")
     assert status == 200
-    assert body.count('<td><a href="/job/') == 50  # default page size
-    assert "Showing 1-50 of 60" in body
-    assert "Page 1 of 2" in body
-    assert "Next →" in body
-    assert "← Prev" not in body
+    assert body.count('<a class="mono cut" href="/job/') == 50  # default page size
+    assert "<b>1-50</b> of 60" in body
+    assert 'aria-current="page">1<' in body
+    assert 'rel="next"' in body
+    assert 'rel="prev"' not in body
 
     status, body = _get(base_url + "/jobs?state=ready&page=2")
     assert status == 200
-    assert body.count('<td><a href="/job/') == 10  # the remaining 10 jobs
-    assert "Showing 51-60 of 60" in body
-    assert "Page 2 of 2" in body
-    assert "Next →" not in body
-    assert "← Prev" in body
+    assert body.count('<a class="mono cut" href="/job/') == 10  # the remaining 10 jobs
+    assert "<b>51-60</b> of 60" in body
+    assert 'aria-current="page">2<' in body
+    assert 'rel="next"' not in body
+    assert 'rel="prev"' in body
 
 
 def test_jobs_list_per_page_selector_changes_row_count(base_url, seed) -> None:
@@ -237,8 +238,8 @@ def test_jobs_list_per_page_selector_changes_row_count(base_url, seed) -> None:
         seed.ready()
     status, body = _get(base_url + "/jobs?state=ready&per_page=10")
     assert status == 200
-    assert body.count('<td><a href="/job/') == 10
-    assert "Next →" in body
+    assert body.count('<a class="mono cut" href="/job/') == 10
+    assert 'rel="next"' in body
     assert 'class="dropdown-opt active" href="/jobs?state=ready&per_page=10">10' in body
 
 
@@ -246,7 +247,7 @@ def test_jobs_list_invalid_per_page_falls_back_to_default(base_url, seed) -> Non
     seed.ready()
     status, body = _get(base_url + "/jobs?state=ready&per_page=999")
     assert status == 200
-    assert "Show 50" in body  # invalid value -> default, not a crash
+    assert "<summary>50<" in body  # invalid value -> default, not a crash
 
 
 def test_job_detail_crumb_preserves_queue_filter(base_url, seed) -> None:
@@ -303,37 +304,94 @@ def test_cache_page_size_selector_and_pagination(base_url, seed) -> None:
         seed.cache_entry(key=f"key-{i:02d}".encode())
     status, body = _get(base_url + "/cache")
     assert status == 200
-    assert "Show 50" in body  # cache defaults to 50, like the jobs list
+    assert "Rows per page" in body
+    assert "<summary>25<" in body  # one screenful by default
     assert 'href="/cache?per_page=10">10' in body
-    assert body.count('<td class="mono">key-') == 50
-    assert "Showing 1-50 of 60" in body
-    assert "Page 1 of 2" in body
-    assert "Next →" in body
+    assert body.count('<span class="mono cut" title="key-') == 25
+    assert "<b>1-25</b> of 60 entries" in body
+    assert 'aria-current="page">1<' in body
+    assert 'rel="next"' in body
 
-    status, body = _get(base_url + "/cache?page=2")
+    status, body = _get(base_url + "/cache?page=3")
     assert status == 200
-    assert body.count('<td class="mono">key-') == 10
-    assert "Showing 51-60 of 60" in body
-    assert "← Prev" in body
+    assert body.count('<span class="mono cut" title="key-') == 10
+    assert "<b>51-60</b> of 60 entries" in body
+    assert 'rel="prev"' in body
 
 
-def test_channel_top_and_messages_paginate_independently(base_url, seed) -> None:
+def test_cache_sorts_by_size_and_keeps_the_sort_while_paging(base_url, seed) -> None:
+    seed.cache_entry(key=b"small", value=b"v")
+    seed.cache_entry(key=b"large", value=b"v" * 5000)
+    seed.cache_entry(key=b"medium", value=b"v" * 500)
+    _, newest = _get(base_url + "/cache")
+    assert newest.index('title="medium"') < newest.index('title="large"')
+    assert 'aria-sort="descending"><a class="active" href="/cache?dir=asc">Created ↓' in newest
+    assert 'href="/cache?sort=size">Size<' in newest  # a new column starts descending
+
+    _, largest = _get(base_url + "/cache?sort=size")
+    assert (
+        largest.index('title="large"')
+        < largest.index('title="medium"')
+        < largest.index('title="small"')
+    )
+    assert 'href="/cache?sort=size&dir=asc">Size ↓' in largest  # a second click flips it
+    assert 'href="/cache?sort=size&per_page=10">10' in largest  # page size keeps the sort
+
+    _, smallest = _get(base_url + "/cache?sort=size&dir=asc")
+    assert smallest.index('title="small"') < smallest.index('title="large"')
+
+    status, fallback = _get(base_url + "/cache?sort=nonsense&dir=sideways")
+    assert status == 200  # unknown values fall back to newest first, not an error
+    assert fallback.index('title="medium"') < fallback.index('title="large"')
+
+
+def test_channels_open_on_the_five_busiest_and_link_to_all(base_url, seed) -> None:
     for i in range(30):
         seed.channel_message(channel=f"room:{i:02d}".encode(), payload=b"x")
     status, body = _get(base_url + "/channels")
     assert status == 200
-    # busiest channels defaults to 25, recent messages to 50 -- distinct defaults, same as before
-    assert "Show 25" in body
-    assert "Show 50" in body
-    assert "Showing 1-25 of 30" in body  # busiest channels: 30 distinct channels
-    assert "Showing 1-30 of 30" in body  # recent messages: only 30 messages total, all fit
+    assert "30 messages buffered on 30 channels." in body
+    assert body.count('<li><a class="mono cut name') == 5
+    assert 'href="/channels?top_per_page=25">All 30 channels' in body
+    assert "<b>1-25</b> of 30 messages" in body  # recent messages page on their own
+    assert "of 30 channels" not in body  # the compact list has no pager
 
-    # paginating "busiest channels" alone must not disturb the (default) messages pagination
-    status, body = _get(base_url + "/channels?top_page=2")
+    status, body = _get(base_url + "/channels?top_per_page=25")
     assert status == 200
-    assert "Showing 26-30 of 30" in body  # page 2 of busiest channels: the remaining 5
-    # messages' own size options still work, correctly carrying the active top_page along
-    assert 'href="/channels?top_page=2&per_page=10">10' in body
+    assert body.count('<li><a class="mono cut name') == 25
+    assert "<b>1-25</b> of 30 channels" in body
+    assert 'href="/channels">Show fewer' in body
+
+    # paging the channel list must not disturb the messages list, and the reverse
+    status, body = _get(base_url + "/channels?top_per_page=25&top_page=2")
+    assert status == 200
+    assert "<b>26-30</b> of 30 channels" in body
+    assert "<b>1-25</b> of 30 messages" in body
+    assert 'href="/channels?top_page=2&top_per_page=25&per_page=10">10' in body
+
+
+def test_channels_filter_messages_by_channel(base_url, seed) -> None:
+    for payload in (b"one", b"two", b"three"):
+        seed.channel_message(channel=b"room:a", payload=payload)
+    seed.channel_message(channel=b"room:b", payload=b"elsewhere")
+    seed.channel_message(channel=b"\xff\xfe", payload=b"binary-name")
+    _, body = _get(base_url + "/channels")
+    assert 'href="/channels?channel=room%3Aa"' in body  # channel names link to their messages
+    assert "channel=b%27" not in body  # a name that is not text gets no filter link
+
+    status, body = _get(base_url + "/channels?channel=room%3Aa")
+    assert status == 200
+    assert "<b>1-3</b> of 3 messages" in body
+    assert "elsewhere" not in body and "binary-name" not in body
+    assert (
+        'title="Remove this filter"><span class="k">channel</span> <span class="v">room:a' in body
+    )
+    assert 'aria-current="true"' in body  # the filtered channel is marked in the ranking
+    assert "5 messages buffered on 3 channels." in body  # the summary stays about everything
+
+    status, body = _get(base_url + "/channels?channel=nope")
+    assert status == 200
+    assert "No messages match these filters." in body
 
 
 def test_payload_is_html_escaped(base_url, seed) -> None:
@@ -361,13 +419,18 @@ def test_audit_page_lists_recorded_events(base_url, seed) -> None:
     assert "req-1" in body
 
 
+def _audit_rows(body: str) -> str:
+    """The events table's body: the Action menu above it names every action of the log."""
+    return body.split("<tbody>", 1)[1].split("</tbody>", 1)[0] if "<tbody>" in body else ""
+
+
 def test_audit_page_filters_by_action(base_url, seed) -> None:
     seed.audit_record(action="invoice.paid")
     seed.audit_record(action="invoice.voided")
     status, body = _get(base_url + "/audit?action=invoice.paid")
     assert status == 200
-    assert "invoice.paid" in body
-    assert "invoice.voided" not in body
+    assert "invoice.paid" in _audit_rows(body)
+    assert "invoice.voided" not in _audit_rows(body)
 
 
 def test_audit_page_filters_by_subject(base_url, seed) -> None:
@@ -375,8 +438,8 @@ def test_audit_page_filters_by_subject(base_url, seed) -> None:
     seed.audit_record(action="dropped", subject_type="Invoice", subject_id="2")
     status, body = _get(base_url + "/audit?subject=Invoice:1")
     assert status == 200
-    assert "kept" in body
-    assert "dropped" not in body
+    assert "kept" in _audit_rows(body)
+    assert "dropped" not in _audit_rows(body)
 
 
 def test_audit_page_renders_label_actor_without_none(base_url, seed) -> None:
@@ -394,8 +457,8 @@ def test_audit_page_filters_by_label_actor_type_only(base_url, seed) -> None:
     seed.audit_record(action="dropped", actor_type="User", actor_id="7")
     status, body = _get(base_url + "/audit?actor=cron")
     assert status == 200
-    assert "kept" in body
-    assert "dropped" not in body
+    assert "kept" in _audit_rows(body)
+    assert "dropped" not in _audit_rows(body)
 
 
 def test_audit_page_shows_display_name(base_url, seed) -> None:
@@ -420,10 +483,10 @@ def test_audit_page_action_link_navigates_to_filtered_view(base_url, seed) -> No
     seed.audit_record(action="invoice.voided")
     status, body = _get(base_url + "/audit?action=invoice.paid")
     assert status == 200
-    assert "invoice.paid" in body
-    assert "invoice.voided" not in body
-    # the (now-active) filter is reflected back into the form field
-    assert 'name="action" value="invoice.paid"' in body
+    assert "invoice.paid" in _audit_rows(body)
+    assert "invoice.voided" not in _audit_rows(body)
+    # the (now-active) filter is reflected back into the Action menu
+    assert '<option value="invoice.paid" selected>invoice.paid</option>' in body
 
 
 def test_audit_page_links_to_detail(base_url, seed) -> None:
@@ -474,39 +537,44 @@ def test_audit_detail_payload_is_html_escaped(base_url, seed) -> None:
     assert "<script>alert(1)</script>" not in body
 
 
-def test_audit_page_shows_kpi_cards(base_url, seed) -> None:
+def test_audit_page_opens_with_a_summary_sentence(base_url, seed) -> None:
     seed.audit_record(action="invoice.paid")
     seed.audit_record(action="invoice.voided")
     status, body = _get(base_url + "/audit")
     assert status == 200
-    assert "events" in body and ">2<" in body
-    assert "actions" in body  # 2 distinct actions
-    assert "last event" in body
+    assert "2 events across 2 actions. Last event " in body
+    assert '<span class="tag">SQLite</span>' in body
+    assert "<b>2</b> events</span>" in body  # nothing filtered: the count alone
 
 
-def test_audit_filter_button_is_primary_reset_is_secondary(base_url) -> None:
+def test_audit_filters_sit_behind_one_filter_button(base_url) -> None:
     status, body = _get(base_url + "/audit")
     assert status == 200
-    assert '<button type="submit" class="primary">' in body
-    assert "Filter</button>" in body
-    assert '<a class="btn" href="/audit">' in body
-    assert "Reset</a>" in body
+    start = body.index('<summary class="btn">')
+    summary = body[start : body.index("</summary>", start)]
+    assert "<svg" in summary and "Filter" in summary
+    assert '<button type="submit" class="primary">Apply</button>' in body
+    assert "Clear filters" not in body  # nothing to clear yet
 
 
-def test_audit_filter_and_reset_buttons_have_icons(base_url) -> None:
+def test_audit_active_filters_are_removable_chips(base_url, seed) -> None:
+    seed.audit_record(action="invoice.paid", correlation_id="req-1")
+    seed.audit_record(action="invoice.paid", correlation_id="req-2")
+    seed.audit_record(action="invoice.voided")
+    status, body = _get(base_url + "/audit?action=invoice.paid&correlation_id=req-1")
+    assert status == 200
+    # each chip links to the same list without its own filter
+    assert 'class="filter-chip" href="/audit?correlation_id=req-1"' in body
+    assert 'class="filter-chip" href="/audit?action=invoice.paid"' in body
+    assert "<b>1</b> of 3 events" in body
+    assert '<a href="/audit">Clear filters</a>' in body
+
+
+def test_audit_page_size_selector_present(base_url, seed) -> None:
+    seed.audit_record(action="x")
     status, body = _get(base_url + "/audit")
     assert status == 200
-    filter_btn = body[body.index('class="primary"') : body.index("Filter</button>")]
-    reset_start = body.index('<a class="btn" href="/audit">')
-    reset_btn = body[reset_start : body.index("Reset</a>", reset_start)]
-    assert "<svg" in filter_btn
-    assert "<svg" in reset_btn
-
-
-def test_audit_page_size_selector_present(base_url) -> None:
-    status, body = _get(base_url + "/audit")
-    assert status == 200
-    assert "Show 25" in body  # collapsed dropdown shows the current page size
+    assert "Rows per page" in body and "<summary>25<" in body
     assert 'class="dropdown-opt active" href="/audit">25' in body
     assert 'href="/audit?per_page=10">10' in body  # the other choices are one click away
     assert 'href="/audit?per_page=50">50' in body
@@ -518,12 +586,22 @@ def test_audit_columns_are_sortable(base_url, seed) -> None:
     status, body = _get(base_url + "/audit")
     assert status == 200
     # non-default sort keys spell themselves out explicitly in their column link
-    for key in ("id", "action", "subject", "actor", "correlation_id"):
+    for key in ("action", "subject", "actor", "correlation_id"):
         assert f"sort={key}" in body
-    # "When" (created_at) is the default sort, so it's already the active column without
+    # "Time" (created_at) is the default sort, so it's already the active column without
     # needing "sort=created_at" spelled out in its own link
-    assert '<th><a class="active" href="/audit?dir=asc">When' in body
-    assert "<th>Data</th>" in body  # Data itself is not a sort link
+    assert 'aria-sort="descending"><a class="active" href="/audit?dir=asc">Time' in body
+
+
+def test_audit_events_are_grouped_by_day_in_time_order_only(base_url, seed) -> None:
+    seed.audit_record(action="x")
+    status, body = _get(base_url + "/audit")
+    assert status == 200
+    assert body.count('<tr class="day">') == 1
+    # sorted by anything else the days interleave, so rows carry their full date instead
+    status, body = _get(base_url + "/audit?sort=action")
+    assert status == 200
+    assert '<tr class="day">' not in body
 
 
 def test_audit_sort_by_action_changes_order(base_url, seed) -> None:
@@ -531,10 +609,12 @@ def test_audit_sort_by_action_changes_order(base_url, seed) -> None:
     seed.audit_record(action="a.first")
     status, body = _get(base_url + "/audit?sort=action&dir=asc")
     assert status == 200
-    assert body.index("a.first") < body.index("z.last")
+    rows = _audit_rows(body)
+    assert rows.index("a.first") < rows.index("z.last")
     status, body = _get(base_url + "/audit?sort=action&dir=desc")
     assert status == 200
-    assert body.index("z.last") < body.index("a.first")
+    rows = _audit_rows(body)
+    assert rows.index("z.last") < rows.index("a.first")
 
 
 def test_audit_sort_link_toggles_direction_when_active(base_url, seed) -> None:
@@ -551,19 +631,23 @@ def test_audit_pagination_with_many_events(base_url, seed) -> None:
         seed.audit_record(action=f"event.{i:02d}")
     status, body = _get(base_url + "/audit")
     assert status == 200
-    assert body.count('<td class="mono"><a href="/audit/') == 25  # default page size
-    assert "Showing 1-25 of 30" in body
-    assert "Page 1 of 2" in body
-    assert "Next →" in body
-    assert "← Prev" not in body
+    assert (
+        body.count('<th scope="row"><a class="tnum when" href="/audit/') == 25
+    )  # default page size
+    assert "<b>1-25</b> of 30" in body
+    assert 'aria-current="page">1<' in body
+    assert 'rel="next"' in body
+    assert 'rel="prev"' not in body
 
     status, body = _get(base_url + "/audit?page=2")
     assert status == 200
-    assert body.count('<td class="mono"><a href="/audit/') == 5  # the remaining 5 events
-    assert "Showing 26-30 of 30" in body
-    assert "Page 2 of 2" in body
-    assert "Next →" not in body
-    assert "← Prev" in body
+    assert (
+        body.count('<th scope="row"><a class="tnum when" href="/audit/') == 5
+    )  # the remaining 5 events
+    assert "<b>26-30</b> of 30" in body
+    assert 'aria-current="page">2<' in body
+    assert 'rel="next"' not in body
+    assert 'rel="prev"' in body
 
 
 def test_audit_per_page_selector_changes_row_count(base_url, seed) -> None:
@@ -571,8 +655,8 @@ def test_audit_per_page_selector_changes_row_count(base_url, seed) -> None:
         seed.audit_record(action=f"event.{i:02d}")
     status, body = _get(base_url + "/audit?per_page=10")
     assert status == 200
-    assert body.count('<td class="mono"><a href="/audit/') == 10
-    assert "Next →" in body
+    assert body.count('<th scope="row"><a class="tnum when" href="/audit/') == 10
+    assert 'rel="next"' in body
     assert 'class="dropdown-opt active" href="/audit?per_page=10">10' in body
 
 
@@ -580,7 +664,7 @@ def test_audit_invalid_per_page_falls_back_to_default(base_url, seed) -> None:
     seed.audit_record(action="x")
     status, body = _get(base_url + "/audit?per_page=999")
     assert status == 200
-    assert "Show 25" in body  # invalid value -> default, not a crash
+    assert "<summary>25<" in body  # invalid value -> default, not a crash
 
 
 def test_audit_invalid_sort_falls_back_to_default(base_url, seed) -> None:
@@ -607,47 +691,44 @@ def test_audit_only_database_lands_on_audit(tmp_path) -> None:
 
 
 def test_overview_shows_refresh_control_with_default_interval(base_url) -> None:
-    status, body = _get(base_url + "/")
+    status, body = _get(base_url + "/queue")
     assert status == 200
-    assert "auto-refresh 5s" in body
+    assert "auto-refresh 10s" in body
     assert 'action="/settings/refresh"' in body
-    assert 'name="part" value="queue"' in body
+    assert 'name="part"' not in body
 
 
 def test_set_refresh_updates_cookie_and_meta_tag(base_url) -> None:
-    fields = {"part": "queue", "seconds": "30", "return": "/"}
+    fields = {"seconds": "30", "return": "/"}
     status, headers = _post_form(base_url + "/settings/refresh", fields)
     assert status == 303
     assert headers["Location"] == "/"
     cookie = headers["Set-Cookie"].split(";")[0]
-    assert cookie == "firm_refresh_queue=30"
-    _, body = _get_with_cookie(base_url + "/", cookie)
+    assert cookie == "firm_refresh=30"
+    _, body = _get_with_cookie(base_url + "/queue", cookie)
     assert '<meta http-equiv="refresh" content="30">' in body
     assert "auto-refresh 30s" in body
 
 
 def test_set_refresh_off_omits_meta_tag(base_url) -> None:
-    fields = {"part": "queue", "seconds": "0", "return": "/"}
+    fields = {"seconds": "0", "return": "/"}
     _, headers = _post_form(base_url + "/settings/refresh", fields)
     cookie = headers["Set-Cookie"].split(";")[0]
-    _, body = _get_with_cookie(base_url + "/", cookie)
+    _, body = _get_with_cookie(base_url + "/queue", cookie)
     assert "<meta http-equiv=" not in body
     assert "auto-refresh off" in body
 
 
 def test_set_refresh_rejects_invalid_values(base_url) -> None:
-    bad_seconds = {"part": "queue", "seconds": "999", "return": "/"}
-    status, _ = _post_form(base_url + "/settings/refresh", bad_seconds)
-    assert status == 404
-    bad_part = {"part": "bogus", "seconds": "10", "return": "/"}
-    status, _ = _post_form(base_url + "/settings/refresh", bad_part)
-    assert status == 404
+    for bad in ("999", "", "ten"):
+        status, _ = _post_form(base_url + "/settings/refresh", {"seconds": bad, "return": "/"})
+        assert status == 404
 
 
 def test_set_refresh_rejects_unsafe_return(base_url) -> None:
     status, headers = _post_form(
         base_url + "/settings/refresh",
-        {"part": "queue", "seconds": "10", "return": "https://evil.example/steal"},
+        {"seconds": "10", "return": "https://evil.example/steal"},
     )
     assert status == 303
     assert headers["Location"] == "/"  # falls back to a safe default, not the attacker's URL
@@ -656,7 +737,7 @@ def test_set_refresh_rejects_unsafe_return(base_url) -> None:
 def test_overview_shows_theme_control_defaulting_to_system(base_url) -> None:
     status, body = _get(base_url + "/")
     assert status == 200
-    assert '<html data-theme="system">' in body  # unset cookie -> follow the OS
+    assert '<html lang="en" data-theme="system">' in body  # unset cookie -> follow the OS
     assert 'action="/settings/theme"' in body
     assert 'name="theme" value="light"' in body
 
@@ -668,7 +749,7 @@ def test_set_theme_updates_cookie_and_html_attribute(base_url) -> None:
     cookie = headers["Set-Cookie"].split(";")[0]
     assert cookie == "firm_theme=dark"
     _, body = _get_with_cookie(base_url + "/", cookie)
-    assert '<html data-theme="dark">' in body
+    assert '<html lang="en" data-theme="dark">' in body
 
 
 def test_set_theme_rejects_invalid_value(base_url) -> None:
@@ -807,7 +888,8 @@ def test_audit_reference_link(base_url: str, seed: Seeder) -> None:
     link = "/audit?related_to=Dossier%3Aa%3Ab"
     assert f'href="{link}"' in detail
     status, page = _get(base_url + link)
-    assert status == 200 and "document.created" in page and "unrelated.action" not in page
+    rows = _audit_rows(page)
+    assert status == 200 and "document.created" in rows and "unrelated.action" not in rows
     with pytest.raises(HTTPError) as error:
         _get(base_url + "/audit?related_to=Dossier")
     assert error.value.code == 400

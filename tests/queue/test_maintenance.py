@@ -216,6 +216,15 @@ def test_discard_forfeits_slot_promoted_concurrently(
     assert value == 0
 
 
+def test_discard_job_only_failed_refuses_a_job_that_was_retried(runtime, seed) -> None:
+    failed = seed.failed()
+    retried = seed.failed()
+    assert maintenance.retry_failed(runtime, retried)
+    assert maintenance.discard_job(runtime, retried, only_failed=True) is False
+    assert maintenance.discard_job(runtime, failed, only_failed=True) is True
+    assert maintenance.discard_job(runtime, retried) is True  # unchanged without it
+
+
 def test_discard_job_deletes_job_and_executions(
     runtime: Runtime, count: Callable[..., int]
 ) -> None:

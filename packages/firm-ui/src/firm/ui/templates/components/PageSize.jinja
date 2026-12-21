@@ -1,3 +1,4 @@
-{#def current, options #}
-{# `options` is a list of {n, url, active}; render.py builds the per-choice URLs. #}
-<details class="dropdown"><summary>Show {{ current }}{{ icons.chevron }}</summary><div class="dropdown-menu">{% for opt in options %}<a class="dropdown-opt{{ " active" if opt.active else "" }}" href="{{ opt.url }}">{{ opt.n }}{% if opt.active %}{{ icons.check }}{% endif %}</a>{% endfor %}</div></details>
+{#def current, options, label="Show" #}
+{# `options` is a list of {n, url, active}; render.py builds the per-choice URLs. `label` prefixes
+   the current size ("Show 50"); the pager passes "" because it labels the control itself. #}
+<details class="dropdown"><summary>{% if label %}{{ label }} {% endif %}{{ current }}{{ icons.chevron }}</summary><div class="dropdown-menu">{% for opt in options %}<a class="dropdown-opt{{ " active" if opt.active else "" }}" href="{{ opt.url }}">{{ opt.n }}{% if opt.active %}{{ icons.check }}{% endif %}</a>{% endfor %}</div></details>
