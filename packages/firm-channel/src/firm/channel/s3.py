@@ -39,10 +39,16 @@ class S3Channel(Paged):
         message_retention: float = ONE_DAY_SECONDS,
         polling_interval: float = 1.0,
         auto_trim: bool = True,
+        trim_batch_size: int | None = None,
         on_error: Callable[[BaseException], None] = default_on_error,
     ) -> None:
         if not (0 < polling_interval < math.inf and 0 <= message_retention < math.inf):
             raise ValueError("invalid polling interval or retention")
+        if trim_batch_size is not None and (
+            type(trim_batch_size) is not int or trim_batch_size < 1
+        ):
+            raise ValueError("invalid trim batch size")
+        self.trim_batch_size = trim_batch_size
         super().__init__(
             bucket,
             prefix=prefix,
@@ -62,12 +68,19 @@ class S3Channel(Paged):
     def _topic(self, channel: str | bytes) -> str:
         return self.root + digest(normalize_channel(channel))
 
-    def _trim(self, doc: Document) -> tuple[bool, int]:
+    def _trim(self, doc: Document, budget: int | None = None) -> tuple[bool, int]:
         cutoff = (now_utc() - timedelta(seconds=self.message_retention)).isoformat(
             timespec="microseconds"
         )
         messages = doc.get("messages", [])
-        doc["messages"] = [row for row in messages if row[1] >= cutoff]
+        remaining = budget if budget is not None else self.trim_batch_size
+        keep = []
+        for row in messages:
+            if row[1] >= cutoff or remaining == 0:
+                keep.append(row)
+            elif remaining is not None:
+                remaining -= 1
+        doc["messages"] = keep
         removed = len(messages) - len(doc["messages"])
         if removed:
             self._retire_if_empty(doc, "messages")
@@ -92,7 +105,24 @@ class S3Channel(Paged):
     def trim(self, channel: str | bytes | None = None) -> int:
         """Keep the sequence even after the last message expires."""
         topics = [self._topic(channel)] if channel is not None else self.store.iter_keys(self.root)
-        return sum(self._change(page, self._trim) for key in topics for page, _ in self._pages(key))
+        removed = 0
+        for key in topics:
+            for page, _ in self._pages(key):
+                budget = None if self.trim_batch_size is None else self.trim_batch_size - removed
+                removed += self._change(page, lambda doc, n=budget: self._trim(doc, n))
+                if removed == self.trim_batch_size:
+                    return removed
+        return removed
+
+    def summary(self) -> dict[str, int]:
+        topics = messages = size = 0
+        for key in self.store.iter_keys(self.root):
+            topics += 1
+            for page, _ in self._pages(key):
+                rows = self._read(page)[0].get("messages", [])
+                messages += len(rows)
+                size += sum(len(b64decode(r[2])) for r in rows)
+        return {"topics": topics, "messages": messages, "payload_bytes": size}
 
     def broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
         data = b64encode(payload.encode() if isinstance(payload, str) else payload).decode()

@@ -70,7 +70,7 @@ Notes:
 
 ## Shared functional contracts
 
-The same 60 cases exercise SQLite and MemoryS3 by default. Set
+The same 74 cases exercise SQLite and MemoryS3 by default. Set
 `FIRM_TEST_PG_URL`, `FIRM_TEST_MYSQL_URL` or `FIRM_TEST_S3_BUCKET` to add
 PostgreSQL, MySQL or an S3 provider. Use isolated test databases only.
 The fixtures recreate the tested module's tables and remove versions under a
@@ -78,15 +78,17 @@ unique test prefix. Follow the RustFS setup below before using a live bucket.
 
 | Area | Shared cases | Coverage |
 |---|---:|---|
-| Cache | 24 | Reads, writes, misses, counters, multi-key operations |
-| Channels | 13 | Delivery, ordering, subscription boundaries, binary messages |
-| Audit | 17 | History, lookups, filters and argument validation |
-| Queue | 6 | Priority, pause, scheduling, retries, cron and group release |
+| Cache | 28 | Reads, writes, misses, counters, multi-key operations, eviction and encryption |
+| Channels | 14 | Delivery, ordering, subscription boundaries, binary messages and trim limits |
+| Audit | 23 | History, filters, replay, ownership, sealing, archive and pruning |
+| Queue | 9 | Priority, pause, scheduling, retries, cron, groups, drain, clear and async execution |
 
 ```bash
 uv run python -m pytest tests -m backend_contract
 uv run python -m pytest tests -m backend_contract -k live_s3
 ```
+
+The benchmark matrix runs the selected contracts on SQLite, PostgreSQL, MySQL, RustFS and MinIO before timing each backend. It uses separate disposable databases and buckets. Both live S3 providers also run a conditional-write consistency race.
 
 Select `-m backend_contract -k postgres` for the PostgreSQL suite with a configured database.
 The queue fixture adapts SQL enqueue, dispatch and worker entry points to

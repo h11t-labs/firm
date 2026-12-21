@@ -39,6 +39,18 @@ class SQLQueue:
         scheduler.sync_tasks()
         return scheduler.tick(at=now)
 
+    def size(self):
+        return queues.size(self.runtime, "default")
+
+    def latency(self):
+        return queues.latency(self.runtime, "default")
+
+    def clear(self):
+        return queues.clear(self.runtime, "default")
+
+    def drain(self, limit):
+        return run_ready(self.runtime, limit=limit)
+
     def close(self):
         self.runtime.reset()
 
@@ -126,3 +138,46 @@ def test_group_releases_after_failure(worker):
     worker.enqueue(work, 2)
     assert worker.run_once() and worker.run_once() and not worker.run_once()
     assert seen == [1, 2]
+
+
+def test_clear_preserves_scheduled_and_completed_work(worker):
+    seen = []
+    task = job()(lambda x: seen.append(x))
+    worker.enqueue(task, 1)
+    worker.enqueue(task, 2)
+    worker.enqueue_in(timedelta(days=1), task, 3)
+    assert worker.size() == 2 and worker.latency() >= 0
+    assert worker.drain(1) == 1 and seen == [1]
+    assert worker.clear() == 1 and worker.size() == worker.latency() == 0
+    assert worker.clear() == 0 and not worker.run_once()
+
+
+def test_async_handler_and_paused_drain(worker):
+    seen = []
+
+    @job()
+    async def work(n):
+        seen.append(n)
+
+    worker.set_paused(True)
+    worker.enqueue(work, 7)
+    assert worker.drain(3) == 0 and not seen
+    worker.set_paused(False)
+    assert worker.drain(3) == 1 and seen == [7]
+
+
+def test_failure_after_await_retries(worker):
+    import asyncio
+
+    attempts = []
+
+    @job(attempts=2, backoff=0)
+    async def work():
+        await asyncio.sleep(0)
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("expected")
+
+    worker.enqueue(work)
+    assert worker.run_once() and worker.run_once() and not worker.run_once()
+    assert attempts == [1, 1]

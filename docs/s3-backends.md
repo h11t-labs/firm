@@ -28,8 +28,16 @@ Each normalized key maps to one object under `entries/v1/`. The key name is hash
 Values use the same coders and optional `encrypt_key=` as the SQL cache. Set the same
 age and coder options on all clients. Expired entries read as misses. Run `expire()`
 to reclaim them. Both `expire()` and `clear()` scan this namespace and delete only
-the version they read. A concurrent replacement survives. No size-based eviction
-runs in the background. Batch operations commit one key at a time. Two concurrent
+the version they read. A concurrent replacement survives. Set `max_size` (estimated bytes) or `max_entries` and call
+`cache.expiry.run_once()` to remove up to `expiry_batch_size` expired entries first,
+then the oldest insertions until the limits are met. Replacements retain FIFO position.
+Older objects use their creation timestamp and encoded value length as estimates.
+Each pass scans all keys and reads their objects, so the limits and automatic passes
+are opt-in. Use `background_expiry=True` with `expiry_interval` in seconds or
+`auto_expire=True` for probabilistic passes after writes. Pending triggers coalesce.
+Concurrent mutations can leave the cache above a limit until a later pass.
+Use `firm-cache s3 --bucket my-bucket --max-entries 5000 --batch-size 100 trim`
+or supply `--cache-s3-max-entries` and/or `--cache-s3-max-size` to firm-ui. Batch operations commit one key at a time. Two concurrent
 `fetch()` calls may both compute their defaults.
 
 ## Channels
@@ -51,6 +59,8 @@ in commit order. Subscriber cursors live in memory. Restarting a subscriber does
 not replay messages and a subscriber that falls behind retention may miss messages.
 By default a broadcast trims the current page and at most one older page. Call `trim("updates")`
 for an idle topic or `trim()` to scan all topics. Empty topics retain their sequence.
+Set `trim_batch_size` (CLI `--batch-size`) to bound deletions per manual pass and
+per automatically visited page. The default manual pass trims every expired message.
 
 ## Queue
 
@@ -67,8 +77,12 @@ with S3Queue("my-bucket", name="reports") as queue:
 ```
 
 Import the decorated jobs in every worker process. Use `queue.enqueue_at(when, job, ...)`
-or `queue.enqueue_in(delay, job, ...)` for scheduled work. The decorator's own
-`job.enqueue()` continues to use the SQL runtime. Lower priority numbers run first,
+or `queue.enqueue_in(delay, job, ...)` for scheduled work. Bind decorated jobs with `from firm.queue import use_s3` and
+`with use_s3(reports, emails):` using distinct queue names. Inside this scope,
+`job.enqueue()`, `enqueue_in()` and `enqueue_at()` route to the matching S3 queue.
+An unknown name fails before submission. Outside the scope the default is SQL.
+The scope follows async tasks. Enter it separately in new application threads.
+S3 workers bind their own queues during execution, including nested enqueues. Lower priority numbers run first,
 then lower ids. For continuous processing call `worker = queue.worker()`, then
 `worker.start()`. Call `worker.stop(timeout=None)` before closing the queue.
 
@@ -80,6 +94,25 @@ job retry policy. Worker crashes allow redelivery without consuming a retry atte
 Use `failed()` to inspect exhausted jobs and `retry(id)` or `discard(id)` to resolve
 them. Successful jobs leave the queue immediately by default.
 Workers await async handlers. Call `run_once()` from a synchronous worker thread.
+### Worker and operator parity
+
+Use `S3Worker(reports, emails, threads=4)` for named queues in priority order, or
+`queue.worker(threads=4)` for one queue. Each lane claims one job. A poll waits for
+all lanes before the next cycle. Register worker_start, worker_stop and worker_exit
+through the standard hooks. Continuous workers register a heartbeat every 30 seconds.
+The dashboard and `workers` command show workers seen within 90 seconds. Job leases
+remain independent of heartbeat status. One-shot calls have no persistent registration.
+
+Use `queue.drain(limit=100)` or `firm-queue s3 --bucket my-bucket drain --import myapp.jobs`
+to drain ready jobs. Continuous `work` accepts `--threads` and `--polling-interval`.
+Use `jobs --state failed` or the dashboard filter for ready, scheduled, claimed,
+blocked, failed or finished jobs. Filters may scan all pages. Failed attempts expose
+only the exception class. The dashboard hides arguments, error messages and results.
+The explicit `summary` scan reports counts and time since the oldest ready job became
+due. `queue.size()` and `queue.latency()` also scan metadata. Concurrency-group
+status is observed at read time. Clearing ready jobs rechecks each page conditionally
+and leaves owned jobs, including expired claims awaiting takeover, alone.
+
 ### Queue operations
 
 `queue.enqueue_many([(build_report, (42,), {}), (build_report, (43,), {})])`
@@ -129,7 +162,10 @@ channel retention to one day. With the Python API pass configured instances as
 The dashboard closes these adapters when closed.
 
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
-CLI `stats` returns the same metadata as JSON. Pass the next cursor to `stats --cursor`.
+CLI `stats` returns the same metadata as JSON.
+Choose **Calculate totals** or CLI `summary` for an explicit full namespace scan.
+Totals are observations across multiple objects and may move during concurrent writes.
+The totals page disables automatic refresh. Pass the next cursor to `stats --cursor`.
 Queue views read only metadata. Cache and channel views fetch one object per
 displayed key or topic, showing hashed identifiers and omitting payloads.
 A topic sequence is a high-water mark with possible gaps. Message counts cover
