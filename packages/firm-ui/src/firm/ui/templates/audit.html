@@ -1,18 +1,23 @@
 {% extends "layout.html" %}
 {% macro field(name, label) %}<label>{{ label }}<input type="text" name="{{ name }}" value="{{ filters.get(name, "") }}"></label>{% endmacro %}
+{% macro narrow(name, value) %}{{ audit_href({'show_archived': filters.get('show_archived', ''), name: value}, sort=sort, dir=dir, per_page=per_page) }}{% endmacro %}
 {% block content %}
-<h1>Audit{% if source %} <span class="pill warn" title="S3 backend for pilot use">Alpha</span>{% endif %}</h1>
+<div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}{% if source %}<Tag text="Alpha" />{% endif %}</h1><p class="lede">{{ summary }}</p></div><ViewTabs items={{ tabs }} label="Audit views" /></div>
 {% if source %}<Source view={{ source }} />{% endif %}
-{% if integrity_view %}<Integrity view={{ integrity_view }} />{% endif %}
 {% if source and source.batches %}
 {% set batches = source.batches %}
 <p class="secondary">Local S3 batch calls · {{ batches.active }} active · {{ batches.grouped }} grouped · {{ batches.fallback }} individual fallback · {{ batches.errors }} errors</p>
 {% endif %}
-<div class="cards">
-{% for card in cards %}<Card label={{ card.label }} number={{ card.number }} state={{ card.state }} href={{ card.href }} failed={{ card.failed }} />{% endfor %}
-</div>
+{% if integrity_view %}<section class="integrity-block" aria-label="Integrity"><IntegrityVerdict view={{ integrity_view }} /></section>{% endif %}
+<div class="fbar">
+<details class="facet"><summary class="btn">{{ icons.filter }}Filter{{ icons.chevron }}</summary>
 <form method="get" action="{{ audit_base }}" class="filters audit-filters">
+<label>Time<select name="period">{% for o in period_options %}<option value="{{ o.value }}"{% if o.value == filters.get("period", "") %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
+{% if action_menu %}
+<label>Action<select name="action"><option value="">Any action</option>{% for a in action_options %}<option value="{{ a }}"{% if a == filters.get("action", "") %} selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
+{% else %}
 {{ field("action", "Action") }}
+{% endif %}
 {{ field("subject", "Subject (Type:id)") }}
 {{ field("actor", "Actor (Type:id)") }}
 {{ field("related_to", "Related to (Type:id)") }}
@@ -25,33 +30,36 @@
 <input type="hidden" name="per_page" value="{{ per_page }}">
 <input type="hidden" name="sort" value="{{ sort }}">
 <input type="hidden" name="dir" value="{{ dir }}">
+<p id="archive-cost" class="secondary">Hiding archived events checks archive membership and can take longer on large logs.</p>
 <div class="filter-actions">
-<button type="submit" class="primary">{{ icons.filter }}Filter</button>
-<a class="btn" href="{{ audit_base }}">{{ icons.x }}Reset</a>
+<button type="submit" class="primary">Apply</button>
 </div>
 </form>
-<p id="archive-cost" class="secondary">Hiding archived events checks archive membership and can take longer on large logs.</p>
-<Section title="Events"><PageSize current={{ per_page }} options={{ pagesize }} /></Section>
+</details>
+{% for c in chips %}<a class="filter-chip" href="{{ c.href }}" title="Remove this filter"><span class="k">{{ c.label }}</span> {{ c.value }}{{ icons.x }}</a>{% endfor %}
+<span class="fbar-count">{% if filtered %}<b>{{ total | num }}</b> of {{ all_events | num }} {{ "event" if all_events == 1 else "events" }} · <a href="{{ audit_base }}">Clear filters</a>{% else %}<b>{{ total | num }}</b> {{ "event" if total == 1 else "events" }}{% endif %}</span>
+</div>
 {% if rows %}
-<div class="tw"><table><tr>
-{% if integrity_active %}<th class="row-status-th" title="Tamper-evidence">{{ icons.shield }}</th>{% endif %}
-{% if show_archive %}<th class="row-status-th" title="Archive" aria-label="Archive">{{ icons.archive }}</th>{% endif %}
-{% for col in columns %}<SortTh label={{ col.label }} url={{ col.url }} active={{ col.active }} arrow={{ col.arrow }} />{% endfor %}<th>Data</th>
-</tr>
+<div class="tw"><table class="fixed audit" style="min-width:860px"><thead><tr>
+{% if integrity_active %}<th scope="col" class="row-status-th" title="Tamper-evidence">{{ icons.shield }}</th>{% endif %}
+{% if show_archive %}<th scope="col" class="row-status-th" title="Archive" aria-label="Archive">{{ icons.archive }}</th>{% endif %}
+{% for col in columns %}<SortTh label={{ col.label }} url={{ col.url }} active={{ col.active }} arrow={{ col.arrow }} width={{ col.width }} aria={{ col.aria }} />{% endfor %}
+</tr></thead>
+<tbody>
 {% for r in rows %}
 {% set payload = r.data | json_preview %}
+{% if r.day %}<tr class="day"><th colspan="{{ span }}" scope="colgroup">{% if r.day.name %}{{ r.day.name }}<span class="day-date">{{ r.day.date }}</span>{% else %}{{ r.day.date }}{% endif %}</th></tr>
+{% endif %}
 <tr>{% if integrity_active %}<td class="row-status-cell">{{ r.status_icon }}</td>{% endif %}
 {% if show_archive %}<td class="row-status-cell">{% if r.archived %}<span class="row-status ok" role="img" aria-label="Archived" title="Archived">{{ icons.archive }}</span>{% endif %}</td>{% endif %}
-<td class="mono"><a href="{{ audit_base }}/{{ r.id }}">#{{ r.id }}</a></td>
-<td class="secondary"><When value={{ r.created_at }} /></td>
-<td class="mono"><a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'action': r.action}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.action }}</a></td>
-<td class="mono">{% if r.subject_display %}<a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'subject': r.subject_filter}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.subject_display }}</a>{% else %}<Dash />{% endif %}</td>
-<td class="mono">{% if r.actor_display %}<a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'actor': r.actor_filter}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.actor_display }}</a>{% else %}<Dash />{% endif %}</td>
-<td class="mono secondary">{% if r.correlation_id %}<a href="{{ audit_href({'show_archived': filters.get('show_archived', ''), 'correlation_id': r.correlation_id}, sort=sort, dir=dir, per_page=per_page) }}">{{ r.correlation_id }}</a>{% endif %}</td>
-<td class="mono secondary truncate cell-data" title="{{ payload }}">{{ payload }}</td></tr>
+<th scope="row"><a class="tnum when" href="{{ audit_base }}/{{ r.id }}" title="{{ r.created_at | dt }} UTC">{{ r.time }}</a><span class="sub">#{{ r.id }}</span></th>
+<td>{% if r.actor_display %}<a class="cut" href="{{ narrow('actor', r.actor_filter) }}" title="{{ r.actor_display }}">{{ r.actor_display }}</a>{% else %}<Dash />{% endif %}</td>
+<td><a class="mono cut" href="{{ narrow('action', r.action) }}" title="{{ r.action }}">{{ r.action }}</a></td>
+<td>{% if r.subject_display %}<a class="cut" href="{{ narrow('subject', r.subject_filter) }}" title="{{ r.subject_display }}">{{ r.subject_display }}</a>{% else %}<Dash />{% endif %}{% if r.change %}<Change summary={{ r.change }} />{% elif payload %}<span class="mono cut data" title="{{ payload }}">{{ payload }}</span>{% endif %}</td>
+<td>{% if r.correlation_id %}<a class="mono cut trace" href="{{ narrow('correlation_id', r.correlation_id) }}" title="{{ r.correlation_id }}">{{ r.trace_short }}</a>{% else %}<Dash />{% endif %}</td></tr>
 {% endfor %}
-</table></div>
-<Pagination nav={{ pagination }} />
+</tbody></table></div>
+<Pagination nav={{ pagination }} noun="events" sizes={{ pagesize }} per_page={{ per_page }} />
 {% else %}
 <Empty text="No audit events match." />
 {% endif %}

@@ -1,0 +1,5 @@
+{#def summary #}
+{# An event's changes in one cut line under its subject: `field before → after` per field, from
+   render._change_summary (values already shortened; escaped here like any text). The title holds
+   every field. #}
+<span class="cut data change" title="{{ summary.title }}">{% for c in summary["items"] %}{% if not loop.first %}<span class="sep">; </span>{% endif %}<span class="field">{{ c.field }}</span> {% if c.before is defined %}<s>{{ c.before }}</s> → {% endif %}<span class="to">{{ c.after }}</span>{% endfor %}{% if summary.more %}<span class="sep">; </span>+{{ summary.more }} more{% endif %}</span>

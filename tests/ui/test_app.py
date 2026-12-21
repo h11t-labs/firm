@@ -121,10 +121,19 @@ def test_mounted_static_url_can_point_at_the_host_pipeline(dashboard, seed) -> N
 
 
 def test_mounted_landing_redirects_within_the_mount(dashboard, seed) -> None:
-    dashboard.queue = None  # cache is then the first enabled part
+    # with one part on, the root leads straight to it
+    dashboard.queue = dashboard.channel = dashboard.audit = None
     response = _get(DashboardApp(dashboard), "/", prefix="/firm")
     assert response.status == 303
     assert ("Location", "/firm/cache") in response.headers
+
+
+def test_mounted_overview_links_stay_within_the_mount(dashboard, seed) -> None:
+    # with several parts on, the root is the dashboard overview
+    response = _get(DashboardApp(dashboard), "/", prefix="/firm")
+    body = response.body.decode()
+    assert response.status == 200 and "<h1>Overview</h1>" in body
+    assert 'href="/firm/queue">Queue</a>' in body and 'href="/firm/cache">Cache</a>' in body
 
 
 def test_mounted_action_redirects_within_the_mount(app: DashboardApp, seed) -> None:

@@ -45,6 +45,8 @@ class _QueryFilters(TypedDict, total=False):
     action: str | None
     correlation_id: str | None
     archived: bool | None
+    since: datetime | None
+    until: datetime | None
 
 
 @lru_cache(maxsize=8)

@@ -123,7 +123,7 @@ def _event(id_: int, *, row_mac: str | None = _MAC) -> dict:
 
 def test_detail_shows_integrity_cell_when_active(runtime) -> None:
     body = render.audit_detail_page(["audit"], _event(1), row_ctx=_ctx(max_sealed=5))
-    assert ">integrity</div>" in body  # the Kv label
+    assert "<dt>Integrity</dt>" in body  # the definition-list label
     assert 'class="row-status ok"' in body
     assert "Sealed &amp; verified" in body  # the word beside the shield
 
@@ -137,7 +137,7 @@ def test_detail_shows_tampered_cell(runtime) -> None:
 def test_detail_has_no_integrity_cell_when_inactive(runtime) -> None:
     body = render.audit_detail_page(["audit"], _event(1), row_ctx=_ctx(active=False))
     assert "row-status" not in body
-    assert ">integrity</div>" not in body
+    assert "<dt>Integrity</dt>" not in body
 
 
 def test_detail_has_no_integrity_cell_without_context(runtime) -> None:

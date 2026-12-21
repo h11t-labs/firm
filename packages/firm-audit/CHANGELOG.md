@@ -14,6 +14,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 - Primary S3 storage now emits an alpha warning on first use and requires firm-core 1.2.
 
+- Read queries for an overview of one log, in `firm.audit.queries` and (same names and shapes)
+  `firm.audit.storage.s3.queries`: `audit_daily(conn, now, days=7)` counts events per UTC
+  calendar day and `audit_actions(conn, limit=10)` ranks actions by count. On S3 both read the
+  catalog's page summaries: `audit_daily` returns `None` when it would have to read more than
+  `DAILY_PAGE_READS` pages, and `audit_actions` reports `last_event_at` as `None`.
+- `firm.audit.queries.audit_seal_counts(conn, ctx)` counts events per protection class
+  (`sealed`, `unsealed`, `unprotected`). The S3 counterpart always returns `None`: its index
+  keeps no class per event.
+- `audit_count` and `audit_search` (SQL and S3) take keyword-only `since=`/`until=`: a half-open
+  range on `created_at` (aware values are converted to UTC). On S3 only the index pages that
+  straddle a range edge are read; pages wholly inside count from their summaries.
+- `firm.audit.queries.audit_archive_counts(conn, max_checks=500)` reports how many events have a
+  copy in an acknowledged archive batch, the rest, and batches still waiting for a receipt, or
+  `None` when the log is not archived. It leaves the split out (`None`) when more than
+  `max_checks` events would need a content check. The S3 counterpart always returns `None`.
 - Migration `0007` indexes unchanged SQL archive members for counts and pagination.
 - Search and detail queries accept `include_archive=True` to check archive acknowledgements.
 - S3 index filenames fit the 255-byte component limit on filesystem-backed stores.

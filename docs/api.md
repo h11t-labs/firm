@@ -116,7 +116,16 @@ queries.queue_rows(conn, now)                      # -> list[dict]  (name, size,
 queries.queue_names(conn)                          # -> list[str]  (queues with ready jobs)
 queries.queue_size(conn, queue)                    # -> int
 queries.queue_latency(conn, queue, now)            # -> float  (seconds, 0.0 if empty)
-queries.jobs_by_state(conn, state, limit=50, offset=0, queue=None)   # -> list[dict]
+queries.jobs_by_state(conn, state, limit=50, offset=0, queue=None)   # -> list[dict]; failed rows carry "error"
+queries.filtered_jobs(conn, state, queue=None, class_name=None, exception=None, search=None,
+                      limit=50, offset=0)          # jobs_by_state, narrowed; exception: failed only
+queries.count_jobs(conn, state, queue=None, class_name=None, exception=None, search=None)  # -> int
+queries.job_ids(conn, state, after=0, limit=500, among=None)  # -> list[int], ascending (same filters)
+queries.job_groups(conn, state, "queue", limit=50)  # -> [{"name", "count"}]; "queue" | "class"
+queries.failed_exceptions(conn, queue=None, sample=200, limit=10)  # -> [{"name", "count"}]
+queries.exception_name(error)                      # -> "GatewayTimeout" | None
+queries.exception_matches("GatewayTimeout")        # -> SQL predicate on the failed traceback
+queries.jobs_per_hour(conn, now, hours=24)         # -> [{"finished": int, "failed": int}], oldest first
 queries.job_detail(conn, job_id)                   # -> dict | None
 queries.processes(conn, now, alive_threshold=300.0)  # -> list[dict]  (+ age, alive)
 queries.recurring(conn)                            # -> list[dict]
@@ -158,6 +167,14 @@ from firm.cache import queries
 
 queries.cache_stats(conn)                        # -> {"entries": int, "estimated_size": int}
 queries.cache_recent(conn, limit=50, offset=0)   # -> list[dict]  (id, key, byte_size, created_at)
+queries.cache_entries(conn, limit=50, offset=0, sort="size", descending=True)  # same rows; sort: "created" | "size"
+queries.cache_entries(conn, min_byte_size=1024, max_byte_size=10240)  # a size range (index-backed)
+queries.cache_count(conn, min_byte_size=1024)    # -> int, the total for the same size range
+queries.cache_scan(conn, prefix=b"views/", contains=b"products", window=1000)
+# -> {"entries": [...], "matches": int, "scanned": int, "complete": bool}; also created_after=,
+# created_before=, min_/max_byte_size=, sort=, descending=. The key and created_at have no index,
+# so these filters read only the `window` largest entries; complete=False means more were left.
+queries.cache_oldest_created_at(conn)            # -> datetime | None
 # `key` is raw bytes (a cache key is arbitrary bytes — decode it yourself for display);
 # a negative limit/offset raises ValueError.
 ```
@@ -186,6 +203,16 @@ from firm.channel import queries
 queries.channel_stats(conn)                       # -> {"messages": int, "channels": int}
 queries.channel_top(conn, limit=25, offset=0)     # -> list[dict]  (channel, count, last)
 queries.channel_recent(conn, limit=50, offset=0)  # -> list[dict]  (id, channel, payload, created_at)
+queries.channel_messages(conn, b"room:1", limit=50, offset=0)  # the same rows for one channel
+queries.channel_message_count(conn, b"room:1")  # -> int
+queries.channel_last_message_at(conn)             # -> datetime | None
+queries.channel_hourly(conn, now, hours=24)       # -> list[int]  (messages per hour, oldest first)
+# Filtered reads: an exact channel and/or a half-open sent-time range (naive UTC, since <= t < until)
+queries.channel_filter_messages(conn, channel=b"room:1", since=None, until=None, limit=50, offset=0)
+queries.channel_filter_count(conn, channel=None, since=None, until=None)  # -> int
+# Payload substring search (exact bytes), bounded: reads only the newest `scan` filtered messages
+queries.channel_search(conn, b"hello", channel=None, since=None, until=None, scan=1000)
+# -> {"messages": list[dict], "matches": int, "scanned": int, "complete": bool}
 # `channel` and `payload` are raw bytes (decode them yourself for display);
 # a negative limit/offset raises ValueError.
 ```
@@ -233,10 +260,20 @@ from firm.audit import queries
 
 queries.audit_stats(conn)            # -> {"events": int, "actions": int, "last_event_at": dt|None}
 queries.audit_count(conn, archived=None, related_to=None, action=None, subject=None, subject_type=None, subject_id=None,
-                    actor=None, actor_type=None, actor_id=None, correlation_id=None)   # -> int
+                    actor=None, actor_type=None, actor_id=None, correlation_id=None,
+                    since=None, until=None)   # -> int
 queries.audit_search(conn, **same_filters, sort="created_at", dir="desc",
                      limit=25, offset=0, include_archive=False)  # history() shape + row_mac
 queries.audit_detail(conn, event_id, include_archive=False)  # -> dict | None
+queries.audit_daily(conn, now, days=7)    # -> [{"day": date, "count": int}], UTC days, oldest first
+queries.audit_actions(conn, limit=10)     # -> [{"action", "count", "last_event_at"}], most recorded first
+queries.audit_seal_counts(conn, queries.row_integrity_context(conn))
+                                          # -> {"sealed", "unsealed", "unprotected"} | None (not in use)
+queries.audit_archive_counts(conn, max_checks=queries.ARCHIVE_COUNT_CHECKS)
+                                          # -> {"events", "archived", "unarchived", "pending_batches"} | None
+# since/until keep since <= created_at < until (a range on the indexed created_at; aware
+# datetimes are converted to UTC). audit_archive_counts is None when the log is not archived;
+# archived/unarchived are None when more than max_checks events would need a content check.
 # archived=True/False filters by confirmed archive membership before pagination.
 # include_archive=True adds an archived boolean for matching, acknowledged batches.
 queries.SORT_COLUMNS, queries.DEFAULT_SORT # the sortable columns and the default
@@ -276,7 +313,10 @@ enqueue_after_commit(session, my_job, x)   # enqueues iff the session commits
 from firm.ui import BasicAuth, build_dashboard, serve, static_dir
 dash = build_dashboard(database_url=None, queue_url=None, cache_url=None,
                        channel_url=None, audit_url=None,
-                       audit_s3=None, audit_archive=None)   # -> Dashboard (close() when done)
+                       audit_s3=None, audit_archive=None,
+                       audit_logs=None)   # -> Dashboard (close() when done)
+# audit_logs: {name: database URL | Engine | AuditLog}; extra logs under /audit/log/<name>
+dash.audit_sources()   # -> [AuditSource(key, label, log, base)], default SQL, default S3, named
 serve(dash, host="127.0.0.1", port=8787, authenticator=None, channel_trim_retention=None)
 
 # the dashboard without a transport: handle(UIRequest) -> UIResponse
@@ -330,7 +370,7 @@ Database URLs come from `--database-url` or the `FIRM_*_DATABASE_URL` env vars. 
 - `firm.audit.Storage` is the typed persistence contract. Its consistent maintenance scopes implement `firm.audit.storage.StorageView`; see [internals](audit/internals.md#storage-adapters).
 - `firm.audit.s3.S3AuditLog(bucket, *, stream, ...)` remains a compatibility constructor for `AuditLog(storage=S3Storage(...))`. It inherits every audit operation without overriding signing or policy.
 - `firm.audit.storage.s3.outbox`: `create_outbox(bind)`, `pending(engine, stream, *, destination=None) -> int`, `flush(engine, log, *, limit=1000) -> int`.
-- `firm.audit.storage.s3.queries` mirrors `firm.audit.queries` over an `AuditLog` configured with `S3Storage` (`audit_stats`, `audit_count`, `audit_search`, `audit_detail`, `verify_status_row`, `integrity_config`) for the dashboard.
+- `firm.audit.storage.s3.queries` mirrors `firm.audit.queries` over an `AuditLog` configured with `S3Storage` (`audit_stats`, `audit_count`, `audit_search`, `audit_detail`, `audit_daily`, `audit_actions`, `verify_status_row`, `integrity_config`) for the dashboard. There `audit_daily` returns `None` when it cannot count from the page summaries, and `audit_actions` leaves `last_event_at` as `None`; `audit_seal_counts` and `audit_archive_counts` always return `None`. `since`/`until` on `audit_count`/`audit_search` read only the index pages that straddle a range edge.
 - `firm.audit.object_store.Receipt(key, sha256, version_id=None)`; `ObjectStore(bucket, *, prefix="firm-audit", region=None, endpoint_url=None, client=None)`.
 - `firm.audit.archive.Archive(store)`; `publish(entries, *, batch_id=None, scope=None) -> Receipt`; `resume(batch_id) -> Receipt`; `read(receipt_or_key) -> list`; `inspect(receipt_or_key) -> dict`; `read_many(receipts, *, max_events=10000) -> list`; `batches(*, limit=25, continuation=None) -> tuple[list, str | None]` (unverified summaries, batch-ID order); `read_all() -> Iterator[dict]` (every event once, each batch verified).
 - `Archive.export_sql(source, *, stream, batch_id, limit=100, since=None, until=None, continuation=None) -> Receipt`; `Archive.export_s3(source, *, batch_id, limit=100, since=None, until=None, continuation=None) -> Receipt`.
