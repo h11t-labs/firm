@@ -11,16 +11,14 @@ is guarded by whether that part (queue / cache / channel / audit) is enabled on 
 from __future__ import annotations
 
 import os
-import platform
 import re
 import sys
 import traceback
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
 from http.cookies import SimpleCookie
-from importlib import metadata, resources
+from importlib import resources
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -28,19 +26,14 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from sqlalchemy import Engine
 
 from firm._core.clock import now_utc
-from firm._core.schema_setup import schema_revision_state
 from firm.audit import queries as audit_queries
-from firm.audit import schema as audit_schema
 from firm.audit.storage.s3 import queries as s3_queries
 from firm.cache import queries as cache_queries
-from firm.cache import schema as cache_schema
 from firm.channel import queries as channel_queries
-from firm.channel import schema as channel_schema
 from firm.queue import queries as queue_queries
-from firm.queue import schema as queue_schema
 
 from . import actions, render
-from .auth import Allow, Authenticator, AuthRequest, BasicAuth, ProxyHeaderAuth
+from .auth import Allow, Authenticator, AuthRequest
 from .context import AuditSource, Dashboard
 from .render import Urls
 
@@ -192,15 +185,13 @@ class DashboardApp:
     ``authenticator`` runs at the top of every request; ``None`` means something else authenticates
     (the loopback bind of ``firm-ui serve``, or the host application a mount sits behind).
     ``channel_trim_retention`` (seconds) is the trim button's cutoff; ``static_url`` moves the
-    stylesheet link off the built-in route; ``started_at`` is when it was made, which the
-    overview's *Running* section shows.
+    stylesheet link off the built-in route.
     """
 
     dashboard: Dashboard
     authenticator: Authenticator | None = None
     channel_trim_retention: float | None = None
     static_url: str | None = None
-    started_at: datetime = field(default_factory=now_utc)
 
     def handle(
         self, request: UIRequest, *, read_body: Callable[[], bytes] | None = None
@@ -629,82 +620,12 @@ class _Handler:
             channel=channel,
             audit=logs,
             archive=dash.audit_archive is not None,
-            running=self._running(),
             refresh=self._refresh_seconds(),
             request_path=self.request.full_path,
             theme=self._theme(),
             urls=self.urls,
         )
         return _html(body)
-
-    def _running(self) -> dict[str, Any]:
-        """How this dashboard and the parts it reads are set up, for the overview's *Running*
-        section: versions, where it is served and who may sign in, each database (by kind and
-        host, never its credentials) with the parts on it, and whether each part's schema is at
-        its migrations' head."""
-        dash = self.dash
-        # Parts that share a database share a row, though each holds its own engine for it.
-        engines: dict[str, tuple[Engine, list[str]]] = {}
-
-        def note(engine: Engine, part: str) -> None:
-            key = engine.url.render_as_string(hide_password=True)
-            engines.setdefault(key, (engine, []))[1].append(part)
-
-        schemas: list[tuple[str, Engine, str, str]] = []
-        if dash.queue is not None:
-            note(dash.queue.engine, "queue")
-            schemas.append(("queue", dash.queue.engine, "firm.queue", queue_schema.VERSION_TABLE))
-        if dash.cache is not None:
-            note(dash.cache, "cache")
-            schemas.append(("cache", dash.cache, "firm.cache", cache_schema.VERSION_TABLE))
-        if dash.channel is not None:
-            note(dash.channel, "channels")
-            schemas.append(("channels", dash.channel, "firm.channel", channel_schema.VERSION_TABLE))
-        s3_logs: list[str] = []
-        sources = dash.audit_sources()
-        for source in sources:
-            name = f"audit · {source.label}" if len(sources) > 1 else "audit"
-            if isinstance(source.log, Engine):
-                note(source.log, name)
-                schemas.append((name, source.log, "firm.audit", audit_schema.VERSION_TABLE))
-            else:
-                s3_logs.append(name)
-        if dash.audit_archive is not None:
-            s3_logs.append("archive")
-        states = []
-        for part, engine, package, table in schemas:
-            with engine.connect() as conn:
-                state = schema_revision_state(
-                    conn, migrations_package=f"{package}.migrations", version_table=table
-                )
-            states.append({"part": part, "state": state})
-        databases = []
-        for engine, parts in engines.values():
-            with engine.connect():  # so the dialect knows the server's version
-                pass
-            databases.append(
-                {
-                    "kind": render.backend_label(engine.dialect.name),
-                    "version": _server_version(engine),
-                    "where": _database_where(engine),
-                    "parts": parts,
-                }
-            )
-        request = self.request
-        has_audit = bool(dash.audit_sources())
-        return {
-            "versions": _firm_versions(),
-            "python": platform.python_version(),
-            "address": f"{request.scheme}://{request.host}{request.prefix or ''}/"
-            if request.host
-            else "",
-            "sign_in": _sign_in_label(self.app.authenticator),
-            "started_at": self.app.started_at,
-            "databases": databases,
-            "s3": s3_logs,
-            "schemas": states,
-            "audit_key": bool(os.environ.get(_AUDIT_KEY_ENV)) if has_audit else None,
-        }
 
     def _overview(self) -> UIResponse:
         dash = self.dash
@@ -1289,59 +1210,6 @@ def _clamp_page(page: int, total: int, per_page: int) -> int:
     claiming rows exist)."""
     total_pages = max(1, (total + per_page - 1) // per_page)
     return min(max(page, 1), total_pages)
-
-
-# The distributions whose versions the overview lists, in this order; one that is not installed
-# is left out.
-_FIRM_DISTRIBUTIONS = (
-    "firm-ui",
-    "firm-queue",
-    "firm-cache",
-    "firm-channel",
-    "firm-audit",
-    "firm-core",
-)
-
-
-def _firm_versions() -> list[tuple[str, str]]:
-    found = []
-    for name in _FIRM_DISTRIBUTIONS:
-        try:
-            found.append((name, metadata.version(name)))
-        except metadata.PackageNotFoundError:
-            continue
-    return found
-
-
-def _server_version(engine: Engine) -> str | None:
-    """The database server's version as the dialect read it on connect (SQLite: the library's)."""
-    info = getattr(engine.dialect, "server_version_info", None)
-    if not info:
-        return None
-    return ".".join(str(part) for part in info if isinstance(part, int)) or None
-
-
-def _database_where(engine: Engine) -> str:
-    """Which database an engine points at, for display: host and database name, or a SQLite
-    file's name. Never the user name or password."""
-    url = engine.url
-    database = url.database or ""
-    if url.get_backend_name() == "sqlite":
-        return Path(database).name if database and database != ":memory:" else "in memory"
-    host = url.host or ""
-    if url.port:
-        host = f"{host}:{url.port}"
-    return "/".join(part for part in (host, database) if part)
-
-
-def _sign_in_label(authenticator: Authenticator | None) -> str:
-    if authenticator is None:
-        return "None here: the loopback bind or the host application guards it"
-    if isinstance(authenticator, BasicAuth):
-        return "Basic auth"
-    if isinstance(authenticator, ProxyHeaderAuth):
-        return f"Authenticating proxy · {authenticator.header} header"
-    return type(authenticator).__name__
 
 
 def _to_int(value: str, default: int) -> int:

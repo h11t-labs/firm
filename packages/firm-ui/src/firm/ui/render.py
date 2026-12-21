@@ -504,14 +504,13 @@ def home_page(
     channel: dict[str, Any] | None = None,
     audit: list[dict[str, Any]] | None = None,
     archive: bool = False,
-    running: dict[str, Any] | None = None,
     refresh: int = 10,
     request_path: str = "/",
     theme: str = "system",
     urls: Urls = ROOT_URLS,
 ) -> str:
     """The dashboard overview: what needs attention across every part that is on, then one block
-    per part with its headline figures in that part's own form, then how it all runs.
+    per part with its headline figures in that part's own form.
 
     ``queue`` holds ``counts``, ``queue_rows``, ``processes`` and ``backend``; ``cache`` is
     ``cache_stats`` plus ``largest`` (the biggest entries, for the space bar), ``oldest`` and
@@ -519,8 +518,7 @@ def home_page(
     ``audit`` has one entry per log with its ``label``, ``tag``, ``base``, ``stats``
     (``audit_stats``) and ``integrity`` state. An audit log only lands under *Needs attention*
     when its integrity state escalates (tampered, or a verify or sealer that stopped), the same
-    rule the audit pages use. ``running`` is the *Running* section's facts (see
-    ``DashboardApp``)."""
+    rule the audit pages use."""
     attention: list[dict[str, Any]] = []
     blocks: list[dict[str, Any]] = []
     if queue is not None:
@@ -681,7 +679,6 @@ def home_page(
         attention=attention,
         blocks=blocks,
         backends=_home_backends(blocks, logs, archive),
-        running=_running_view(running) if running is not None else None,
     )
 
 
@@ -718,69 +715,6 @@ def _home_backends(blocks: list[dict[str, Any]], logs: list[dict[str, Any]], arc
     if len(names) <= 1:
         return "".join(names)
     return ", ".join(names[:-1]) + " and " + names[-1]
-
-
-def _running_view(running: dict[str, Any]) -> dict[str, Any]:
-    """The *Running* section's facts as display text."""
-    versions = dict(running.get("versions") or [])
-    ui = versions.get("firm-ui")
-    dashboard = " · ".join(
-        part for part in (f"firm-ui {ui}" if ui else "", f"Python {running['python']}") if part
-    )
-    databases = []
-    for db in running.get("databases") or []:
-        kind = db["kind"] or "Database"
-        if db.get("version"):
-            kind += f" {db['version']}"
-        databases.append({"kind": kind, "where": db["where"], "parts": _and_list(db["parts"])})
-    schemas = running.get("schemas") or []
-    behind = [s["part"] for s in schemas if s["state"] == "behind"]
-    unknown = [s["part"] for s in schemas if s["state"] == "unknown"]
-    unstamped = [s["part"] for s in schemas if s["state"] == "unstamped"]
-    if not schemas:
-        schema = None
-    elif behind:
-        schema = {"tone": "warn", "text": f"{_and_list(behind)} behind: run alembic upgrade"}
-    elif unknown:
-        schema = {
-            "tone": "warn",
-            "text": f"{_and_list(unknown)} at a revision this firm does not know: "
-            "is the database migrated by a newer release?",
-        }
-    elif unstamped:
-        schema = {
-            "tone": "",
-            "text": f"{_and_list(unstamped)} not stamped by firm or alembic; the rest at head",
-        }
-    else:
-        names = [s["part"] for s in schemas]
-        schema = {"tone": "ok", "text": f"{_and_list(names)} at the migrations' head"}
-    key = running.get("audit_key")
-    return {
-        "dashboard": dashboard,
-        "address": running.get("address") or "",
-        "sign_in": running["sign_in"],
-        "started_at": running["started_at"],
-        "databases": databases,
-        "s3": _and_list(running.get("s3") or []),
-        "schema": schema,
-        "audit_key": None
-        if key is None
-        else (
-            {"tone": "ok", "text": "set · this process checks every log with it"}
-            if key
-            else {"tone": "warn", "text": "not set · signatures cannot be checked"}
-        ),
-        "packages": [
-            f"{name} {version}" for name, version in versions.items() if name != "firm-ui"
-        ],
-    }
-
-
-def _and_list(items: list[str]) -> str:
-    if len(items) <= 1:
-        return "".join(items)
-    return ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _attention(

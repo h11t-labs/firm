@@ -20,9 +20,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 - A dashboard overview at `/` when more than one part is on, with an Overview tab in the header:
   one *Needs attention* list across all parts (each item tagged with its part), a block per part
   in that part's own form (queue state bar, cache space by prefix, channel messages per hour, a
-  row per audit log with its verdict) and a *Running* section: versions, address, sign-in, start
-  time, databases with the parts on each, schema state against the migrations' head, whether the
-  audit key is set, and the installed firm packages. `DashboardApp.started_at` records the start.
+  row per audit log with its verdict).
 
 ### Changed
 

@@ -5644,11 +5644,7 @@ It points at existing databases and buckets — it never creates or migrates a s
   part (failed jobs, paused queues, processes that stopped reporting, an audit log whose
   integrity is tampered or whose verify stopped), each tagged with its part. Below it each part
   gets a block in its own form: the queue's state bar and counts, the cache's space by key prefix,
-  the channels' messages per hour, and one row per audit log with its integrity verdict. A
-  **Running** section closes the page: the firm-ui and Python versions, where the dashboard is
-  served and how it signs people in, when it started, each database (kind, version, host and
-  database name, never credentials) with the parts on it, whether each part's schema is at its
-  migrations' head, whether `FIRM_AUDIT_KEY` is set, and the installed firm package versions. The
+  the channels' messages per hour, and one row per audit log with its integrity verdict. The
   queue overview itself moves to `/queue`; with only one part on, the root leads straight to that
   part, as before.
 - **Auto-refresh** — one setting for the whole dashboard (header menu, saved in a cookie;

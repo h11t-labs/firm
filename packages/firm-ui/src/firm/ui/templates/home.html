@@ -2,7 +2,7 @@
 {% block content %}
 {# The dashboard overview: every part that is on, at a glance. Alarms from any part, the audit
    logs' integrity included, gather under "Needs attention", each tagged with its part; then one
-   block per part in that part's own form, and how the dashboard and its parts run. #}
+   block per part in that part's own form. #}
 <div class="titlebar"><div><h1>Overview</h1><p class="lede">{{ part_count }} {{ "part" if part_count == 1 else "parts" }}{% if backends %} on {{ backends }}{% endif %} · {% if attention %}{{ attention | length }} {{ "thing needs" if attention | length == 1 else "things need" }} attention{% else %}nothing needs attention{% endif %}</p></div></div>
 <section>
 <div class="sec" style="margin-top:0"><h2>Needs attention</h2>{% if attention %}<span class="note">{{ attention | length }} {{ "item" if attention | length == 1 else "items" }}</span>{% endif %}</div>
@@ -42,24 +42,4 @@
 </section>
 {% endfor %}
 </div>
-{% if running %}
-<section class="running">
-<div class="sec"><h2>Running</h2><span class="note">how this dashboard and its parts are set up</span></div>
-<div class="home-run">
-<dl class="run">
-<dt>Dashboard</dt><dd>{{ running.dashboard }}</dd>
-{% if running.address %}<dt>Served at</dt><dd><span class="mono">{{ running.address }}</span></dd>{% endif %}
-<dt>Sign-in</dt><dd>{{ running.sign_in }}</dd>
-<dt>Started</dt><dd><When value={{ running.started_at }} /> <span class="secondary">· {{ running.started_at | dt }}</span></dd>
-</dl>
-<dl class="run">
-{% for db in running.databases %}<dt>{{ "Database" if loop.first else "" }}</dt><dd>{{ db.kind }}{% if db.where %} · <span class="mono">{{ db.where }}</span>{% endif %}{% if db.parts %} <span class="secondary">· {{ db.parts }}</span>{% endif %}</dd>
-{% endfor %}{% if running.s3 %}<dt>S3</dt><dd>{{ running.s3 }}</dd>{% endif %}
-{% if running.schema %}<dt>Schemas</dt><dd><span class="dot {{ running.schema.tone }}"></span>{{ running.schema.text }}</dd>{% endif %}
-{% if running.audit_key %}<dt>Audit key</dt><dd><span class="dot {{ running.audit_key.tone }}"></span>{{ running.audit_key.text }}</dd>{% endif %}
-</dl>
-</div>
-{% if running.packages %}<div class="home-pkgs">{% for p in running.packages %}<Tag text={{ p }} />{% endfor %}</div>{% endif %}
-</section>
-{% endif %}
 {% endblock %}
