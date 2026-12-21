@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from base64 import b64decode, b64encode
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -11,7 +12,9 @@ from .._core.clock import now_utc
 from .._core.poller import default_on_error
 from .._core.s3.objects import digest
 from .._core.s3.state import Document, Documents
+from .entries import compute_byte_size
 from .keys import normalize_key
+from .s3_expiry import S3Expiry
 from .serialization import Coder, JSONCoder, build_encrypted_coder
 from .store import TWO_WEEKS_SECONDS
 
@@ -30,11 +33,30 @@ class S3Cache(Documents):
         region: str | None = None,
         endpoint_url: str | None = None,
         max_age: float | None = TWO_WEEKS_SECONDS,
+        max_entries: int | None = None,
+        max_size: int | None = None,
+        expiry_batch_size: int = 100,
+        auto_expire: bool = False,
+        background_expiry: bool = False,
+        expiry_interval: float = 60,
         max_key_bytesize: int = 1024,
         coder: Coder | None = None,
         encrypt_key: str | bytes | Sequence[str | bytes] | None = None,
         on_error: Callable[[BaseException], None] = default_on_error,
     ) -> None:
+        if any(v is not None and (type(v) is not int or v < 0) for v in (max_size, max_entries)):
+            raise ValueError("invalid cache limits")
+        if (
+            type(expiry_batch_size) is not int
+            or expiry_batch_size < 1
+            or not 0 < expiry_interval < math.inf
+        ):
+            raise ValueError("invalid expiry batch size or interval")
+        self.max_size = max_size
+        self.max_entries = max_entries
+        self.expiry_batch_size = expiry_batch_size
+        self.auto_expire = auto_expire
+        self.encrypted = encrypt_key is not None
         base = coder or JSONCoder()
         self.coder = build_encrypted_coder(base, encrypt_key) if encrypt_key is not None else base
         self.max_age = max_age
@@ -48,6 +70,23 @@ class S3Cache(Documents):
             region=region,
             endpoint_url=endpoint_url,
         )
+
+        self.expiry = S3Expiry(self, expiry_interval, background_expiry)
+        if auto_expire or background_expiry:
+            self.expiry.start()
+
+    def summary(self) -> dict[str, int]:
+        return self.expiry.summary()
+
+    def close(self) -> None:
+        self.expiry.shutdown()
+        super().close()
+
+    def _store_value(self, doc: Document, key: str | bytes, data: bytes) -> None:
+        now = now_utc().isoformat()
+        doc.setdefault("inserted", doc.get("created", now))
+        size = compute_byte_size(normalize_key(key, self.max_key_bytesize), data, self.encrypted)
+        doc.update(created=now, value=b64encode(data).decode(), byte_size=size)
 
     def _key(self, key: str | bytes) -> str:
         return self.root + digest(normalize_key(key, self.max_key_bytesize))
@@ -84,15 +123,18 @@ class S3Cache(Documents):
         return self._get(key) is not _MISS
 
     def set(self, key: str | bytes, value: Any, *, unless_exist: bool = False) -> bool:
-        blob = b64encode(self.coder.dumps(value)).decode()
+        blob = self.coder.dumps(value)
 
         def write(doc: Document) -> tuple[bool, bool]:
             if unless_exist and self._live(doc):
                 return False, False
-            doc.update(created=now_utc().isoformat(), value=blob)
+            self._store_value(doc, key, blob)
             return True, True
 
-        return self._change(self._key(key), write)
+        written = self._change(self._key(key), write)
+        if self.auto_expire and written:
+            self.expiry.maybe_trigger()
+        return written
 
     def fetch(
         self, key: str | bytes, default: Any, *, force: bool = False, skip_nil: bool = False
@@ -111,12 +153,13 @@ class S3Cache(Documents):
         def add(doc: Document) -> tuple[bool, int]:
             old = self._value(doc, strict=True)
             value = (0 if old is _MISS else int(old)) + by
-            doc.update(
-                created=now_utc().isoformat(), value=b64encode(self.coder.dumps(value)).decode()
-            )
+            self._store_value(doc, key, self.coder.dumps(value))
             return True, value
 
-        return self._change(self._key(key), add)
+        result = self._change(self._key(key), add)
+        if self.auto_expire:
+            self.expiry.maybe_trigger()
+        return result
 
     def decrement(self, key: str | bytes, by: int = 1) -> int:
         return self.increment(key, -by)

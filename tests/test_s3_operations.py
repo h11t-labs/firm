@@ -129,3 +129,136 @@ def test_local_backpressure_rejects_before_upload_then_recovers():
     assert q.enqueue(work) == 1
     app = DashboardApp(build_dashboard(queue_s3=q))
     assert b"Local publishers 0 / 1" in app.handle(UIRequest("GET", "/s3/queue")).body
+
+
+def test_scoped_s3_enqueue_and_nested_async_work():
+    from firm.queue import S3Worker, use_s3
+
+    client = MemoryS3()
+    seen = []
+    with (
+        S3Queue("b", client=client) as first,
+        S3Queue("b", client=client, name="reports") as reports,
+    ):
+
+        @job(queue="reports")
+        def child(value):
+            seen.append(value)
+
+        @job()
+        async def parent():
+            child.enqueue("nested")
+
+        with use_s3(first):
+            with pytest.raises(ValueError, match="reports"):
+                child.enqueue("missing")
+            with use_s3(reports):
+                child.enqueue_at(now_utc(), "direct")
+            parent.enqueue_in(timedelta(seconds=-1))
+        worker = S3Worker(first, reports)
+        assert worker.drain(1) == 1 and not seen
+        assert worker.drain() == 2
+        assert seen == ["direct", "nested"]
+
+
+def test_s3_worker_threads_lifecycle_and_presence():
+    from threading import Barrier, Event
+
+    client = MemoryS3()
+    gate = Barrier(3, timeout=10)
+    release = Event()
+    errors = []
+    with S3Queue("b", client=client, on_error=errors.append) as q:
+
+        @job()
+        def work():
+            gate.wait()
+            assert release.wait(10)
+
+        q.enqueue(work)
+        q.enqueue(work)
+        worker = q.worker(threads=2)
+        with patch("firm.queue.s3_runtime.HOOKS.fire") as fire:
+            worker.start()
+            try:
+                gate.wait()
+                assert q.summary()["claimed"] == 2
+                assert [v["threads"] for v in q.workers().values()] == [2]
+            finally:
+                release.set()
+                worker.stop(timeout=None)
+            assert [c.args[0] for c in fire.call_args_list] == [
+                "worker_start",
+                "worker_stop",
+                "worker_exit",
+            ]
+        assert not errors and not q.workers()
+        assert q.size() == 0
+
+
+def test_s3_clear_and_filtered_dashboard():
+    q = S3Queue("b", client=MemoryS3(), on_error=lambda exc: None)
+
+    @job()
+    def bad():
+        raise ValueError("sensitive message")
+
+    q.enqueue(bad)
+    assert q.drain() == 1
+    q.enqueue(bad)
+    active = q.claim()
+    q.enqueue_in(timedelta(days=1), bad)
+    q.enqueue(bad)
+    assert q.size() == 1
+    app = DashboardApp(build_dashboard(queue_s3=q))
+    view = app.handle(UIRequest("GET", "/s3/queue", query="state=failed"))
+    assert b"ValueError" in view.body and b"sensitive message" not in view.body
+    assert b"scheduled</td>" not in view.body
+    assert app.handle(UIRequest("GET", "/s3/queue", query="state=oops")).status == 400
+    assert app.handle(UIRequest("POST", "/s3/queue/clear")).status == 303
+    assert q.size() == 0 and q.summary()["scheduled"] == 1 and q.failed()
+    q.acknowledge(active)
+
+
+def test_claim_wins_race_with_clear():
+    client = MemoryS3()
+    q = S3Queue("b", client=client)
+    q.enqueue(job()(lambda: None))
+    other = S3Queue("b", client=client)
+    swap = q.store.swap
+    claimed = []
+
+    def race(*args, **kw):
+        claimed.append(other.claim())
+        return swap(*args, **kw)
+
+    with patch.object(q.store, "swap", side_effect=race):
+        assert q.clear() == 0
+    other.acknowledge(claimed[0])
+
+
+def test_queue_permit_status():
+    q = S3Queue("b", client=MemoryS3())
+    task = job(concurrency={"group": "one", "key": lambda: "shared"})(lambda: None)
+    q.enqueue(task)
+    q.enqueue(task)
+    active = q.claim()
+    assert q.summary()["blocked"] == 1 and q.clear() == 0
+    q.acknowledge(active)
+    assert q.summary()["ready"] == 1 and q.clear() == 1
+
+
+def test_s3_filtered_cursors_and_stale_worker():
+    q = S3Queue("b", client=MemoryS3())
+    task = job()(lambda: None)
+    q.enqueue_many([(task, (), {})] * 3)
+    q.fail(q.claim())
+    q.fail(q.claim())
+    page = q.inspect_page(limit=1, status="failed")
+    assert page["rows"][0]["id"] == 2
+    assert q.inspect_page(page["next"], status="failed")["rows"][0]["id"] == 1
+    q.update_worker("ab", 3)
+    with patch("firm.queue.s3_publish.now_utc", return_value=now_utc() + timedelta(seconds=100)):
+        assert not q.workers()
+        q.update_worker("cd", 1)
+        assert list(q.workers()) == ["cd"]

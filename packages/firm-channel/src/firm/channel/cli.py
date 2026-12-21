@@ -60,6 +60,7 @@ s3 = s3_group(
     main,
     S3Channel,
     "firm-channel",
+    click.option("--batch-size", "trim_batch_size", type=click.IntRange(min=1)),
     click.option("--retention", "message_retention", type=click.FloatRange(min=0), default=86400),
 )
 

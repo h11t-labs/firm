@@ -7,6 +7,7 @@ register them, and a database URL via ``--database-url`` or ``FIRM_QUEUE_DATABAS
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import threading
 import time
@@ -191,7 +192,42 @@ def maintenance(database_url: str | None, imports: tuple[str, ...]) -> None:
 s3 = s3_group(main, S3Queue, "firm-queue", click.option("--name", default="default"))
 
 
+@s3.command("workers")
+@click.pass_obj
+def s3_workers(queue: S3Queue) -> None:
+    click.echo(json.dumps(queue.workers()))
+
+
+@s3.command("jobs")
+@click.option("--state", type=click.Choice(S3Queue.states))
+@click.option("--cursor", default="")
+@click.pass_obj
+def s3_jobs(queue: S3Queue, state: str | None, cursor: str) -> None:
+    click.echo(json.dumps(queue.inspect_page(cursor, status=state or "")))
+
+
+@s3.command("drain")
+@click.option("--import", "imports", multiple=True, required=True)
+@click.option("--limit", type=click.IntRange(min=0), default=100)
+@click.option("--keep-results", is_flag=True)
+@click.pass_obj
+def s3_drain(queue: S3Queue, imports: tuple[str, ...], limit: int, keep_results: bool) -> None:
+    for module in imports:
+        importlib.import_module(module)
+    queue.keep_results = keep_results
+    click.echo(f"processed {queue.drain(limit)} job(s)")
+
+
+@s3.command("clear")
+@click.confirmation_option(prompt="Discard ready jobs in this queue?")
+@click.pass_obj
+def s3_clear(queue: S3Queue) -> None:
+    click.echo(queue.clear())
+
+
 @s3.command("work")
+@click.option("--threads", type=click.IntRange(min=1), default=1)
+@click.option("--polling-interval", type=click.FloatRange(min=0, min_open=True), default=1.0)
 @click.option("--import", "imports", multiple=True, required=True)
 @click.option("--once", is_flag=True)
 @click.option("--keep-results", is_flag=True)
@@ -204,6 +240,8 @@ def s3_work(
     queue: S3Queue,
     imports: tuple[str, ...],
     once: bool,
+    threads: int,
+    polling_interval: float,
     keep_results: bool,
     tasks: str | None,
     sweep_interval: int | None,
@@ -217,8 +255,9 @@ def s3_work(
     if tasks:
         module, _, attr = tasks.partition(":")
         recurring = getattr(importlib.import_module(module), attr)
-    next_tick = next_sweep = 0.0
-    while True:
+
+    def maintenance() -> None:
+        nonlocal next_tick, next_sweep
         now = time.monotonic()
         if recurring and now >= next_tick:
             queue.tick(recurring)
@@ -226,11 +265,20 @@ def s3_work(
         if sweep_interval and now >= next_sweep:
             queue.sweep_arguments(dry_run=False)
             next_sweep = now + sweep_interval
-        worked = queue.run_once()
-        if once:
-            return
-        if not worked:
+
+    next_tick = next_sweep = 0.0
+    maintenance()
+    if once:
+        queue.run_once()
+        return
+    worker = queue.worker(threads=threads, polling_interval=polling_interval)
+    worker.start()
+    try:
+        while True:
             time.sleep(1)
+            maintenance()
+    finally:
+        worker.stop(timeout=None)
 
 
 @s3.command("retry")

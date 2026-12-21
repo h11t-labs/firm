@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -191,3 +191,32 @@ class Publications(Paged):
 
     def recurring(self) -> Document:
         return self._read(self._page(self.key, self._latest(self.key)))[0].get("recurring", {})
+
+    def _workers_key(self) -> str:
+        return self.store.prefix + "workers/v1/" + digest(self.key.encode())
+
+    @staticmethod
+    def _active(doc: Document) -> Document:
+        cutoff = now_utc() - timedelta(seconds=90)
+        return {
+            k: v
+            for k, v in doc.get("workers", {}).items()
+            if datetime.fromisoformat(v["heartbeat"]) > cutoff
+        }
+
+    def update_worker(self, ident: str, threads: int | None) -> None:
+        """Advisory process presence only. Job ownership is fenced independently."""
+
+        def edit(doc: Document) -> tuple[bool, None]:
+            active = self._active(doc)
+            if threads is None:
+                active.pop(ident, None)
+            else:
+                active[ident] = {"threads": threads, "heartbeat": now_utc().isoformat()}
+            doc["workers"] = active
+            return True, None
+
+        self._change(self._workers_key(), edit)
+
+    def workers(self) -> Document:
+        return self._active(self._read(self._workers_key())[0])
