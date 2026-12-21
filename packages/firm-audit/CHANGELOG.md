@@ -6,12 +6,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
-- Keep empty split reference filters consistent across count, search and history.
-
-- Stage grouped S3 audit writes concurrently before publishing the ordered page.
+## [1.2.0] - 2026-12-21
 
 ### Added
 
+- Stage grouped S3 audit writes concurrently before publishing the ordered page.
 - Optional `S3Storage(max_publishers=...)` bounds concurrent single and grouped writes.
 
 - `AuditLog.write_many()` accepts prepared events and can publish a group on one S3 page.
@@ -88,6 +87,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Fixed
 
+- Keep empty split reference filters consistent across count, search and history.
 - The sealer seals only a contiguous run of settled rows. A row created after the grace cutoff
   now holds back the rows above it instead of being skipped, so a late write with an old
   `created_at` (a retried prepared event, a delayed outbox relay) or a clock-skewed writer no
@@ -228,6 +228,8 @@ inter-package pins to `~=1.0.0`.
   counterpart) running on SQLite, PostgreSQL, or MySQL/MariaDB.
 - Opt-in retention, `history()` querying, and a `firm-audit` CLI.
 
-[Unreleased]: https://github.com/h11t-labs/firm/compare/firm-audit-v1.0.0...HEAD
+[Unreleased]: https://github.com/h11t-labs/firm/compare/v1.3.0...HEAD
+[1.2.0]: https://github.com/h11t-labs/firm/compare/firm-audit-v1.1.0...v1.3.0
+[1.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-audit-v1.1.0
 [1.0.0]: https://github.com/h11t-labs/firm/compare/firm-audit-v0.1.0...firm-audit-v1.0.0
 [0.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-audit-v0.1.0

@@ -6,17 +6,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-21
+
+### Fixed
+
 - Report unknown parallel migration stamps even alongside the expected head.
-
-- Expose per-key S3 delete errors to adapters.
-
-- S3 reads can reuse supplied bytes after a conditional GET returns 304.
-
-- Pollers accept a non-blocking stop request.
-- Check versioned S3 prefixes against a quiescent survivor before returning a node to service.
 
 ### Added
 
+- Expose per-key S3 delete errors to adapters.
+- S3 reads can reuse supplied bytes after a conditional GET returns 304.
+- Pollers accept a non-blocking stop request.
+- Check versioned S3 prefixes against a quiescent survivor before returning a node to service.
 - Shared per-instance S3 publisher admission and rejection counters.
 
 - Conditional S3 document updates with bounded retries for mutable state.
@@ -62,6 +63,8 @@ inter-package pins to `~=1.0.0`.
   poller, the process registry, and configuration plumbing. Not intended for direct use;
   installed automatically by the other `firm-*` packages.
 
-[Unreleased]: https://github.com/h11t-labs/firm/compare/firm-core-v1.0.0...HEAD
+[Unreleased]: https://github.com/h11t-labs/firm/compare/v1.3.0...HEAD
+[1.2.0]: https://github.com/h11t-labs/firm/compare/firm-core-v1.0.1...v1.3.0
+[1.0.1]: https://github.com/h11t-labs/firm/releases/tag/firm-core-v1.0.1
 [1.0.0]: https://github.com/h11t-labs/firm/compare/firm-core-v0.1.0...firm-core-v1.0.0
 [0.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-core-v0.1.0
