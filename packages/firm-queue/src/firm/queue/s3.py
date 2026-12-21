@@ -6,6 +6,7 @@ import asyncio
 import math
 import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -14,7 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 from .._core.clock import now_utc
-from .._core.s3.objects import MAX_OBJECT_BYTES, ObjectConflict, digest
+from .._core.s3.objects import MAX_OBJECT_BYTES, DeleteRejected, ObjectConflict, digest
 from .._core.s3.state import PAGE_SIZE, Document, encode
 from .concurrency import ConcurrencySpec
 from .hooks import HOOKS
@@ -382,7 +383,23 @@ class S3Queue(Publications, Groups):
 
     def _cleanup(self, uid: str) -> None:
         try:
-            self.store.delete_keys([self._payload_key(uid)])
+            # This UUID belongs to a completed job and cannot be reused.
+            # Never repeat a handler, a mutable-key delete or a whole batch.
+            key = self._payload_key(uid)
+            for attempt in range(6):
+                try:
+                    self.store.delete_keys([key])
+                    return
+                except DeleteRejected as exc:
+                    error = exc.errors[0]
+                    if (
+                        attempt == 5
+                        or len(exc.errors) != 1
+                        or error.get("Key") != key
+                        or error.get("Code") not in {"SlowDown", "SlowDownWrite"}
+                    ):
+                        raise
+                    time.sleep(0.1 * 2**attempt)
         except Exception as exc:
             # Completion is already durable. Never redeliver for cleanup failure.
             self.on_error(exc)

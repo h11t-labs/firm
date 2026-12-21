@@ -389,3 +389,33 @@ def test_continuous_worker_survives_sweep_error():
     assert "TimeoutError" in result.stderr
     worker.return_value.start.assert_called_once()
     worker.return_value.stop.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("code", "recover", "attempts"),
+    [("SlowDownWrite", True, 2), ("SlowDown", False, 6), ("AccessDenied", False, 1)],
+)
+def test_post_commit_throttle_does_not_repeat_handler(code, recover, attempts):
+    errors = []
+    calls = []
+    client = MemoryS3()
+    q = S3Queue("b", client=client, on_error=errors.append)
+    task = job()(lambda: calls.append("once"))
+    q.enqueue(task)
+    delete = client.delete_objects
+
+    def throttle(**kwargs):
+        if recover and mocked.call_count > 1:
+            return delete(**kwargs)
+        return {"Errors": [{"Code": code, "Key": kwargs["Delete"]["Objects"][0]["Key"]}]}
+
+    with (
+        patch.object(client, "delete_objects", side_effect=throttle) as mocked,
+        patch("firm.queue.s3.time.sleep"),
+    ):
+        assert q.run_once()
+        assert mocked.call_count == attempts
+    assert q.claim() is None
+    assert calls == ["once"]
+    assert len(errors) == int(not recover)
+    assert q.sweep_arguments() == int(not recover)

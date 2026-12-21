@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Retry explicit S3 throttling of completed job argument cleanup without replaying handlers.
+
 - Prefer a configurable S3 page shard within each job priority and steal from idle peers.
 
 - Publish optional ETag-bound page priority floors for faster cold S3 claims.

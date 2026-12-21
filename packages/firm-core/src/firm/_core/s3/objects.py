@@ -26,6 +26,14 @@ def _endpoint_identity(url: str) -> str:
     )
 
 
+class DeleteRejected(RuntimeError):
+    """S3 returned per-key errors in a successful HTTP response."""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        self.errors = errors
+        super().__init__(f"S3 refused to delete {len(errors)} object(s): {errors[0]}")
+
+
 class ObjectConflict(ValueError):
     """The immutable key already contains different bytes."""
 
@@ -304,7 +312,7 @@ class ObjectStore:
         )
         errors = result.get("Errors") or []
         if errors:
-            raise RuntimeError(f"S3 refused to delete {len(errors)} object(s): {errors[0]}")
+            raise DeleteRejected(errors)
 
     def close(self) -> None:
         if self._owns_client:
