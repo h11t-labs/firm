@@ -11,6 +11,7 @@ from typing import Any, Self, TypeVar
 from uuid import uuid4
 
 from . import warn_alpha
+from .admission import Publisher
 from .objects import ObjectConflict, ObjectStore, error_code
 
 T = TypeVar("T")
@@ -21,7 +22,7 @@ def encode(value: Any) -> bytes:
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
 
 
-class Documents:
+class Documents(Publisher):
     """One conditional PUT per mutation. Never retry an ambiguous network error."""
 
     version = "v1"
@@ -33,9 +34,11 @@ class Documents:
         prefix: str,
         kind: str,
         client: Any = None,
+        max_publishers: int | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
     ) -> None:
+        super().__init__(max_publishers)
         warn_alpha()
         self.store = ObjectStore(
             bucket,

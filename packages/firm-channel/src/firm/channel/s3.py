@@ -36,6 +36,7 @@ class S3Channel(Paged):
         *,
         prefix: str = "firm-channel",
         client: Any = None,
+        max_publishers: int | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
         message_retention: float = ONE_DAY_SECONDS,
@@ -56,6 +57,7 @@ class S3Channel(Paged):
             prefix=prefix,
             kind="topics",
             client=client,
+            max_publishers=max_publishers,
             region=region,
             endpoint_url=endpoint_url,
         )
@@ -160,6 +162,10 @@ class S3Channel(Paged):
         }
 
     def broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
+        with self._publish_slot():
+            self._broadcast(channel, payload)
+
+    def _broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
         data = b64encode(payload.encode() if isinstance(payload, str) else payload).decode()
         key = self._topic(channel)
 

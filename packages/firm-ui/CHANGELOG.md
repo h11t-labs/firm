@@ -10,6 +10,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Show local publisher limits and rejections on all primary S3 event and data views.
+
 - Several audit logs on one dashboard. `build_dashboard(audit_logs={name: url | engine |
   AuditLog})`, or `--audit-log NAME=URL` / `--audit-s3-log NAME=LOG_ID` on the command line, adds
   named logs beside the default SQL and S3 logs. Each gets its own overview, event list and detail

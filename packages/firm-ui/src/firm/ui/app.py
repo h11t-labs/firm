@@ -674,9 +674,7 @@ class _Handler:
                 workers=queue.workers()
                 if queue and (totals or self.request.params.get("workers") == ["1"])
                 else None,
-                publishers=self.dash.queue_s3.publisher_status()
-                if kind == "queue" and self.dash.queue_s3
-                else {},
+                publishers=source.publisher_status(),
                 paused=self.dash.queue_s3.paused()
                 if kind == "queue" and self.dash.queue_s3
                 else False,

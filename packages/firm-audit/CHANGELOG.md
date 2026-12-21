@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Optional `S3Storage(max_publishers=...)` bounds concurrent single and grouped writes.
+
 - `AuditLog.write_many()` accepts prepared events and can publish a group on one S3 page.
   Retry the original batch on an uncertain outcome. Individual writes can commit separately.
 - `AuditLog.stats()`, `count()`, `search()` and `detail()` expose the dashboard queries on SQL and S3.

@@ -5,6 +5,7 @@
 <div class="titlebar"><div><h1>Audit{% if backend %}<Tag text={{ backend }} />{% endif %}{% if source %}<Tag text="Alpha" />{% endif %}</h1><p class="lede">{{ summary }}</p></div><ViewTabs items={{ tabs }} label="Audit views" /></div>
 {% if source %}<Source view={{ source }} />{% endif %}
 {% if source and source.batches %}
+<span>Local publishers {{ source.publishers.active }} / {{ source.publishers.limit or "unlimited" }} · Rejected {{ source.publishers.rejected }}</span>
 {% set batches = source.batches %}
 <p class="secondary">Local S3 batch calls · {{ batches.active }} active · {{ batches.grouped }} grouped · {{ batches.fallback }} individual fallback · {{ batches.errors }} errors</p>
 {% endif %}

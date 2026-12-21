@@ -88,7 +88,7 @@ uv run python -m pytest tests -m backend_contract
 uv run python -m pytest tests -m backend_contract -k live_s3
 ```
 
-The benchmark matrix runs the selected contracts on SQLite, PostgreSQL, MySQL, RustFS and MinIO before timing each backend. It uses separate disposable databases and buckets. Both live S3 providers also run a conditional-write consistency race.
+The benchmark matrix runs the selected contracts on SQLite, PostgreSQL, MySQL, RustFS and MinIO before timing each backend. It uses separate disposable databases and buckets. Both live S3 providers also run a conditional-write consistency race, a process crash test and concurrent producer cycles. See [beta qualification](s3-backends.md#beta-qualification).
 
 Select `-m backend_contract -k postgres` for the PostgreSQL suite with a configured database.
 The queue fixture adapts SQL enqueue, dispatch and worker entry points to

@@ -3009,6 +3009,7 @@ def s3_source(log: Any) -> dict[str, Any]:
         hint="Batches assign IDs. Sealing, retention and verification "
         "run under one maintenance lease",
     )
+    view["publishers"] = log.storage.publisher_status()
     view["batches"] = log.storage.batch_status()
     return view
 

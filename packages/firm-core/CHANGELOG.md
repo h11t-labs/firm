@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Shared per-instance S3 publisher admission and rejection counters.
+
 - Conditional S3 document updates with bounded retries for mutable state.
 
 - `schema_setup.schema_revision()` compares a package's version stamp with its bundled

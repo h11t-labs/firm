@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Optional `S3Channel(max_publishers=...)` bounds concurrent broadcasts.
+
 - Alpha `S3Channel` with ordered per-topic delivery and retention.
 - `queries.channel_messages(conn, channel, limit, offset)` and
   `queries.channel_message_count(conn, channel)`: one channel's buffered messages and how many

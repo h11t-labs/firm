@@ -30,6 +30,7 @@ class S3Cache(Documents):
         *,
         prefix: str = "firm-cache",
         client: Any = None,
+        max_publishers: int | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
         max_age: float | None = TWO_WEEKS_SECONDS,
@@ -67,6 +68,7 @@ class S3Cache(Documents):
             prefix=prefix,
             kind="entries",
             client=client,
+            max_publishers=max_publishers,
             region=region,
             endpoint_url=endpoint_url,
         )
@@ -126,7 +128,6 @@ class S3Cache(Documents):
         return self._get(key) is not _MISS
 
     def set(self, key: str | bytes, value: Any, *, unless_exist: bool = False) -> bool:
-        blob = self.coder.dumps(value)
 
         def write(doc: Document) -> tuple[bool, bool]:
             if unless_exist and self._live(doc):
@@ -134,7 +135,9 @@ class S3Cache(Documents):
             self._store_value(doc, key, blob)
             return True, True
 
-        written = self._change(self._key(key), write)
+        with self._publish_slot():
+            blob = self.coder.dumps(value)
+            written = self._change(self._key(key), write)
         if self.auto_expire and written:
             self.expiry.maybe_trigger()
         return written
@@ -159,7 +162,8 @@ class S3Cache(Documents):
             self._store_value(doc, key, self.coder.dumps(value))
             return True, value
 
-        result = self._change(self._key(key), add)
+        with self._publish_slot():
+            result = self._change(self._key(key), add)
         if self.auto_expire:
             self.expiry.maybe_trigger()
         return result

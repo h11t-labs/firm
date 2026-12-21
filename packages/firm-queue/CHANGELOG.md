@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- Queue admission uses the shared S3 limit with the existing publisher status API.
+
 - Alpha `S3Queue` with renewable claims, scheduled jobs, retries, atomic batches, recurring jobs, concurrency groups, optional results and argument cleanup.
 - `queries.jobs_by_state(conn, "failed")` rows carry `error`, the recorded traceback text, so a
   list can show why each job failed without one `job_detail` call per row.

@@ -2,6 +2,7 @@
 {% block content %}
 <div class="titlebar"><div><h1>S3 · {{ kind | title }}{% if name %} · {{ name }}{% endif %}<Tag text="Alpha" /></h1>
 <p class="lede mono">{{ location }}</p></div><ViewTabs items={{ views }} label="S3 backends" /></div>
+<span>Local publishers {{ publishers.active }} / {{ publishers.limit or "unlimited" }} · Rejected {{ publishers.rejected }}</span>
 {% if summary %}
 <div class="tw"><table>{% for k,v in summary.items() %}<tr><th>{{ k | replace("_"," ") | title }}</th><td class="mono">{{ v }}</td></tr>{% endfor %}</table></div>
 {% endif %}
@@ -26,7 +27,6 @@
 {% endif %}
 <Section title="Current page"><div class="actions">
 {% if kind == "queue" %}
-<span>Local publishers {{ publishers.active }} / {{ publishers.limit or "unlimited" }} · Rejected {{ publishers.rejected }}</span>
 {% if paused %}<strong>Paused</strong>{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ 'resume' if paused else 'pause' }}"><button>{{ 'Resume' if paused else 'Pause' }}</button></form>
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/retry-all"{{ confirm("Retry every failed job in this queue?") }}><button>Retry all failed</button></form>

@@ -237,6 +237,54 @@ Use a separate prefix per environment. Keep the bucket private and grant writes
 only to trusted producers and workers. A queue writer can submit arguments to
 registered jobs. Use the SDK credential chain. Injected clients stay caller-owned.
 
+## Publisher limits and retries
+
+Pass `max_publishers=8` to `S3Queue`, `S3Channel`, `S3Cache` or the audit
+`S3Storage` adapter to admit up to eight concurrent publications **per instance**.
+The default is unlimited. Size the limit using measured latency and throughput
+on your endpoint. Four independent pods with one such instance each can have
+32 publications in flight. A slow consumer can still accumulate a durable queue backlog.
+
+- A saturated adapter raises `BlockingIOError` before submitting that publication.
+  Apply bounded retries with jitter or return backpressure to the caller.
+- A queue batch or audit group takes one slot including individual fallback.
+  Each broadcast, cache set or counter update takes one slot. Cache multi-writes
+  acquire slots per key and can partially complete. A fetch can read and compute
+  before its set is admitted. Deletes, maintenance and SQL outbox staging are separate.
+- `publisher_status()` and the dashboard show active, limit and rejected counts
+  for the local instance only. A standalone dashboard cannot observe producer
+  counters in another pod. Counters reset on restart.
+- An interrupted network call can already have committed. For audit, durably
+  store the original prepared bytes upstream and replay those exact bytes.
+  Check queue, counter and channel state before resubmitting. A subscription
+  can catch up across an outage within retention while its process stays alive.
+  A restarted subscriber starts at the current cursor.
+
+## Beta qualification
+
+The PR matrix exercises competing writers, crash recovery after a committed
+audit page, expired queue claims, counter persistence and channel catch-up on
+MinIO and RustFS. The RustFS job also stops and restarts its disposable server
+with clients connected. Weekly runs repeat concurrent producer cycles for five
+minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
+endpoint and SDK credentials as described in [testing](testing-and-contributing.md)
+and run:
+
+```bash
+FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=86400 uv run pytest -s tests/test_s3_live_recovery.py
+```
+
+Use a dedicated versioned bucket with room for all cycles until fixture cleanup.
+Each cycle opens four independent producers, checks ordered delivery per producer,
+drains and compares job identities, verifies audit actions and checks the counter
+with fresh readers. Each cycle uses a new prefix. This measures repeated recovery
+and contention, not growth of a single log. Run the separate scale benchmarks too.
+
+Keep the alpha warning until a full soak on both providers, a multi-node failover
+exercise and sustained overload tests pass. Require zero missing confirmed writes,
+no duplicate audit events after prepared replay, no stale claim acknowledgements
+and recovery without restarting healthy clients. Queue handlers must remain idempotent.
+
 ## Cache
 
 ```python
@@ -7173,7 +7221,7 @@ uv run python -m pytest tests -m backend_contract
 uv run python -m pytest tests -m backend_contract -k live_s3
 ```
 
-The benchmark matrix runs the selected contracts on SQLite, PostgreSQL, MySQL, RustFS and MinIO before timing each backend. It uses separate disposable databases and buckets. Both live S3 providers also run a conditional-write consistency race.
+The benchmark matrix runs the selected contracts on SQLite, PostgreSQL, MySQL, RustFS and MinIO before timing each backend. It uses separate disposable databases and buckets. Both live S3 providers also run a conditional-write consistency race, a process crash test and concurrent producer cycles. See [beta qualification](s3-backends.md#beta-qualification).
 
 Select `-m backend_contract -k postgres` for the PostgreSQL suite with a configured database.
 The queue fixture adapts SQL enqueue, dispatch and worker entry points to
