@@ -39,9 +39,12 @@ def pressure(b: Backend, payload: str, workers: int, n: int, rate: float, capaci
         b.log.record(key, correlation_id=str(i), data={"payload": payload})
         m.latency("operation", perf_counter() - due)
 
-    with m.phase(
-        "audit.pressure", n, workers=workers, offered=n, target_rate=rate, capacity=capacity
-    ) as stats, ThreadPoolExecutor(workers) as pool:
+    with (
+        m.phase(
+            "audit.pressure", n, workers=workers, offered=n, target_rate=rate, capacity=capacity
+        ) as stats,
+        ThreadPoolExecutor(workers) as pool,
+    ):
         pending = set()
         start = perf_counter()
         peak = 0
