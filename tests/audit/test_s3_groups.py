@@ -68,3 +68,30 @@ def test_full_page_successor_stays_grouped(object_client, monkeypatch):
         assert log.storage.batch_status()["grouped"] == 2
         assert log.write_many(second) == receipts
         assert [row["id"] for row in log.history()] == [4, 3, 2, 1]
+
+
+def test_group_parallel_uploads_drain_before_replay(object_client, monkeypatch):
+    from threading import Barrier, Event
+
+    together = Barrier(2, timeout=5)
+    completed = Event()
+    upload = Journal._upload
+    with open_log(object_client) as log:
+        pair = [log.prepare("before"), log.prepare("after")]
+
+        def interrupted(self, entry, body):
+            together.wait()
+            if entry == pair[0].entry_id:
+                raise TimeoutError
+            result = upload(self, entry, body)
+            completed.set()
+            return result
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(Journal, "_upload", interrupted)
+            with pytest.raises(UnknownBatchOutcome):
+                log.write_many(pair)
+            assert completed.is_set()
+            assert log.count() == 0
+        log.write_many(pair)
+        assert [row["action"] for row in log.history()] == ["after", "before"]
