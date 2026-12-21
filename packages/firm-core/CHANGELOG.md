@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Check versioned S3 prefixes against a quiescent survivor before returning a node to service.
+
 ### Added
 
 - Shared per-instance S3 publisher admission and rejection counters.

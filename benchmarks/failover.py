@@ -1,11 +1,14 @@
 """Cross-node reads before and after the fourth disposable MinIO process rejoins."""
 
+import json
 import os
 import sys
 from contextlib import closing
+from pathlib import Path
 
 import boto3
 
+from firm._core.s3.rejoin import differences, snapshot, wait_ready
 from firm.audit import AuditLog, S3Storage
 from firm.cache import S3Cache
 from firm.channel import S3Channel
@@ -26,6 +29,12 @@ def main(phase: str) -> None:
             client.put_bucket_versioning(
                 Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
             )
+    checkpoint = Path(os.environ["FIRM_REJOIN_CHECKPOINT"])
+    if phase == "rejoined":
+        with closing(boto3.client("s3", endpoint_url=endpoint)) as client:
+            expected_versions = json.loads(checkpoint.read_text())
+            elapsed = wait_ready(client, bucket, "", expected_versions)
+            print(f"Rejoined after {elapsed:.2f}s across {len(expected_versions)} keys")
     seen: list[str] = []
 
     @job()
@@ -44,7 +53,8 @@ def main(phase: str) -> None:
     ):
         if phase != "seed":
             expected = ["seed"] if phase == "degraded" else ["seed", "degraded"]
-            require(cache.get("n") == len(expected), "counter mismatch")
+            count = cache.get("n")
+            require(count == len(expected), f"{phase} counter {count!r}, expected {len(expected)}")
             require(channel.summary()["messages"] == len(expected), "message count mismatch")
             require(
                 [row["action"] for row in log.search(sort="id", dir="asc")] == expected,
@@ -56,6 +66,12 @@ def main(phase: str) -> None:
             channel.broadcast("topic", phase)
             queue.enqueue(process, phase)
             log.record(phase)
+            require(cache.get("n") == (1 if phase == "seed" else 2), "writer counter mismatch")
+    if phase == "degraded":
+        with closing(boto3.client("s3", endpoint_url=endpoint)) as client:
+            versions = snapshot(client, bucket, "")
+            require(not differences(client, bucket, "", versions), "survivor inconsistent")
+            checkpoint.write_text(json.dumps(versions))
     print(f"Verified MinIO {phase} at {endpoint}")
 
 
