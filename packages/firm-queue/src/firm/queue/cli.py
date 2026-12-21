@@ -290,14 +290,25 @@ def s3_work(
     def maintenance() -> None:
         nonlocal next_tick, next_sweep
         now = time.monotonic()
-        if recurring and now >= next_tick:
-            for source in selected:
-                source.tick([t for t in recurring if t.job.queue_name == source.name])
+        tick = recurring and now >= next_tick
+        sweep = sweep_interval and now >= next_sweep
+        if tick:
             next_tick = now + 5
-        if sweep_interval and now >= next_sweep:
-            for source in selected:
-                source.sweep_arguments(dry_run=False)
+        if sweep_interval and sweep:
             next_sweep = now + sweep_interval
+        for source in selected:
+            try:
+                if tick:
+                    source.tick([t for t in recurring if t.job.queue_name == source.name])
+                if sweep:
+                    source.sweep_arguments(dry_run=False)
+            except Exception as exc:
+                if once:
+                    raise
+                click.echo(
+                    f"S3 maintenance failed for {source.name} ({type(exc).__name__})", err=True
+                )
+                source.on_error(exc)
 
     next_tick = next_sweep = 0.0
     maintenance()

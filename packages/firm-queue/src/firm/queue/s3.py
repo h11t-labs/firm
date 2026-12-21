@@ -159,7 +159,11 @@ class S3Queue(Publications, Groups):
                     ready = []
                     future = []
                     for ident, row in page.get("jobs", {}).items():
-                        if row["failed"] or "result" in row or row.get("group") in blocked:
+                        if (
+                            row["failed"]
+                            or "result" in row
+                            or (row.get("group") in blocked and row["conflict"] == "block")
+                        ):
                             continue
                         due = datetime.fromisoformat(row["due"])
                         if due > now:
@@ -175,15 +179,16 @@ class S3Queue(Publications, Groups):
             if best is None or self.paused():
                 return None
             _, ident = best
-            previous = len(blocked)
-            result = self._take(ident, blocked)
-            if len(blocked) == previous:
+            result, raced = self._take(ident, blocked)
+            if raced:
                 contention += 1
             if result is not None:
                 return result
         return None
 
-    def _take(self, ident: int, blocked: set[str]) -> Claim | None:
+    def _take(self, ident: int, blocked: set[str]) -> tuple[Claim | None, bool]:
+        """Return the claim and whether another writer won this candidate."""
+
         def take(doc: Document) -> tuple[bool, tuple[str, Document] | None]:
             now = now_utc()
             row = doc.get("jobs", {}).get(str(ident))
@@ -205,7 +210,7 @@ class S3Queue(Publications, Groups):
 
         saved = self._change(self._job_page(ident), take)
         if saved is None:
-            return None
+            return None, True
         token, row = saved
         deadline = datetime.fromisoformat(row["due"])
         if now_utc() >= deadline:
@@ -232,16 +237,16 @@ class S3Queue(Publications, Groups):
                     return True, None
 
                 self._change(self._job_page(ident), unblock)
-            return None
+            return None, False
         try:
             arguments = self.store.read(self._payload_key(row["payload"]))[0].decode()
         except (FileNotFoundError, ValueError) as exc:
             self.fail(claim)
             self.on_error(exc)
-            return None
+            return None, False
         if now_utc() >= deadline:
             raise ObjectConflict("S3 job lease expired during argument read")
-        return replace(claim, arguments=arguments)
+        return replace(claim, arguments=arguments), False
 
     def _owned(self, doc: Document, claim: Claim) -> Document:
         row = doc.get("jobs", {}).get(str(claim.id))

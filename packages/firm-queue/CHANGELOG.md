@@ -10,6 +10,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 - Alpha `S3Queue` with renewable claims, scheduled jobs, retries, atomic batches, recurring jobs, concurrency groups, optional results and argument cleanup.
 
+### Fixed
+
+- SQL workers wait for async jobs to complete before acknowledging them. Malformed job
+  arguments and async exceptions now follow the job failure and retry policy.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added
