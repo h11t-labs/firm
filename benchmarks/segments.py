@@ -17,7 +17,7 @@ from .backend import open_backend
 class Prototype:
     """One writer's local index. A cold start reconstructs it from the committed chain."""
 
-    def __init__(self, store: ObjectStore, protocol: str):
+    def __init__(self, store: ObjectStore, protocol: str) -> None:
         if protocol not in ("slots", "manifest"):
             raise ValueError(protocol)
         self.store = store
