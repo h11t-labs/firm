@@ -20,7 +20,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 - A dashboard overview at `/` when more than one part is on, with an Overview tab in the header:
   one *Needs attention* list across all parts (each item tagged with its part), a block per part
   in that part's own form (queue state bar, cache space by prefix, channel messages per hour, a
-  row per audit log with its verdict).
+  row per audit log with its verdict), and a *System* section: firm, Python and SQLAlchemy
+  versions, the databases and S3 buckets in use, each part's schema against its migrations, the
+  sign-in and whether the audit key is set. `DashboardApp(started_at=…)` sets the start time it
+  shows.
 
 ### Changed
 

@@ -3,6 +3,8 @@ on every attention item."""
 
 from __future__ import annotations
 
+import sqlalchemy
+
 from firm._core.database import create_engine_for
 from firm.audit import AuditLog
 from firm.cache import Cache
@@ -66,6 +68,44 @@ def test_attention_items_carry_their_part(tmp_path) -> None:
     finally:
         dash.close()
     assert '<span class="tag">Queue</span><b>billing is paused</b>' in body
+
+
+def test_system_section_lists_versions_storage_schemas_and_sign_in(tmp_path) -> None:
+    from importlib import metadata
+
+    dash = build_dashboard(database_url=_all_parts(tmp_path))
+    try:
+        body = _home(DashboardApp(dash))
+    finally:
+        dash.close()
+    assert "<h2>System</h2>" in body
+    assert f'<span class="v">{metadata.version("firm-ui")}</span>' in body
+    assert '<span class="tag">queue ' in body
+    assert '<span class="v">SQLite ' in body  # kind and the library's version
+    assert '<span class="mono">app.db</span>' in body  # the file, never its directory
+    assert str(tmp_path) not in body
+    assert '<span class="v">All at head</span>' in body  # create_schema stamps each part
+    assert '<span class="v">None here</span>' in body
+    assert "audit key not set" in body
+
+
+def test_system_section_reports_a_schema_behind(tmp_path) -> None:
+    from firm.cache import schema as cache_schema
+
+    url = _all_parts(tmp_path)
+    engine = create_engine_for(url)
+    with engine.begin() as conn:
+        table = sqlalchemy.table(cache_schema.VERSION_TABLE, sqlalchemy.column("version_num"))
+        conn.execute(table.update().values(version_num="0001"))
+    engine.dispose()
+    dash = build_dashboard(database_url=url)
+    try:
+        body = _home(DashboardApp(dash))
+    finally:
+        dash.close()
+    assert '<div class="warn"><span class="l">Schemas</span><span class="v">1 behind</span>' in body
+    assert "cache at 0001, head is " in body
+    assert "run alembic upgrade head" in body
 
 
 def _now():

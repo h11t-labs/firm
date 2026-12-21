@@ -480,6 +480,22 @@ a.pg:hover { background: var(--surface-2); color: var(--text); text-decoration: 
   .home-part:nth-child(n) { padding-left: 0; padding-right: 0; border-right: 0; }
   .home-part:nth-child(n+2) { border-top: 1px solid var(--border); }
 }
+/* The overview's System section: four cells in the part blocks' rhythm. */
+.home-system { margin-top: .5rem; padding-top: 1.5rem; border-top: 1px solid var(--border); }
+.home-system .sec { margin-top: 0; align-items: baseline; }
+.sys-cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem 2rem; }
+.sys-cells > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.sys-cells .l { font-size: var(--fs-xs); color: var(--text-2); }
+.sys-cells .v { font-size: 1.375rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.sys-cells .d { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
+.sys-cells .v + .d { margin-top: .2rem; }
+.sys-cells .warn .l, .sys-cells .warn .v { color: var(--warn); }
+.sys-cells .dot { display: inline-block; margin-right: .4rem; vertical-align: .05em; }
+.sys-cells .dot.ok { background: var(--ok); } .sys-cells .dot.warn { background: var(--st-scheduled); }
+.sys-cells .pkgs { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .45rem; }
+.sys-cells .pkgs .tag { margin: 0; }
+@media (max-width: 860px) { .sys-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .sys-cells { grid-template-columns: minmax(0, 1fr); } }
 .home-part .sec { margin-top: 0; align-items: baseline; }
 .home-part h2 a { color: var(--text); }
 .home-part .sec a.note { white-space: nowrap; }
@@ -811,7 +827,7 @@ details.json pre { margin-top: .5rem; }
   body { padding-inline: 1rem; }
   /* The part tabs drop to their own full-width row so the refresh and theme controls stay on screen. */
   header.top .tabs { order: 3; flex-basis: 100%; }
-  header.top .tabs a { flex: 1; text-align: center; padding-block: .5rem; }
+  header.top .tabs a { flex: 1 1 auto; text-align: center; padding: .5rem .35rem; }
   nav.sub { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   nav.sub a { white-space: nowrap; min-height: 44px; }
   nav.sub a.active { order: -1; }  /* the current section stays on screen */

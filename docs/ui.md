@@ -56,7 +56,11 @@ It points at existing databases and buckets — it never creates or migrates a s
   part (failed jobs, paused queues, processes that stopped reporting, an audit log whose
   integrity is tampered or whose verify stopped), each tagged with its part. Below it each part
   gets a block in its own form: the queue's state bar and counts, the cache's space by key prefix,
-  the channels' messages per hour, and one row per audit log with its integrity verdict. The
+  the channels' messages per hour, and one row per audit log with its integrity verdict. A
+  *System* section at the bottom shows the installed firm versions with Python and SQLAlchemy,
+  each database (kind, version, host or SQLite file; never credentials) and S3 bucket in use,
+  whether every part's schema is at the head of its migrations (a part behind names the
+  `alembic upgrade` it needs), how people sign in, and whether the audit key is set. The
   queue overview itself moves to `/queue`; with only one part on, the root leads straight to that
   part, as before.
 - **Auto-refresh** — one setting for the whole dashboard (header menu, saved in a cookie;

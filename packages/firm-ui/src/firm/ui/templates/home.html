@@ -2,7 +2,7 @@
 {% block content %}
 {# The dashboard overview: every part that is on, at a glance. Alarms from any part, the audit
    logs' integrity included, gather under "Needs attention", each tagged with its part; then one
-   block per part in that part's own form. #}
+   block per part in that part's own form, and how the dashboard is set up. #}
 <div class="titlebar"><div><h1>Overview</h1><p class="lede">{{ part_count }} {{ "part" if part_count == 1 else "parts" }}{% if backends %} on {{ backends }}{% endif %} · {% if attention %}{{ attention | length }} {{ "thing needs" if attention | length == 1 else "things need" }} attention{% else %}nothing needs attention{% endif %}</p></div></div>
 <section>
 <div class="sec" style="margin-top:0"><h2>Needs attention</h2>{% if attention %}<span class="note">{{ attention | length }} {{ "item" if attention | length == 1 else "items" }}</span>{% endif %}</div>
@@ -42,4 +42,15 @@
 </section>
 {% endfor %}
 </div>
+{% if system %}
+<section class="home-system">
+<div class="sec"><h2>System</h2><span class="note">{{ system.note }}</span></div>
+<div class="sys-cells">
+<div><span class="l">firm-ui</span><span class="v">{{ system.ui }}</span><span class="d">{{ system.runtime }}</span>{% if system.packages %}<span class="pkgs">{% for p in system.packages %}<Tag text={{ p }} />{% endfor %}</span>{% endif %}</div>
+<div><span class="l">Storage</span><span class="v">{{ system.storage }}</span>{% for line in system.storage_lines %}<span class="d">{{ line.lead }}<span class="mono">{{ line.mono }}</span>{{ line.tail }}</span>{% endfor %}</div>
+<div{% if system.schema.tone %} class="{{ system.schema.tone }}"{% endif %}><span class="l">Schemas</span><span class="v">{{ system.schema.value }}</span>{% for line in system.schema_lines %}<span class="d">{{ line }}</span>{% endfor %}</div>
+<div><span class="l">Sign-in</span><span class="v">{{ system.sign_in }}</span>{% if system.key %}<span class="d"><span class="dot {{ system.key.tone }}"></span>{{ system.key.text }}</span>{% endif %}{% if system.address %}<span class="d mono">{{ system.address }}</span>{% endif %}</div>
+</div>
+</section>
+{% endif %}
 {% endblock %}

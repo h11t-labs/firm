@@ -504,6 +504,7 @@ def home_page(
     channel: dict[str, Any] | None = None,
     audit: list[dict[str, Any]] | None = None,
     archive: bool = False,
+    system: dict[str, Any] | None = None,
     refresh: int = 10,
     request_path: str = "/",
     theme: str = "system",
@@ -518,7 +519,8 @@ def home_page(
     ``audit`` has one entry per log with its ``label``, ``tag``, ``base``, ``stats``
     (``audit_stats``) and ``integrity`` state. An audit log only lands under *Needs attention*
     when its integrity state escalates (tampered, or a verify or sealer that stopped), the same
-    rule the audit pages use."""
+    rule the audit pages use. ``system`` is the *System* section's facts (see
+    ``DashboardApp``); without it the section is left out."""
     attention: list[dict[str, Any]] = []
     blocks: list[dict[str, Any]] = []
     if queue is not None:
@@ -679,6 +681,7 @@ def home_page(
         attention=attention,
         blocks=blocks,
         backends=_home_backends(blocks, logs, archive),
+        system=_system_view(system) if system is not None else None,
     )
 
 
@@ -715,6 +718,91 @@ def _home_backends(blocks: list[dict[str, Any]], logs: list[dict[str, Any]], arc
     if len(names) <= 1:
         return "".join(names)
     return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _system_view(system: dict[str, Any]) -> dict[str, Any]:
+    """The *System* section's four cells (versions, storage, schemas, sign-in), each a label, one
+    large value and a line or two under it, plus the uptime note in its heading."""
+    versions = dict(system.get("versions") or [])
+    packages = [
+        f"{name.removeprefix('firm-')} {version}"
+        for name, version in versions.items()
+        if name != "firm-ui"
+    ]
+    dbs = system.get("databases") or []
+    kinds = {
+        " ".join(p for p in (db["kind"] or "Database", db["version"] or "") if p) for db in dbs
+    }
+    # One line for the databases (their hosts, or SQLite files), one per S3 bucket.
+    storage_lines = []
+    if dbs:
+        places = list(dict.fromkeys(db["host"] or db["name"] for db in dbs))
+        shown = ", ".join(places[:2]) + (f" +{len(places) - 2}" if len(places) > 2 else "")
+        count = f" · {len(dbs)} databases" if len(dbs) > 1 else ""
+        storage_lines.append({"lead": "", "mono": shown, "tail": count})
+    for b in system.get("buckets") or []:
+        storage_lines.append(
+            {"lead": "S3 ", "mono": b["bucket"], "tail": " · " + ", ".join(b["parts"])}
+        )
+    if len(kinds) == 1:
+        storage_value = kinds.pop()
+    elif dbs:
+        storage_value = f"{len(dbs)} databases"
+    else:
+        storage_value = "S3"
+
+    schemas = system.get("schemas") or []
+    behind = [s for s in schemas if s["state"] == "behind"]
+    unknown = [s for s in schemas if s["state"] == "unknown"]
+    unstamped = [s for s in schemas if s["state"] == "unstamped"]
+    current = [s for s in schemas if s["state"] == "current"]
+    schema_lines: list[str] = []
+    for s in (behind + unknown)[:2]:
+        schema_lines.append(f"{s['part']} at {s['stamped']}, head is {s['head']}")
+    if unstamped:
+        names = ", ".join(s["part"] for s in unstamped)
+        schema_lines.append(f"{names}: no version stamp")
+    if current and (behind or unknown or unstamped):
+        schema_lines.append(f"the other {len(current)} at head")
+    if behind:
+        schema = {"value": f"{len(behind)} behind", "tone": "warn"}
+        schema_lines.append("run alembic upgrade head")
+    elif unknown:
+        schema = {"value": f"{len(unknown)} newer", "tone": "warn"}
+        schema_lines.append("migrated by a newer release than this one")
+    elif unstamped and not current:
+        schema = {"value": "Not stamped", "tone": ""}
+    else:
+        schema = {"value": "All at head" if schemas else "—", "tone": ""}
+        if schemas and not schema_lines:
+            schema_lines.append(", ".join(s["part"] for s in schemas))
+
+    key = system.get("audit_key")
+    logs = system.get("audit_logs") or 0
+    if key is None:
+        key_line = None
+    elif key:
+        key_line = {
+            "tone": "ok",
+            "text": f"audit key set, checks {logs} {'log' if logs == 1 else 'logs'}",
+        }
+    else:
+        key_line = {"tone": "warn", "text": "audit key not set"}
+    started = system["started_at"]
+    return {
+        "note": f"up {_humanize((now_utc() - started).total_seconds())} · started "
+        f"{started.strftime('%d %b %H:%M')} UTC",
+        "ui": versions.get("firm-ui", "—"),
+        "runtime": f"Python {system['python']} · SQLAlchemy {system['sqlalchemy']}",
+        "packages": packages,
+        "storage": storage_value,
+        "storage_lines": storage_lines,
+        "schema": schema,
+        "schema_lines": schema_lines,
+        "sign_in": system["sign_in"],
+        "key": key_line,
+        "address": system.get("address") or "",
+    }
 
 
 def _attention(
