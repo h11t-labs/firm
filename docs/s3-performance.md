@@ -1,8 +1,9 @@
 # S3 performance at one million items
 
 A large backlog is feasible to store, but the cost of operating it depends on
-which paths you use. The queue dashboard reads a few objects. A fresh worker
-reads all active metadata pages to choose the highest priority job. Prefer
+which paths you use. The queue dashboard reads a few objects. Without a refreshed
+[priority index](s3-backends.md#cold-queue-workers), a fresh worker reads all
+active metadata pages to choose the highest priority job. Prefer
 long-running workers and multiple smaller queues for independent workloads.
 For high rates, compare against SQL under your own workload before deployment.
 
@@ -62,12 +63,20 @@ without executing a million handlers.
 |---|---:|---:|---:|---:|---:|
 | Publish all batches | 7,813 | 31,250 | 1,007,813 | 0 | 8.45 s |
 | First dashboard page | 2 | 3 | 0 | 0 | 1.41 ms |
-| First claim | 8 | 7,816 | 1 | 0 | 771 ms |
+| Cold claim without index | 8 | 7,817 | 1 | 0 | 5.95 s |
+| Refresh priority index | 8 | 7,813 | 1 | 0 | 7.27 s |
+| Cold claim with index | 8 | 5 | 1 | 0 | 229 ms |
 | Next claim | 8 | 4 | 1 | 0 | 6.76 ms |
 | Renew once and acknowledge twice | 0 | 3 | 3 | 2 | 0.57 ms |
 | Argument sweep, dry run | 1,000 | 7,813 | 0 | 0 | 1.80 s |
 
-The cold claim read 238,496,260 bytes versus 60,170 on the next claim.
+The cold claims and refresh come from a separate offline rerun under concurrent
+test load. Compare requests and bytes across runs, as timings depend on the host.
+The first cold claim read 238,496,260 bytes. After the warm sample and two
+acknowledgements, a refresh read 238,436,150 bytes and wrote 185,645 bytes.
+A new adapter then read 250,825 bytes to claim job 103. The warm second claim
+read 60,170 bytes. ETag lengths depend on the provider. Priority mix, scheduling
+and churn can force the indexed worker to inspect every active page.
 Even a warm worker lists the whole page directory. An argument sweep also
 lists each remaining payload. Limit sweep frequency and avoid running one per replica.
 
@@ -83,8 +92,8 @@ The default auto-trim setting can add reads and writes to older pages.
 |---|---:|---:|---:|---:|
 | Publish individually | 1,000,000 | 1,007,812 | 1,000,000 | 41.27 s |
 | Dashboard, one topic | 2 | 1 | 0 | 0.48 ms |
-| Deliver all messages | 1 | 7,813 | 0 | 680 ms |
-| Idle poll | 1 | 1 | 0 | 0.022 ms |
+| Deliver all messages | 0 | 7,813 | 0 | — |
+| Idle poll | 0 | 1 | 0 | — |
 | Trim all messages | 9 | 7,813 | 7,813 | 207 ms |
 
 Publishing these short messages rewrote about 3.23 GB of page bodies. Catch-up
@@ -92,6 +101,7 @@ read 49.5 MB. Message size and how often the listener polls affect these totals.
 
 ### Repeated operations
 
+Historical timings before the cursor and priority index changes.
 100 consecutive samples per row, in milliseconds. Claim samples use distinct
 jobs after two initial claims. Each idle poll checks the existing subscription.
 

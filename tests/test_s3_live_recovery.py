@@ -94,16 +94,16 @@ def test_live_s3_process_death(live_s3):
             assert queue.claim() is None
 
 
-def _cycle(options, rounds):
+def _cycle(options, rounds, log_id, offset):
     """Four independent producers. Reopen readers and verify every checkpoint."""
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import ExitStack
 
     from firm.queue import job
 
+    sequences = range(offset, offset + rounds)
     seen = []
     messages = []
-    log_id = str(uuid4())
     done = Event()
 
     @job()
@@ -121,7 +121,7 @@ def _cycle(options, rounds):
             channel = stack.enter_context(S3Channel(**options))
             queue = stack.enter_context(S3Queue(**options))
             log = stack.enter_context(AuditLog(storage=S3Storage(**options, log_id=log_id)))
-            for seq in range(rounds):
+            for seq in sequences:
                 label = f"{index}-{seq}"
                 cache.increment("n")
                 queue.enqueue(consume, label)
@@ -134,30 +134,31 @@ def _cycle(options, rounds):
             list(pool.map(produce, range(4)))
         assert done.wait(15)
 
-    expected = [f"{i}-{j}" for i in range(4) for j in range(rounds)]
+    expected = [f"{i}-{j}" for i in range(4) for j in sequences]
     with (
         S3Cache(**options) as cache,
         S3Queue(**options) as queue,
         AuditLog(storage=S3Storage(**options, log_id=log_id)) as reader,
     ):
-        assert cache.get("n") == len(expected)
+        assert cache.get("n") == 4 * (offset + rounds)
         assert queue.drain(limit=len(expected) + 1) == len(expected)
         assert sorted(seen) == sorted(expected)
-        assert reader.count() == len(expected)
-        assert sorted(row["action"] for row in reader.search(limit=len(expected))) == sorted(
+        assert reader.count() == 4 * (offset + rounds)
+        assert sorted(row["action"] for row in reader.history(limit=len(expected))) == sorted(
             expected
         )
         assert sorted(messages) == sorted(expected)
         for i in range(4):
-            assert [v for v in messages if v.startswith(f"{i}-")] == [
-                f"{i}-{j}" for j in range(rounds)
-            ]
+            assert [v for v in messages if v.startswith(f"{i}-")] == [f"{i}-{j}" for j in sequences]
 
 
 def test_memory_replica_cycle():
     from tests.audit.conftest import MemoryS3
 
-    _cycle({"bucket": "test", "client": MemoryS3(), "prefix": "cycle"}, 4)
+    options = {"bucket": "test", "client": MemoryS3(), "prefix": "cycle"}
+    log_id = str(uuid4())
+    for i in range(3):
+        _cycle(options, 23, log_id, i * 23)
 
 
 @pytest.mark.backend_contract
@@ -169,18 +170,27 @@ def test_live_s3_replica_cycles(live_s3):
     assert seconds >= 0
     start = time.monotonic()
     cycles = 0
+    rounds = 12 if seconds else 3
+    log_id = str(uuid4())
     while True:
         _cycle(
             {
                 "bucket": bucket,
-                "prefix": f"{prefix}/{cycles}",
+                "prefix": prefix,
                 "region": primary.meta.region_name,
                 "endpoint_url": primary.meta.endpoint_url,
             },
-            12 if seconds else 3,
+            rounds,
+            log_id,
+            cycles * rounds,
         )
         cycles += 1
         elapsed = time.monotonic() - start
+        if cycles % 10 == 0:
+            print(
+                f"{cycles} restarts, {cycles * rounds * 4} writes per backend in {elapsed:.1f}s",
+                flush=True,
+            )
         if elapsed >= seconds:
             print(f"{cycles} replica cycles verified in {elapsed:.1f}s")
             return

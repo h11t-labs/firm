@@ -53,7 +53,12 @@ with clients connected. Both providers receive ten bursts of eight concurrent
 writes per adapter with one slot. Tests reconcile accepted operations and
 rejections against stored data. A separate four-process MinIO cluster on one
 runner loses a server, continues on a surviving endpoint and checks committed
-data through the restarted node. This does not exercise host or network failure.
+data through the restarted node. Before routing application traffic, the test
+checks that the node sees an independent probe overwritten during the outage.
+A stale probe triggers a warning and a bounded wait. The application assertions
+run once. Cluster health alone is insufficient evidence of visibility. The probe
+is a test diagnostic and cannot guarantee freshness of unrelated keys.
+This does not exercise host or network failure.
 Weekly runs repeat concurrent producer cycles for five
 minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
 endpoint and SDK credentials as described in [testing](testing-and-contributing.md)
@@ -66,8 +71,11 @@ FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=86400 uv run pytest -s tests/test_s
 Use a dedicated versioned bucket with room for all cycles until fixture cleanup.
 Each cycle opens four independent producers, checks ordered delivery per producer,
 drains and compares job identities, verifies audit actions and checks the counter
-with fresh readers. Each cycle uses a new prefix. This measures repeated recovery
-and contention, not growth of a single log. Run the separate scale benchmarks too.
+with fresh readers. Cycles reuse one prefix and log ID. Each checkpoint checks
+cumulative audit and counter totals plus the latest batch of audit actions.
+The subscriber starts at the current tail. Queues drain between cycles, so run
+the separate backlog benchmarks too. The offline regression crosses both the
+128-item queue/channel boundary and the 256-event audit boundary.
 
 Keep the alpha warning until a full soak on both providers, a multi-node failover
 exercise and sustained overload tests pass. Require zero missing confirmed writes,

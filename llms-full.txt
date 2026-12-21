@@ -269,7 +269,12 @@ with clients connected. Both providers receive ten bursts of eight concurrent
 writes per adapter with one slot. Tests reconcile accepted operations and
 rejections against stored data. A separate four-process MinIO cluster on one
 runner loses a server, continues on a surviving endpoint and checks committed
-data through the restarted node. This does not exercise host or network failure.
+data through the restarted node. Before routing application traffic, the test
+checks that the node sees an independent probe overwritten during the outage.
+A stale probe triggers a warning and a bounded wait. The application assertions
+run once. Cluster health alone is insufficient evidence of visibility. The probe
+is a test diagnostic and cannot guarantee freshness of unrelated keys.
+This does not exercise host or network failure.
 Weekly runs repeat concurrent producer cycles for five
 minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
 endpoint and SDK credentials as described in [testing](testing-and-contributing.md)
@@ -282,8 +287,11 @@ FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=86400 uv run pytest -s tests/test_s
 Use a dedicated versioned bucket with room for all cycles until fixture cleanup.
 Each cycle opens four independent producers, checks ordered delivery per producer,
 drains and compares job identities, verifies audit actions and checks the counter
-with fresh readers. Each cycle uses a new prefix. This measures repeated recovery
-and contention, not growth of a single log. Run the separate scale benchmarks too.
+with fresh readers. Cycles reuse one prefix and log ID. Each checkpoint checks
+cumulative audit and counter totals plus the latest batch of audit actions.
+The subscriber starts at the current tail. Queues drain between cycles, so run
+the separate backlog benchmarks too. The offline regression crosses both the
+128-item queue/channel boundary and the 256-event audit boundary.
 
 Keep the alpha warning until a full soak on both providers, a multi-node failover
 exercise and sustained overload tests pass. Require zero missing confirmed writes,
@@ -721,8 +729,9 @@ as a storage backend.
 # S3 performance at one million items
 
 A large backlog is feasible to store, but the cost of operating it depends on
-which paths you use. The queue dashboard reads a few objects. A fresh worker
-reads all active metadata pages to choose the highest priority job. Prefer
+which paths you use. The queue dashboard reads a few objects. Without a refreshed
+[priority index](s3-backends.md#cold-queue-workers), a fresh worker reads all
+active metadata pages to choose the highest priority job. Prefer
 long-running workers and multiple smaller queues for independent workloads.
 For high rates, compare against SQL under your own workload before deployment.
 
@@ -782,12 +791,20 @@ without executing a million handlers.
 |---|---:|---:|---:|---:|---:|
 | Publish all batches | 7,813 | 31,250 | 1,007,813 | 0 | 8.45 s |
 | First dashboard page | 2 | 3 | 0 | 0 | 1.41 ms |
-| First claim | 8 | 7,816 | 1 | 0 | 771 ms |
+| Cold claim without index | 8 | 7,817 | 1 | 0 | 5.95 s |
+| Refresh priority index | 8 | 7,813 | 1 | 0 | 7.27 s |
+| Cold claim with index | 8 | 5 | 1 | 0 | 229 ms |
 | Next claim | 8 | 4 | 1 | 0 | 6.76 ms |
 | Renew once and acknowledge twice | 0 | 3 | 3 | 2 | 0.57 ms |
 | Argument sweep, dry run | 1,000 | 7,813 | 0 | 0 | 1.80 s |
 
-The cold claim read 238,496,260 bytes versus 60,170 on the next claim.
+The cold claims and refresh come from a separate offline rerun under concurrent
+test load. Compare requests and bytes across runs, as timings depend on the host.
+The first cold claim read 238,496,260 bytes. After the warm sample and two
+acknowledgements, a refresh read 238,436,150 bytes and wrote 185,645 bytes.
+A new adapter then read 250,825 bytes to claim job 103. The warm second claim
+read 60,170 bytes. ETag lengths depend on the provider. Priority mix, scheduling
+and churn can force the indexed worker to inspect every active page.
 Even a warm worker lists the whole page directory. An argument sweep also
 lists each remaining payload. Limit sweep frequency and avoid running one per replica.
 
@@ -803,8 +820,8 @@ The default auto-trim setting can add reads and writes to older pages.
 |---|---:|---:|---:|---:|
 | Publish individually | 1,000,000 | 1,007,812 | 1,000,000 | 41.27 s |
 | Dashboard, one topic | 2 | 1 | 0 | 0.48 ms |
-| Deliver all messages | 1 | 7,813 | 0 | 680 ms |
-| Idle poll | 1 | 1 | 0 | 0.022 ms |
+| Deliver all messages | 0 | 7,813 | 0 | — |
+| Idle poll | 0 | 1 | 0 | — |
 | Trim all messages | 9 | 7,813 | 7,813 | 207 ms |
 
 Publishing these short messages rewrote about 3.23 GB of page bodies. Catch-up
@@ -812,6 +829,7 @@ read 49.5 MB. Message size and how often the listener polls affect these totals.
 
 ### Repeated operations
 
+Historical timings before the cursor and priority index changes.
 100 consecutive samples per row, in milliseconds. Claim samples use distinct
 jobs after two initial claims. Each idle poll checks the existing subscription.
 
