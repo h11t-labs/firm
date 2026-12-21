@@ -1,6 +1,11 @@
 # S3 cache, channels and queues
 
-The experimental adapters use an existing bucket without a database or local volume.
+> **Alpha** applies to the S3 queue, cache, channels and [primary audit storage](audit/s3-and-archives.md).
+> Use these backends for pilots. APIs and object layouts may change. Test recovery
+> and sustained load on your S3 provider before relying on them for critical work.
+> SQL backends and archive-only destinations are outside this designation.
+
+The adapters use an existing bucket without a database or local volume.
 Install only the modules you need. Each extra supplies the optional S3 client.
 
 ```bash

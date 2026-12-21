@@ -177,6 +177,7 @@ def test_archive_view_batch_list_and_bad_cursors(s3_dashboard_url):
         body = response.read().decode()
         assert "1 verified event<" in body
         assert 'Source</span> <span class="source-word"' in body and ">Archive<" in body
+        assert ">Alpha<" not in body
         assert '<span class="sig unsigned"' in body
         # A batch page leads back to the list and names its batch the way the list does.
         assert '<a class="crumb" href="/audit/archive">' in body
@@ -221,6 +222,7 @@ def test_sql_and_s3_audit_side_by_side(tmp_path):
         assert 'href="/audit/s3">S3<' in sql and 'href="/audit/archive">Archive<' in sql
         assert 'class="source"' not in sql
         _, s3 = _get(app, "/audit/s3")
+        assert ">Alpha<" in s3 and ">Alpha<" not in sql
         assert "invoice.paid" in s3 and "order.shipped" not in s3
         assert 'aria-current="page">S3<' in s3 and 'class="source"' in s3
     finally:

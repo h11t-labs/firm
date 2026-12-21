@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 {% block content %}
-<h1>S3 · {{ kind | title }}{% if name %} · {{ name }}{% endif %}</h1>
+<h1>S3 · {{ kind | title }}{% if name %} · {{ name }}{% endif %} <span class="pill warn" title="S3 backend for pilot use">Alpha</span></h1>
 <p class="mono secondary">{{ location }}</p>
 {% if summary %}
 <div class="cards">{% for k,v in summary.items() %}<Card label={{ k | replace("_"," ") | title }} number={{ v }} />{% endfor %}</div>

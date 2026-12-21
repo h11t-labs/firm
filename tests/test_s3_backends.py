@@ -416,6 +416,7 @@ def test_s3_dashboard_and_actions(client):
     for part in ("queue", "cache", "channels"):
         response = request("GET", "/s3/" + part)
         assert response.status == 200
+        assert b">Alpha<" in response.body
         assert b"/ops/s3/" in response.body and b"sensitive" not in response.body
         totals = request("POST", "/s3/" + part + "/summary")
         assert totals.status == 200 and b"sensitive" not in totals.body
