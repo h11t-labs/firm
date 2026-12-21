@@ -224,3 +224,26 @@ returns a miss. Writes propagate errors.
 
 See [audit storage and archives](audit/s3-and-archives.md) for the separate
 append-only, indexed audit layout.
+
+
+## Choosing a backend
+
+| Operation | PostgreSQL | S3 |
+|---|---|---|
+| Cache eviction | Indexed candidates and estimated size | Explicit or opt-in object scan with conditional deletion |
+| Channel delivery | Commit grace handles transaction ordering | Conditional publication orders each topic |
+| Decorated jobs | Process-wide SQL runtime | Scoped queues via `use_s3` |
+| Worker selection | SQL queue selectors and supervisor | Explicit queue instances in priority order, threads or independent pods |
+| Concurrency | Admission at enqueue or scheduled promotion | Admission at claim, including discard conflicts |
+| Claimed job recovery | Process registration and reaping | Renewable lease with fenced acknowledgement |
+| Job operations | Ready, scheduled, claimed, failed, blocked and finished | Same filters, computed at read time. Retaining results is opt-in |
+| Audit querying | `log.search()`, `log.count()`, `log.detail()`, `log.stats()` | Same methods and filters |
+| Business transaction | Audit insert on the caller's connection | Optional SQL outbox with delayed publication |
+| Multiple keys | Transactions where supported by the API | Independent writes unless one object is the commit point |
+
+S3 has no cross-object snapshot or rollback. The standalone adapters need no SQL
+database. When an application requires atomicity with its business transaction,
+use the SQL path or stage an audit event with the existing transactional outbox.
+The SQL supervisor, schema migrations and process-table APIs are specific to SQL.
+The S3 queue dashboard exposes worker presence, metadata and error classes without
+job arguments, exception text or result values. It cannot inspect SQL process tables.

@@ -8,6 +8,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Added
 
+- `AuditLog.write_many()` accepts prepared events and can publish a group on one S3 page.
+  Retry the original batch on an uncertain outcome. Individual writes can commit separately.
+- `AuditLog.stats()`, `count()`, `search()` and `detail()` expose the dashboard queries on SQL and S3.
+
 - Primary S3 storage now emits an alpha warning on first use and requires firm-core 1.2.
 
 - Read queries for an overview of one log, in `firm.audit.queries` and (same names and shapes)

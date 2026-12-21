@@ -408,7 +408,10 @@ def audit_search(
     )
 
     columns = SORT_COLUMNS.get(sort, SORT_COLUMNS[DEFAULT_SORT])
-    order = [c.asc() for c in columns] if dir == "asc" else [c.desc() for c in columns]
+    # PostgreSQL defaults to NULLS LAST in ascending order. Normalize missing
+    # references across providers without changing indexed id or timestamp sorts.
+    keys = [key for c in columns for key in ((c.is_not(None), c) if c.nullable else (c,))]
+    order = [c.asc() for c in keys] if dir == "asc" else [c.desc() for c in keys]
     if sort != "id":
         order.append(_audits.c.id.desc())  # stable order across pages when the sort key ties
     stmt = stmt.order_by(*order)

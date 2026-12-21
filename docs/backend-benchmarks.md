@@ -151,3 +151,18 @@ uses the same growing log. These are client-side admission measurements.
 Nightly and longer profiles include this workload. Weekly runs also exercise a separate
 30-minute audit soak. For overload tests repeat at twice and five times the measured
 sustainable rate. Keep a fixed payload and comparable hosts when comparing providers.
+
+## S3 publication experiments
+
+Run `python -m benchmarks.segments --backend memory --items 512 --batch 64` or
+use the disposable RustFS or MinIO fixture. Compare the same prepared signed events
+under individual and grouped v1 writes. The two independent experimental protocols
+use a separate prefix. Slots commit by create-only PUT. Manifest writers upload a
+content-addressed segment before conditionally moving the head. A new client checks
+the committed sequence after each run. Each latency sample covers one input group.
+
+The segment experiments omit v1 search projections, seals, archive and lifecycle
+processing. Their cold identity index rebuild traverses every committed segment.
+Use the separate reconciliation phase to measure this cost. Publication alone cannot
+establish feature parity or production throughput. Neither prototype is selectable
+as a storage backend.

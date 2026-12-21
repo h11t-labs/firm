@@ -443,3 +443,11 @@ def test_dashboard_accepts_both_log_id_spellings(monkeypatch):
     for option in ("--audit-s3-log-id", "--audit-s3-stream"):
         override = str(uuid4())
         assert _build_parser().parse_args([option, override]).audit_s3_log_id == override
+
+
+def test_local_group_counters():
+    with _log(MemoryS3()) as log:
+        log.write_many([log.prepare("a"), log.prepare("b")])
+        app = DashboardApp(build_dashboard(audit_s3=log))
+        status, body = _get(app, "/audit/s3")
+        assert status == 200 and "1 grouped" in body

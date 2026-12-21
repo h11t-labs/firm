@@ -42,6 +42,14 @@ class PreparedEvent:
         return str(json.loads(self.body)["entry_id"])
 
 
+class UnknownBatchOutcome(UnknownWriteOutcome):
+    """Retry the entire input because any subset may already be durable."""
+
+    def __init__(self, events: tuple[PreparedEvent, ...]) -> None:
+        super().__init__("Audit batch outcome unknown. Retry exception.events")
+        self.events = events
+
+
 class UnknownEventOutcome(UnknownWriteOutcome):
     """The prepared event must be retried; its previous outcome is unknown."""
 

@@ -138,6 +138,68 @@ class Journal:
                 raise ObjectConflict("different content for this audit entry")
         return start
 
+    def append_group(self, events: Sequence[PreparedEvent]) -> list[Receipt] | None:
+        """Publish fresh entries in one v1 page CAS. Return None for individual replay."""
+        from ...archive.store import fingerprint, row_entry
+
+        bodies = [event.body.encode() for event in events]
+        if any(len(body) > MAX_EVENT_BYTES for body in bodies):
+            raise ValueError("S3 audit event exceeds the archivable size limit")
+        fields = [decode_prepared(event) for event in events]
+        entries = [item["entry_id"] for item in fields]
+        if len(set(entries)) != len(entries):
+            raise ValueError("duplicate batch entry")
+        latest, _ = self._head()
+        number = max(latest, 0)
+        # Pin every entry before observing the page, including racing individual retries.
+        for entry, body in zip(entries, bodies, strict=True):
+            if self._ticket(entry, digest(body), number) != number:
+                return None
+        page, tag = self._read(number)
+        if not page and number <= latest:
+            raise ObjectConflict("missing published S3 audit page")
+        seen = set(entries)
+        if seen.intersection(r.entry_id for r in page):
+            return None
+        if page and page[-1].id == (number + 1) * BATCH_SIZE:
+            # The predecessor is sealed for append. All tickets still point at it.
+            number += 1
+            page, tag = self._read(number)
+            if seen.intersection(r.entry_id for r in page):
+                return None
+        last = page[-1].id if page else number * BATCH_SIZE
+        end = (number + 1) * BATCH_SIZE
+        if last + len(events) > end:
+            return None
+        receipts = []
+        routes: set[str] = set()
+        for ident, (item, body) in enumerate(zip(fields, bodies, strict=True), last + 1):
+            entry = item["entry_id"]
+            key = self.layout.event(entry)
+            try:
+                receipt = self.store.put(key, body)
+            except ObjectConflict:
+                # A concurrent replay can already have committed and pruned this entry.
+                return None
+            current = self.store.read_tagged(key)
+            if current is None or current[0] != body:
+                return None
+            projection = project(item)
+            routes.update(self.routes(projection))
+            if len(canonical(projection)) > _MAX_PROJECTION:
+                projection = []
+            token = fingerprint(row_entry("s3", self.log_id, {**item, "id": ident}))
+            page.append(EventRef(ident, entry, current[1], receipt.version_id, projection, token))
+            receipts.append(receipt)
+        self.publish_routes(number, routes)
+        if not self.replace(number, page, tag):
+            return None
+        if number > latest:
+            self._advance(number)
+        if page[-1].id == end:
+            self._index_full_page(number)
+        return receipts
+
     def append(self, prepared: PreparedEvent, *, restore_id: int | None = None) -> Receipt:
         if len(prepared.body.encode()) > MAX_EVENT_BYTES:
             raise ValueError("S3 audit event exceeds the archivable size limit")

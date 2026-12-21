@@ -3000,7 +3000,7 @@ def _event_row(item: dict[str, Any]) -> dict[str, Any]:
 
 def s3_source(log: Any) -> dict[str, Any]:
     """The source strip over an S3 audit log's page: same log, objects as storage."""
-    return _source_view(
+    view = _source_view(
         "cloud",
         "S3",
         "one immutable object per event",
@@ -3009,6 +3009,8 @@ def s3_source(log: Any) -> dict[str, Any]:
         hint="Batches assign IDs. Sealing, retention and verification "
         "run under one maintenance lease",
     )
+    view["batches"] = log.storage.batch_status()
+    return view
 
 
 def archive_page(

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from .events import Ref
 from .log import AuditLog, record
-from .prepared import PreparedEvent, UnknownEventOutcome
+from .prepared import PreparedEvent, UnknownBatchOutcome, UnknownEventOutcome
 from .storage import SqlStorage, Storage
 from .storage.s3 import S3Storage
 from .verify import IntegrityAlert
@@ -31,6 +31,7 @@ __all__ = [
     "S3Storage",
     "SqlStorage",
     "Storage",
+    "UnknownBatchOutcome",
     "UnknownEventOutcome",
     "__version__",
     "record",
