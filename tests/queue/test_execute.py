@@ -348,3 +348,17 @@ def test_perform_missing_class_with_concurrency_key_fails_gracefully(
     assert count(schema.failed_executions) == 1
     assert count(schema.claimed_executions) == 0
     assert count(schema.semaphores) == 0
+
+
+def test_async_failure_after_await_is_not_acknowledged(runtime, count):
+    import asyncio
+
+    @bq.job()
+    async def fails():
+        await asyncio.sleep(0)
+        raise ValueError("awaited failure")
+
+    fails.enqueue()
+    assert run_ready(runtime) == 1
+    assert count(schema.failed_executions) == 1
+    assert count(schema.claimed_executions) == 0

@@ -68,4 +68,9 @@ def s3_group(main: Any, factory: Any, prefix: str, *options: Any) -> Any:
     def stats(source: Any, cursor: str) -> None:
         click.echo(json.dumps(source.inspect_page(cursor)))
 
+    @group.command("summary", help="Scan the selected S3 namespace for totals.")
+    @click.pass_obj
+    def summary(source: Any) -> None:
+        click.echo(json.dumps(source.summary()))
+
     return group

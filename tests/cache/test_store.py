@@ -344,3 +344,28 @@ def test_concurrent_counter_updates(cache: Cache) -> None:
     assert sorted(value for lane in results for value in lane) == list(range(11, 51))
     assert cache.get("busy") == 50
     assert not cache.set("busy", 0, unless_exist=True)
+
+
+@pytest.mark.parametrize("bound", ["max_size", "max_entries"])
+def test_capacity_maintenance(store, bound):
+    store.set("a", "value")
+    store.set("b", "value")
+    store.expiry_batch_size = 1
+    setattr(store, bound, 0)
+    assert store.expiry.run_once() == 1
+    assert sum(store.exist(key) for key in ("a", "b")) == 1
+    assert store.expiry.run_once() == 1
+    assert store.expiry.run_once() == 0
+
+
+def test_encrypted_cache_reopen(contract_backend):
+    from firm.cache import generate_key
+
+    factory = S3Cache if "bucket" in contract_backend else Cache
+    key = generate_key()
+    with factory(**contract_backend, encrypt_key=key, auto_expire=False) as first:
+        first.set("a", {"payload": 42})
+        first.increment("i", 2)
+    with factory(**contract_backend, encrypt_key=key, auto_expire=False) as second:
+        assert second.get("a") == {"payload": 42}
+        assert second.decrement("i") == 1

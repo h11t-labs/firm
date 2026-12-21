@@ -278,3 +278,11 @@ def test_binary_payload_is_lossless(bus, wait_for):
     bus.subscribe(b"topic", seen.append)
     bus.broadcast(b"topic", bytes(range(256)))
     assert wait_for(lambda: seen == [bytes(range(256))])
+
+
+def test_explicit_trim_budget_across_topics(bus):
+    bus.trim_batch_size = 2
+    bus.message_retention = 0
+    for i in range(5):
+        bus.broadcast(str(i % 2), str(i))
+    assert [bus.trim() for _ in range(4)] == [2, 2, 1, 0]
