@@ -142,14 +142,20 @@ class Seeder:
             )
         return job_id
 
-    def failed(self, *, error: str = "Traceback...\nValueError: boom") -> int:
-        job_id = self._job()
+    def failed(
+        self,
+        *,
+        error: str = "Traceback...\nValueError: boom",
+        queue: str = "default",
+        class_name: str = "app.task",
+    ) -> int:
+        job_id = self._job(queue=queue, class_name=class_name)
         with self.engine.begin() as conn:
             conn.execute(insert(schema.failed_executions).values(job_id=job_id, error=error))
         return job_id
 
-    def finished(self) -> int:
-        return self._job(finished=True)
+    def finished(self, *, queue: str = "default", class_name: str = "app.task") -> int:
+        return self._job(queue=queue, class_name=class_name, finished=True)
 
     def process(self, *, kind: str = "worker", name: str = "w1", age_seconds: float = 0.0) -> None:
         with self.engine.begin() as conn:

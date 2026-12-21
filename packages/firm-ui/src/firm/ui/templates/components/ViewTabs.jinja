@@ -1,0 +1,4 @@
+{#def items, label="Views" #}
+{# Two or three views of the same thing, as one segmented control: `items` is a list of
+   {label, url, active, n?} built in render.py. #}
+<nav class="seg" aria-label="{{ label }}">{% for item in items %}<a class="{{ "active" if item.active else "" }}" href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}{% if item.n is defined %}<span class="n">{{ item.n | num }}</span>{% endif %}</a>{% endfor %}</nav>
