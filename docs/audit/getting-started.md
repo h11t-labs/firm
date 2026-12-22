@@ -23,7 +23,8 @@ With the default SQL storage, `AuditLog(...)` creates the `firm_audit_events` ta
 (`create_schema=True`). For production schema management, use the bundled Alembic migration and
 pass `create_schema=False` — see [Database backends](../database-backends.md#migrations).
 
-For an existing database, apply audit migration `0003` before upgrading the application.
+For an existing database, apply all audit migrations through `0007` before switching the application
+to firm-audit 1.2.0. From a 1.1.0 installation this includes `0003` through `0007`.
 Retention also uses the reference table. See [reference storage](internals.md#reference-storage)
 for upgrade and rollback details.
 

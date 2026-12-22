@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from firm.audit import AuditLog
     from firm.audit.archive import Archive
     from firm.cache import S3Cache
     from firm.channel import S3Channel
@@ -31,6 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from firm._core.config import Runtime, Settings
 from firm._core.database import create_engine_for
+from firm.audit import AuditLog, SqlStorage
 from firm.audit import schema as audit_schema
 from firm.cache import schema as cache_schema
 from firm.channel import schema as channel_schema
@@ -110,6 +110,9 @@ class Dashboard:
         if self.audit_s3 is not None:
             sources.append(AuditSource("s3", "S3", self.audit_s3, "/audit/s3"))
         for name, log in self.audit_logs.items():
+            # Keep the original log for close(), including any maintenance threads.
+            if isinstance(log, AuditLog) and isinstance(log.storage, SqlStorage):
+                log = log.engine
             sources.append(AuditSource(f"log:{name}", name, log, f"/audit/log/{name}"))
         return sources
 
@@ -147,7 +150,7 @@ class Dashboard:
     def close(self) -> None:
         if self.queue is not None:
             self.queue.reset()
-        logs = [s.log for s in self.audit_sources()]
+        logs = [self.audit, self.audit_s3, *self.audit_logs.values()]
         closable = [log for log in logs if not isinstance(log, Engine)]
         for source in (*closable, self.audit_archive, *self.s3_sources.values()):
             if source is not None:
@@ -189,7 +192,7 @@ def build_dashboard(
     audit_logs: Mapping[str, str | Engine | AuditLog] | None = None,
 ) -> Dashboard:
     """Resolve the dashboard's parts. ``audit_logs`` adds named audit logs to the audit tab: each
-    value is a database URL, a SQL engine or an S3 ``AuditLog``. A URL whose database has no audit
+    value is a URL, an engine or a SQL or S3 ``AuditLog``. A URL whose database has no audit
     table raises ``ValueError``: a log asked for by name is never dropped silently."""
     named: dict[str, Engine | AuditLog] = {}
     created: list[Engine] = []
