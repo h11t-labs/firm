@@ -87,6 +87,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Fixed
 
+- Coordinate individual and grouped writes to the same S3 audit log instance under load.
+
 - Keep empty split reference filters consistent across count, search and history.
 - The sealer seals only a contiguous run of settled rows. A row created after the grace cutoff
   now holds back the rows above it instead of being skipped, so a late write with an old

@@ -243,6 +243,9 @@ One queue instance serializes publication after preparing arguments. It also
 coordinates local claims separately so job execution can still run concurrently.
 Other instances compete through conditional S3 writes. Publishers back off with
 jitter after losing a sequence. A successful enqueue still waits for the S3 commit.
+An S3 audit adapter takes one turn at a time for individual and grouped publication.
+Explicit batches still stage their objects concurrently. Admission limits count
+waiting calls. Independent adapters continue to use conditional page writes.
 Cache, channel and queue updates use a bounded set of local locks to reduce
 contention on frequently updated keys.
 
