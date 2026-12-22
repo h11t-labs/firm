@@ -32,6 +32,21 @@ def _sql_log(tmp_path, name: str, actions: tuple[str, ...]) -> str:
     return url
 
 
+def test_named_sql_log_uses_its_existing_engine() -> None:
+    log = AuditLog("sqlite://")
+    log.record("invoice.paid")
+    dash = build_dashboard(audit_logs={"billing": log})
+    try:
+        app = DashboardApp(dash)
+        for suffix in ("", "/overview", "/1"):
+            status, body, _ = _get(app, "/audit/log/billing" + suffix)
+            assert status == 200 and "invoice.paid" in body
+        assert not dash.audit_sources()[0].is_s3
+    finally:
+        dash.close()
+    assert log._closed
+
+
 def test_a_single_log_shows_no_picker(tmp_path) -> None:
     url = _sql_log(tmp_path, "main", ("a",))
     dash = build_dashboard(audit_url=url)

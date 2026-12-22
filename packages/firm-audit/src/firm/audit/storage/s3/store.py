@@ -7,7 +7,7 @@ from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from threading import Lock
+from threading import Lock, RLock
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -78,6 +78,9 @@ class S3Storage(Publisher):
         super().__init__(max_publishers)
         self.verifier: Verifier | None = None
         self._closed = False
+        # Single and grouped writes share one conditional publication point.
+        # Admit first so callers waiting on this instance count toward the limit.
+        self._append_lock = RLock()
         self._batch_lock = Lock()
         self._batch_counts = {"active": 0, "grouped": 0, "fallback": 0, "errors": 0}
         if log_id is not None and stream is not None:
@@ -336,7 +339,7 @@ class S3Storage(Publisher):
 
     def write_many(self, events: Sequence[PreparedEvent]) -> list[Receipt]:
         """Retry the entire original input on uncertainty. A fallback can partially commit."""
-        with self._publish_slot():
+        with self._publish_slot(), self._append_lock:
             return self._write_many(events)
 
     def _write_many(self, events: Sequence[PreparedEvent]) -> list[Receipt]:
@@ -373,7 +376,7 @@ class S3Storage(Publisher):
 
     def write(self, prepared: PreparedEvent) -> Receipt:
         """Publish exact prepared bytes; preserve the retry token on ambiguous failures."""
-        with self._publish_slot():
+        with self._publish_slot(), self._append_lock:
             return self._write(prepared)
 
     def _write(self, prepared: PreparedEvent) -> Receipt:

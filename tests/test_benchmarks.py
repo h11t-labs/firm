@@ -90,3 +90,45 @@ def test_boundary_and_pressure(monkeypatch, capsys):
     assert p["items"] == p["committed"] == p["ms"]["operation"]["samples"]
     assert p["rejected"] + p["items"] == 20
     assert "rejected" in table(rows, {})
+
+
+def test_sql_dashboard_shares_the_workload_pool():
+    from benchmarks.backend import open_backend
+
+    with open_backend("sqlite") as b:
+        dash = b.dashboard.dashboard
+        assert dash.queue.engine is b.engine
+        assert dash.audit is dash.cache is dash.channel is b.engine
+
+
+def test_release_continues_after_failure_and_exits_nonzero(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from pathlib import Path
+
+    runner = Path(__file__).resolve().parents[1] / "benchmarks" / "run-ci.sh"
+    fake = tmp_path / "uv"
+    fake.write_text('#!/bin/sh\necho "$@" >> invoked\ncase "$*" in *--boundaries*) exit 7;; esac\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    run = subprocess.run(  # noqa: S603 - fixed repository script and local fixture
+        ["/bin/bash", str(runner), "sqlite", "release"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode != 0 and "Failed scenarios: pressure" in run.stderr
+    calls = (tmp_path / "invoked").read_text().splitlines()
+    assert len(calls) == 6 and "--preload 10000" in calls[-1]
+    assert "--payload 61440" in calls[-2]
+
+
+def test_large_profile_fits_signed_log_and_oversize_stays_rejected():
+    from benchmarks.backend import open_backend
+    from benchmarks.workloads import audit
+
+    with open_backend("sqlite") as b:
+        audit(b, 2, 1, "x" * 61440, 1)
+        with pytest.raises(ValueError, match="65535"):
+            b.log.record("too.large", data={"payload": "x" * 102400})
+        assert b.log.count() == 2
