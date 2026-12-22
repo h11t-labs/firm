@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import threading
 import time
 from collections.abc import Callable
 from typing import Any, Self, TypeVar
@@ -48,6 +49,8 @@ class Documents(Publisher):
             endpoint_url=endpoint_url,
             total_attempts=1,
         )
+        # Bounded stripes keep local updates to hot keys out of the CAS retry loop.
+        self._edits = tuple(threading.RLock() for _ in range(64))
         self.root = f"{self.store.prefix}{kind}/{self.version}/"
 
     def _read(self, key: str) -> tuple[Document, str | None]:
@@ -65,6 +68,10 @@ class Documents(Publisher):
 
     def _change(self, key: str, edit: Callable[[Document], tuple[bool, T]]) -> T:
         """Replay a side-effect-free edit only after a definite conditional conflict."""
+        with self._edits[hash(key) % len(self._edits)]:
+            return self._conditional_edit(key, edit)
+
+    def _conditional_edit(self, key: str, edit: Callable[[Document], tuple[bool, T]]) -> T:
         doc, tag = self._read(key)
         for attempt in range(32):
             dirty, result = edit(doc)

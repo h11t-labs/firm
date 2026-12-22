@@ -23,6 +23,16 @@ registered jobs. Use the SDK credential chain. Injected clients stay caller-owne
 
 ## Publisher limits and retries
 
+One queue instance serializes publication after preparing arguments. It also
+coordinates local claims separately so job execution can still run concurrently.
+Other instances compete through conditional S3 writes. Publishers back off with
+jitter after losing a sequence. A successful enqueue still waits for the S3 commit.
+An S3 audit adapter takes one turn at a time for individual and grouped publication.
+Explicit batches still stage their objects concurrently. Admission limits count
+waiting calls. Independent adapters continue to use conditional page writes.
+Cache, channel and queue updates use a bounded set of local locks to reduce
+contention on frequently updated keys.
+
 Pass `max_publishers=8` to `S3Queue`, `S3Channel`, `S3Cache` or the audit
 `S3Storage` adapter to admit up to eight concurrent publications **per instance**.
 The default is unlimited. Size the limit using measured latency and throughput
@@ -76,14 +86,23 @@ A failure means keep the node isolated. A match is a point-in-time check.
 Require provider recovery and quorum checks too. Firm cannot isolate nodes
 behind your load balancer. This test does not exercise host or network failure.
 
-Weekly runs repeat concurrent producer cycles for five
-minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
-endpoint and SDK credentials as described in [testing](testing-and-contributing.md)
-and run:
+Weekly runs repeat concurrent producer cycles and overload bursts for five
+minutes each. To qualify a provider on a dedicated long-lived runner, set
+`FIRM_TEST_S3_BUCKET`, `FIRM_TEST_S3_ENDPOINT` and SDK credentials as described
+in [testing](testing-and-contributing.md). Use a separate deployment and run
+for each provider. Replace `minio` with `rustfs` for the RustFS run.
 
 ```bash
-FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=86400 uv run pytest -s tests/test_s3_live_recovery.py
+bash benchmarks/qualify-s3.sh minio
 ```
+
+The runner checks versioning, runs 24 hours of growing replica cycles, streams
+all remaining audit bodies to verify each producer's sequence, then exercises
+30 minutes of eight-way bursts with one available publication slot. It also
+checks restart recovery, cross-worker claims and experimental packed replay.
+Budget extra time for the final scan and cleanup. Store the XML, log and
+completion SHA under `results/` with the provider version and deployment
+description. A short CI pass does not qualify as a 24-hour run.
 
 Use a dedicated versioned bucket with room for all cycles until fixture cleanup.
 Each cycle opens four independent producers, checks ordered delivery per producer,
@@ -259,6 +278,13 @@ channel retention to one day. With the Python API pass configured instances as
 `build_dashboard(queue_s3=queue, cache_s3=cache, channel_s3=channel)`.
 The dashboard closes these adapters when closed.
 
+On a multi-part overview, each refresh checks the latest S3 queue page and
+pause flag (one LIST and two GETs). Failures on earlier pages need an explicit
+totals scan. A read failure shows unknown status. Cache and channel storage
+stay unchecked on the overview. Publisher counters cover the attached
+instances only. Open the queue and select **Show worker heartbeats** for
+worker presence and shard preferences.
+
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
 CLI `stats` returns the same metadata as JSON.
 Choose **Calculate totals** or CLI `summary` for an explicit full namespace scan.
@@ -306,8 +332,10 @@ Require strong read-after-write consistency, conditional PUT with `If-Match` and
 Conflicting mutations retry up to 32 times. Network errors may leave the outcome
 unknown. Check the resulting state before repeating an increment, enqueue or broadcast.
 Use SDK clients with automatic retries disabled for these writes. The built-in
-client uses one attempt. A failed cache read reports the error via `on_error` and
-returns a miss. Writes propagate errors.
+client uses one attempt. Cache reads through `get` and `exist` report storage or
+decoding errors via `on_error` and return a miss. A normal `fetch` reports and
+raises the error to avoid overwriting unreadable data. Use `force=True` to
+explicitly bypass the read. Writes propagate errors.
 
 See [audit storage and archives](audit/s3-and-archives.md) for the separate
 append-only, indexed audit layout.
@@ -345,3 +373,14 @@ but skip bodies whose current ETag matches and whose best possible priority
 cannot beat an earlier job. Scheduled and leased jobs contribute to the floor.
 Missing entries and changed pages take the normal path. Claims still require
 a conditional page write. Refresh after substantial churn to restore coverage.
+
+### Spread workers across queue pages
+
+Use `queue.worker(shard=1, shards=4)` or `work --shard 1 --shards 4` on
+the second of four pods. Use the zero-based pod ordinal. Worker heartbeats
+show the preference. A worker prefers pages with that remainder modulo four
+among jobs of equal priority. Higher priority wins across the whole queue.
+This relaxes FIFO across pages. The default retains global ID tie-breaking.
+An idle shard steals work, so rolling deployments need no ownership transfer.
+A page CAS and lease still decide every claim. This distributes contention
+on deep backlogs. It leaves enqueue ordering and LIST costs unchanged.

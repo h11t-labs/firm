@@ -169,10 +169,22 @@ jobs:
       - name: Run shared backend contracts against RustFS
         run: uv run pytest tests -m backend_contract -k live_s3 -rs
 
+  release_smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+      - name: Check release notes
+        run: uv run --no-project python scripts/check_changelog.py --all
+      - name: Test upgrade, clean installation and Chromium against wheels
+        run: bash scripts/check_release.sh --browser
+
   # The one check to mark as required on main: green only if every job above passed, so adding a
   # Python or Postgres version to a matrix never needs a branch-rule change.
   ci-passed:
-    needs: [lint, coverage, test, test-live-backends-matrix, test-s3]
+    needs: [lint, coverage, test, test-live-backends-matrix, test-s3, release_smoke]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -184,3 +196,4 @@ jobs:
           test "${{ needs.test.result }}" = success
           test "${{ needs.test-live-backends-matrix.result }}" = success
           test "${{ needs.test-s3.result }}" = success
+          test "${{ needs.release_smoke.result }}" = success

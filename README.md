@@ -55,6 +55,14 @@ uv run python -m benchmarks --backend sqlite --items 200 --workers 1 4 > sqlite.
 uv run python -m benchmarks.report sqlite.jsonl
 ```
 
+### S3 operational checks
+
+The primary S3 backends remain **alpha**. See [recovery and qualification](docs/s3-backends.md#beta-qualification)
+for version checks on returning nodes, the 24-hour test and overload coverage.
+[Worker sharding](docs/s3-backends.md#spread-workers-across-queue-pages)
+spreads equal-priority jobs across pages with automatic stealing. Physical
+audit segments remain an [isolated experiment](docs/backend-benchmarks.md#packed-audit-slots).
+
 ### S3 at one million items
 
 [Reproduce the benchmarks](docs/s3-performance.md) with one million cache keys,
