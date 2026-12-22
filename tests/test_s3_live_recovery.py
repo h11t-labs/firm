@@ -94,16 +94,16 @@ def test_live_s3_process_death(live_s3):
             assert queue.claim() is None
 
 
-def _cycle(options, rounds):
+def _cycle(options, rounds, log_id, offset):
     """Four independent producers. Reopen readers and verify every checkpoint."""
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import ExitStack
 
     from firm.queue import job
 
+    sequences = range(offset, offset + rounds)
     seen = []
     messages = []
-    log_id = str(uuid4())
     done = Event()
 
     @job()
@@ -121,7 +121,7 @@ def _cycle(options, rounds):
             channel = stack.enter_context(S3Channel(**options))
             queue = stack.enter_context(S3Queue(**options))
             log = stack.enter_context(AuditLog(storage=S3Storage(**options, log_id=log_id)))
-            for seq in range(rounds):
+            for seq in sequences:
                 label = f"{index}-{seq}"
                 cache.increment("n")
                 queue.enqueue(consume, label)
@@ -134,30 +134,45 @@ def _cycle(options, rounds):
             list(pool.map(produce, range(4)))
         assert done.wait(15)
 
-    expected = [f"{i}-{j}" for i in range(4) for j in range(rounds)]
+    expected = [f"{i}-{j}" for i in range(4) for j in sequences]
     with (
         S3Cache(**options) as cache,
         S3Queue(**options) as queue,
         AuditLog(storage=S3Storage(**options, log_id=log_id)) as reader,
     ):
-        assert cache.get("n") == len(expected)
+        assert cache.get("n") == 4 * (offset + rounds)
         assert queue.drain(limit=len(expected) + 1) == len(expected)
         assert sorted(seen) == sorted(expected)
-        assert reader.count() == len(expected)
-        assert sorted(row["action"] for row in reader.search(limit=len(expected))) == sorted(
+        assert reader.count() == 4 * (offset + rounds)
+        assert sorted(row["action"] for row in reader.history(limit=len(expected))) == sorted(
             expected
         )
         assert sorted(messages) == sorted(expected)
         for i in range(4):
-            assert [v for v in messages if v.startswith(f"{i}-")] == [
-                f"{i}-{j}" for j in range(rounds)
-            ]
+            assert [v for v in messages if v.startswith(f"{i}-")] == [f"{i}-{j}" for j in sequences]
+
+
+def _reconcile(options, log_id, total):
+    """Stream all physical pages after restart with one counter per producer."""
+    expected = [0] * 4
+    with AuditLog(storage=S3Storage(**options, log_id=log_id)) as reader:
+        assert reader.count() == 4 * total
+        for refs in reader.storage.journal.above(0):
+            for row in reader.storage.iter_events(refs):
+                sender, seq = map(int, row["action"].split("-"))
+                assert 0 <= sender < 4 and seq == expected[sender]
+                expected[sender] += 1
+        assert expected == [total] * 4
 
 
 def test_memory_replica_cycle():
     from tests.audit.conftest import MemoryS3
 
-    _cycle({"bucket": "test", "client": MemoryS3(), "prefix": "cycle"}, 4)
+    options = {"bucket": "test", "client": MemoryS3(), "prefix": "cycle"}
+    log_id = str(uuid4())
+    for i in range(3):
+        _cycle(options, 23, log_id, i * 23)
+    _reconcile(options, log_id, 69)
 
 
 @pytest.mark.backend_contract
@@ -169,20 +184,26 @@ def test_live_s3_replica_cycles(live_s3):
     assert seconds >= 0
     start = time.monotonic()
     cycles = 0
+    rounds = 12 if seconds else 3
+    log_id = str(uuid4())
+    options = {
+        "bucket": bucket,
+        "prefix": prefix,
+        "region": primary.meta.region_name,
+        "endpoint_url": primary.meta.endpoint_url,
+    }
     while True:
-        _cycle(
-            {
-                "bucket": bucket,
-                "prefix": f"{prefix}/{cycles}",
-                "region": primary.meta.region_name,
-                "endpoint_url": primary.meta.endpoint_url,
-            },
-            12 if seconds else 3,
-        )
+        _cycle(options, rounds, log_id, cycles * rounds)
         cycles += 1
         elapsed = time.monotonic() - start
+        if cycles % 10 == 0:
+            print(
+                f"{cycles} restarts, {cycles * rounds * 4} writes per backend in {elapsed:.1f}s",
+                flush=True,
+            )
         if elapsed >= seconds:
-            print(f"{cycles} replica cycles verified in {elapsed:.1f}s")
+            _reconcile(options, log_id, cycles * rounds)
+            print(f"{cycles} cycles in {elapsed:.1f}s, reconciled {4 * cycles * rounds} events")
             return
         time.sleep(min(5, seconds - elapsed))
 
@@ -261,13 +282,73 @@ def test_memory_pressure():
 
 @pytest.mark.backend_contract
 def test_live_s3_pressure(live_s3):
+    import os
+
     primary, bucket, prefix = live_s3
-    _pressure(
+    seconds = int(os.getenv("FIRM_S3_OVERLOAD_SECONDS", "0"))
+    assert seconds >= 0
+    start = time.monotonic()
+    cycles = 0
+    while True:
+        _pressure(
+            {
+                "bucket": bucket,
+                "prefix": f"{prefix}/{cycles}",
+                "region": primary.meta.region_name,
+                "endpoint_url": primary.meta.endpoint_url,
+            },
+            10,
+        )
+        cycles += 1
+        elapsed = time.monotonic() - start
+        if elapsed >= seconds:
+            print(f"{cycles * 80} attempts per backend verified in {elapsed:.1f}s")
+            return
+
+
+def _shard_race(options):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from firm.queue import job
+
+    task = job()(lambda i: i)
+    with S3Queue(**options) as producer:
+        for i in range(2):
+            producer.enqueue_many([(task, (i,), {}) for _ in range(128)])
+        producer.refresh_claim_index()
+    gate = Barrier(2, timeout=30)
+
+    def take(shard):
+        with S3Queue(**options) as worker:
+            gate.wait()
+            ids = []
+            for _ in range(4):
+                claim = worker.claim(shard=shard, shards=2)
+                ids.append(claim.id)
+                worker.acknowledge(claim)
+            return ids
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(take, range(2))) == [[1, 2, 3, 4], [129, 130, 131, 132]]
+    with S3Queue(**options) as replacement:
+        assert replacement.claim(shard=3, shards=4).id == 5
+
+
+def test_memory_shard_race():
+    from tests.audit.conftest import MemoryS3
+
+    _shard_race({"bucket": "test", "client": MemoryS3(), "prefix": "race"})
+
+
+@pytest.mark.backend_contract
+def test_live_s3_shard_race(live_s3):
+    primary, bucket, prefix = live_s3
+    _shard_race(
         {
             "bucket": bucket,
             "prefix": prefix,
             "region": primary.meta.region_name,
             "endpoint_url": primary.meta.endpoint_url,
-        },
-        10,
+        }
     )

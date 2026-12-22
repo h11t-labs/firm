@@ -42,6 +42,7 @@ jobs:
         run: uv run python -m benchmarks.restart
       - name: Verify the shared functional contracts on this backend
         env:
+          FIRM_S3_OVERLOAD_SECONDS: ${{ env.PROFILE == 'weekly' && '300' || '0' }}
           FIRM_S3_SOAK_SECONDS: ${{ env.PROFILE == 'weekly' && '300' || '0' }}
         run: bash benchmarks/run-contracts.sh "${{ matrix.backend }}"
       - run: bash benchmarks/run-ci.sh "${{ matrix.backend }}" "$PROFILE"

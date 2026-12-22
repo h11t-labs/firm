@@ -55,13 +55,22 @@ uv run python -m benchmarks --backend sqlite --items 200 --workers 1 4 > sqlite.
 uv run python -m benchmarks.report sqlite.jsonl
 ```
 
+### S3 operational checks
+
+The primary S3 backends remain **alpha**. See [recovery and qualification](docs/s3-backends.md#beta-qualification)
+for version checks on returning nodes, the 24-hour test and overload coverage.
+[Worker sharding](docs/s3-backends.md#spread-workers-across-queue-pages)
+spreads equal-priority jobs across pages with automatic stealing. Physical
+audit segments remain an [isolated experiment](docs/backend-benchmarks.md#packed-audit-slots).
+
 ### S3 at one million items
 
 [Reproduce the benchmarks](docs/s3-performance.md) with one million cache keys,
 queued jobs, messages on one topic and audit events per fixture. First dashboard pages
 took **26, 5, 3 and 37 S3 requests**, respectively. A fresh worker claiming one job
-read 7,816 objects, compared with 4 on the next claim. Both also made 8 LISTs and
-one PUT. Full cache expiry made 2,001,000 requests. Budget for restarts and cleanup.
+used **5 GETs with a refreshed priority index**, 7,817 without it and 4 on a
+warm claim. All three also made 8 LISTs and one PUT. Building that optional
+index cost 7,813 GETs, 8 LISTs and one PUT for this equal-priority workload. Full cache expiry made 2,001,000 requests. Budget for restarts and cleanup.
 
 ```bash
 FIRM_S3_SCALE=1 uv run python -m pytest -s tests/test_s3_workloads.py
