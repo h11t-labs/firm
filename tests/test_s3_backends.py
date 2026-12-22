@@ -84,11 +84,17 @@ def test_encrypted_cache_and_failed_reads(client):
     cache = S3Cache("bucket", client=client, encrypt_key=generate_key(), on_error=errors.append)
     cache.set("a", "private")
     assert cache.get("a") == "private"
-    assert S3Cache("bucket", client=client).get("a") is None
+    undecodable = []
+    other = S3Cache("bucket", client=client, on_error=undecodable.append)
+    assert other.get("a") is None and len(undecodable) == 1
+    with pytest.raises(ValueError, match="refusing to overwrite"):
+        other.fetch("a", "fallback")
+    assert len(undecodable) == 2 and cache.get("a") == "private"
     client.fail_key = "entries"
     assert cache.get("a") is None and len(errors) == 1
     with pytest.raises(S3Error):
         cache.fetch("a", "fallback")
+    assert len(errors) == 2 and isinstance(errors[-1], S3Error)
 
 
 def test_no_automatic_replay_after_unknown_outcome(client):
@@ -442,6 +448,15 @@ def test_s3_dashboard_and_actions(client):
         assert b"/ops/s3/" in response.body and b"sensitive" not in response.body
         totals = request("POST", "/s3/" + part + "/summary")
         assert totals.status == 200 and b"sensitive" not in totals.body
+        target = f"/ops/s3/{part}"
+        assert f'name="return" value="{target}"'.encode() in totals.body
+        assert f'name="return" value="{target}/summary"'.encode() not in totals.body
+        for setting, value in (("theme", "theme=dark"), ("refresh", "seconds=10")):
+            saved = request(
+                "POST", "/settings/" + setting, body=f"{value}&return={target}".encode()
+            )
+            assert saved.status == 303 and dict(saved.headers)["Location"] == target
+            assert request("GET", target.removeprefix("/ops")).status == 200
         assert {"queue": b"Failed", "cache": b"Estimated Bytes", "channels": b"Payload Bytes"}[
             part
         ] in totals.body

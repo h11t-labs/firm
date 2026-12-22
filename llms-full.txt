@@ -239,6 +239,16 @@ registered jobs. Use the SDK credential chain. Injected clients stay caller-owne
 
 ## Publisher limits and retries
 
+One queue instance serializes publication after preparing arguments. It also
+coordinates local claims separately so job execution can still run concurrently.
+Other instances compete through conditional S3 writes. Publishers back off with
+jitter after losing a sequence. A successful enqueue still waits for the S3 commit.
+An S3 audit adapter takes one turn at a time for individual and grouped publication.
+Explicit batches still stage their objects concurrently. Admission limits count
+waiting calls. Independent adapters continue to use conditional page writes.
+Cache, channel and queue updates use a bounded set of local locks to reduce
+contention on frequently updated keys.
+
 Pass `max_publishers=8` to `S3Queue`, `S3Channel`, `S3Cache` or the audit
 `S3Storage` adapter to admit up to eight concurrent publications **per instance**.
 The default is unlimited. Size the limit using measured latency and throughput
@@ -269,21 +279,55 @@ with clients connected. Both providers receive ten bursts of eight concurrent
 writes per adapter with one slot. Tests reconcile accepted operations and
 rejections against stored data. A separate four-process MinIO cluster on one
 runner loses a server, continues on a surviving endpoint and checks committed
-data through the restarted node. This does not exercise host or network failure.
-Weekly runs repeat concurrent producer cycles for five
-minutes. To run a 24-hour check on a dedicated runner, set the live test bucket,
-endpoint and SDK credentials as described in [testing](testing-and-contributing.md)
-and run:
+data through the restarted node. Before restarting the server, the test
+freezes writes and captures the survivor's latest versions and delete markers.
+The candidate stays out of service until two consecutive LIST and unpinned GET
+passes match that inventory. A timeout fails the test. Application assertions
+then run once, followed by cross-node conditional write tests.
+In [a MinIO failover run](https://github.com/h11t-labs/firm/actions/runs/50898105157/job/157111252747)
+the restarted endpoint returned counter 1 after the survivor verified 2, even
+after the probe had caught up. This is a stale read, with no evidence yet of
+permanent loss. Keep recovering nodes out of application traffic until the
+provider can guarantee current reads and conditional writes across keys.
+For a small versioned prefix, pause all writers and maintenance. Keep the
+candidate out of the load balancer. Run this read-only diagnostic per prefix
+with two direct endpoints, using an account allowed to list versions and read
+objects. It scans version history and reads current objects in full.
 
 ```bash
-FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=86400 uv run pytest -s tests/test_s3_live_recovery.py
+python -m firm._core.s3.rejoin my-bucket firm-queue/ --source https://survivor.example --candidate https://returning.example
 ```
+
+A failure means keep the node isolated. A match is a point-in-time check.
+Require provider recovery and quorum checks too. Firm cannot isolate nodes
+behind your load balancer. This test does not exercise host or network failure.
+
+Weekly runs repeat concurrent producer cycles and overload bursts for five
+minutes each. To qualify a provider on a dedicated long-lived runner, set
+`FIRM_TEST_S3_BUCKET`, `FIRM_TEST_S3_ENDPOINT` and SDK credentials as described
+in [testing](testing-and-contributing.md). Use a separate deployment and run
+for each provider. Replace `minio` with `rustfs` for the RustFS run.
+
+```bash
+bash benchmarks/qualify-s3.sh minio
+```
+
+The runner checks versioning, runs 24 hours of growing replica cycles, streams
+all remaining audit bodies to verify each producer's sequence, then exercises
+30 minutes of eight-way bursts with one available publication slot. It also
+checks restart recovery, cross-worker claims and experimental packed replay.
+Budget extra time for the final scan and cleanup. Store the XML, log and
+completion SHA under `results/` with the provider version and deployment
+description. A short CI pass does not qualify as a 24-hour run.
 
 Use a dedicated versioned bucket with room for all cycles until fixture cleanup.
 Each cycle opens four independent producers, checks ordered delivery per producer,
 drains and compares job identities, verifies audit actions and checks the counter
-with fresh readers. Each cycle uses a new prefix. This measures repeated recovery
-and contention, not growth of a single log. Run the separate scale benchmarks too.
+with fresh readers. Cycles reuse one prefix and log ID. Each checkpoint checks
+cumulative audit and counter totals plus the latest batch of audit actions.
+The subscriber starts at the current tail. Queues drain between cycles, so run
+the separate backlog benchmarks too. The offline regression crosses both the
+128-item queue/channel boundary and the 256-event audit boundary.
 
 Keep the alpha warning until a full soak on both providers, a multi-node failover
 exercise and sustained overload tests pass. Require zero missing confirmed writes,
@@ -450,6 +494,13 @@ channel retention to one day. With the Python API pass configured instances as
 `build_dashboard(queue_s3=queue, cache_s3=cache, channel_s3=channel)`.
 The dashboard closes these adapters when closed.
 
+On a multi-part overview, each refresh checks the latest S3 queue page and
+pause flag (one LIST and two GETs). Failures on earlier pages need an explicit
+totals scan. A read failure shows unknown status. Cache and channel storage
+stay unchecked on the overview. Publisher counters cover the attached
+instances only. Open the queue and select **Show worker heartbeats** for
+worker presence and shard preferences.
+
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
 CLI `stats` returns the same metadata as JSON.
 Choose **Calculate totals** or CLI `summary` for an explicit full namespace scan.
@@ -497,8 +548,10 @@ Require strong read-after-write consistency, conditional PUT with `If-Match` and
 Conflicting mutations retry up to 32 times. Network errors may leave the outcome
 unknown. Check the resulting state before repeating an increment, enqueue or broadcast.
 Use SDK clients with automatic retries disabled for these writes. The built-in
-client uses one attempt. A failed cache read reports the error via `on_error` and
-returns a miss. Writes propagate errors.
+client uses one attempt. Cache reads through `get` and `exist` report storage or
+decoding errors via `on_error` and return a miss. A normal `fetch` reports and
+raises the error to avoid overwriting unreadable data. Use `force=True` to
+explicitly bypass the read. Writes propagate errors.
 
 See [audit storage and archives](audit/s3-and-archives.md) for the separate
 append-only, indexed audit layout.
@@ -525,6 +578,28 @@ use the SQL path or stage an audit event with the existing transactional outbox.
 The SQL supervisor, schema migrations and process-table APIs are specific to SQL.
 The S3 queue dashboard exposes worker presence, metadata and error classes without
 job arguments, exception text or result values. It cannot inspect SQL process tables.
+
+### Cold queue workers
+
+After bulk loading, run `queue.refresh_claim_index()` or the S3 CLI command
+`refresh-index` once. This explicit scan writes one replaceable object per named
+queue with priority floors for up to 65,536 active nonzero pages. New workers
+read it once at five active pages (including the base). They still LIST pages,
+but skip bodies whose current ETag matches and whose best possible priority
+cannot beat an earlier job. Scheduled and leased jobs contribute to the floor.
+Missing entries and changed pages take the normal path. Claims still require
+a conditional page write. Refresh after substantial churn to restore coverage.
+
+### Spread workers across queue pages
+
+Use `queue.worker(shard=1, shards=4)` or `work --shard 1 --shards 4` on
+the second of four pods. Use the zero-based pod ordinal. Worker heartbeats
+show the preference. A worker prefers pages with that remainder modulo four
+among jobs of equal priority. Higher priority wins across the whole queue.
+This relaxes FIFO across pages. The default retains global ID tie-breaking.
+An idle shard steals work, so rolling deployments need no ownership transfer.
+A page CAS and lease still decide every claim. This distributes contention
+on deep backlogs. It leaves enqueue ordering and LIST costs unchanged.
 
 
 
@@ -645,9 +720,16 @@ Scheduled runs start after the workflow reaches the default branch.
 |---|---|
 | Pull request | 20 items, 1 and 4 workers, maintenance, correctness and a 30 s p99 timeout ceiling |
 | Nightly | 200 items, 1/4/16/64 workers, four cache mixes, a burst and maintenance |
-| Sunday | Nightly plus 100 B, 10 KiB and 100 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
+| Sunday | Nightly plus 100 B, 10 KiB and 60 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
 | Release tag | Sunday matrix without the soak, plus offline scale tests |
 | Manual | Select any of the four profiles |
+
+The 60 KiB payload leaves room for JSON framing under the 65,535-byte signed
+audit limit. A separate test checks that a 100 KiB payload is rejected.
+SQL workloads share one engine with the dashboard so idle dashboard connections
+do not exhaust the server's connection budget. Each scenario runs in a fresh
+process with its own database or prefix. A failed scenario leaves partial results
+and marks the job failed after the other scenarios have run.
 
 The p99 ceiling checks operation latency only. Set a tighter service target
 with `--max-p99-ms`. The pull request profile detects gross stalls and
@@ -701,6 +783,30 @@ Use the separate reconciliation phase to measure this cost. Publication alone ca
 establish feature parity or production throughput. Neither prototype is selectable
 as a storage backend.
 
+### Packed audit slots
+
+Run `python -m benchmarks.segments --backend memory` to compare physical
+groups of 64 against the v1 writer. With 512 events of 1 KiB payload each,
+the offline client recorded these calls before independent reconciliation.
+
+| Writer | GET | PUT | LIST | Total |
+|---|---:|---:|---:|---:|
+| Individual v1 | 1,546 | 2,564 | 0 | 4,110 |
+| Grouped v1 | 538 | 2,060 | 0 | 2,598 |
+| Packed experiment | 7 | 520 | 16 | 543 |
+
+The packed experiment publishes one segment per group, plus one immutable
+reservation per entry. A fresh writer needs the previous segment to assign IDs.
+Replaying an old reservation can scan forward from its original boundary.
+Point lookup uses binary search. Reading all 512 events took eight GETs and
+one LIST. Filtered history scans segments. Partial retirement rewrites one
+segment conditionally, preserving replay coordinates and sibling bodies.
+Older object versions remain subject to the bucket lifecycle.
+
+The MinIO and RustFS jobs exercise overlapping writers and retirement. This
+format stays under `experiments/packed/`. It has no production seal, archive
+guard or restore integration. All deployed logs continue to use v1.
+
 
 
 ================================================================================
@@ -710,8 +816,9 @@ as a storage backend.
 # S3 performance at one million items
 
 A large backlog is feasible to store, but the cost of operating it depends on
-which paths you use. The queue dashboard reads a few objects. A fresh worker
-reads all active metadata pages to choose the highest priority job. Prefer
+which paths you use. The queue dashboard reads a few objects. Without a refreshed
+[priority index](s3-backends.md#cold-queue-workers), a fresh worker reads all
+active metadata pages to choose the highest priority job. Prefer
 long-running workers and multiple smaller queues for independent workloads.
 For high rates, compare against SQL under your own workload before deployment.
 
@@ -771,12 +878,20 @@ without executing a million handlers.
 |---|---:|---:|---:|---:|---:|
 | Publish all batches | 7,813 | 31,250 | 1,007,813 | 0 | 8.45 s |
 | First dashboard page | 2 | 3 | 0 | 0 | 1.41 ms |
-| First claim | 8 | 7,816 | 1 | 0 | 771 ms |
+| Cold claim without index | 8 | 7,817 | 1 | 0 | 5.95 s |
+| Refresh priority index | 8 | 7,813 | 1 | 0 | 7.27 s |
+| Cold claim with index | 8 | 5 | 1 | 0 | 229 ms |
 | Next claim | 8 | 4 | 1 | 0 | 6.76 ms |
 | Renew once and acknowledge twice | 0 | 3 | 3 | 2 | 0.57 ms |
 | Argument sweep, dry run | 1,000 | 7,813 | 0 | 0 | 1.80 s |
 
-The cold claim read 238,496,260 bytes versus 60,170 on the next claim.
+The cold claims and refresh come from a separate offline rerun under concurrent
+test load. Compare requests and bytes across runs, as timings depend on the host.
+The first cold claim read 238,496,260 bytes. After the warm sample and two
+acknowledgements, a refresh read 238,436,150 bytes and wrote 185,645 bytes.
+A new adapter then read 250,825 bytes to claim job 103. The warm second claim
+read 60,170 bytes. ETag lengths depend on the provider. Priority mix, scheduling
+and churn can force the indexed worker to inspect every active page.
 Even a warm worker lists the whole page directory. An argument sweep also
 lists each remaining payload. Limit sweep frequency and avoid running one per replica.
 
@@ -790,17 +905,19 @@ The default auto-trim setting can add reads and writes to older pages.
 
 | Operation | LIST | GET | PUT | Local time |
 |---|---:|---:|---:|---:|
-| Publish individually | 1,000,000 | 1,007,812 | 1,000,000 | 41.27 s |
-| Dashboard, one topic | 2 | 1 | 0 | 0.48 ms |
-| Deliver all messages | 1 | 7,813 | 0 | 680 ms |
-| Idle poll | 1 | 1 | 0 | 0.022 ms |
-| Trim all messages | 9 | 7,813 | 7,813 | 207 ms |
+| Publish individually | 1,000,000 | 1,007,812 | 1,000,000 | 209.66 s |
+| Dashboard, one topic | 2 | 1 | 0 | 18.89 ms |
+| Deliver all messages | 0 | 7,813 | 0 | 3.44 s |
+| Idle poll | 0 | 1 | 0 | 0.065 ms |
+| Trim all messages | 9 | 7,813 | 7,813 | 1.16 s |
 
+This table uses the same offline rerun under concurrent test load.
 Publishing these short messages rewrote about 3.23 GB of page bodies. Catch-up
 read 49.5 MB. Message size and how often the listener polls affect these totals.
 
 ### Repeated operations
 
+Historical timings before the cursor and priority index changes.
 100 consecutive samples per row, in milliseconds. Claim samples use distinct
 jobs after two initial claims. Each idle poll checks the existing subscription.
 
@@ -3924,7 +4041,8 @@ With the default SQL storage, `AuditLog(...)` creates the `firm_audit_events` ta
 (`create_schema=True`). For production schema management, use the bundled Alembic migration and
 pass `create_schema=False` — see [Database backends](../database-backends.md#migrations).
 
-For an existing database, apply audit migration `0003` before upgrading the application.
+For an existing database, apply all audit migrations through `0007` before switching the application
+to firm-audit 1.2.0. From a 1.1.0 installation this includes `0003` through `0007`.
 Retention also uses the reference table. See [reference storage](internals.md#reference-storage)
 for upgrade and rollback details.
 
@@ -5616,6 +5734,16 @@ and `FIRM_TEST_PG_URL`/`FIRM_TEST_MYSQL_URL` (setup in
 [testing and contributing](../testing-and-contributing.md)). They isolate and clean their own
 prefix in the supplied **test** bucket. Workload latency and cost, rollout behaviour, and
 production IAM and Object Lock policies need deployment-specific validation.
+
+### Grouped upload concurrency
+
+For a fresh group fitting one v1 page, `write_many` pins retry tickets, then
+uploads and checks independent event objects through the adapter's worker pool.
+Each phase waits for at most 16 outstanding tasks per group at a time. A single
+conditional page write publishes the ordered references. Each body remains
+individually prunable. Parallelism overlaps latency and does not reduce the
+per-event request count. Retry an uncertain outcome with the original prepared
+events. Staging alone does not make an event visible.
 
 
 
@@ -7320,7 +7448,7 @@ assert firm's behavior and go green.
 
 ## Releasing
 
-Every package under `packages/` is published to PyPI independently (they share the `firm.*`
+The seven public packages are versioned independently (they share the `firm.*`
 namespace but carry their own versions). Publishing is fully automated through
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) using
 [PyPI trusted publishing](https://docs.pypi.org/trusted-publishers/) — there are no PyPI tokens
@@ -7328,6 +7456,15 @@ to manage. The workflow checks the changelog, builds, runs the test suite, `twin
 uploads, and finishes by creating a GitHub Release for the tag — the changelog section for the
 released version is the entire body (no auto-generated PR list: it isn't path-aware and would
 pull in unrelated packages' PRs).
+
+The `firm` alias stays out of coordinated PyPI uploads pending the name transfer.
+Install `firm-stack` instead. A coordinated GitHub release links the package changelogs.
+
+Before tagging, run `bash scripts/check_release.sh` from the repository root with uv.
+It builds distributions, upgrades the published 1.2.0 stack with selected extras,
+migrates an existing SQLite audit log and checks a clean `firm-stack[all]` installation.
+CI adds `--browser` to install Chromium and exercise the dashboard against the wheels
+with an in-memory S3 client. CI checks version headings for all packages.
 
 ### Changelogs
 

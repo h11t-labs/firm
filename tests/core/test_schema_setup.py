@@ -31,7 +31,18 @@ def test_schema_revision_tells_the_four_states_apart(tmp_path) -> None:
         current = _revision(engine)
         assert current.state == "current"
         assert current.stamped == current.head
-        _stamp(engine, "0001")
+        table = sqlalchemy.table(cache_schema.VERSION_TABLE, sqlalchemy.column("version_num"))
+        with engine.begin() as conn:
+            conn.execute(table.insert().values(version_num="9999"))
+        assert _revision(engine) == SchemaRevision("unknown", f"{current.head}, 9999", current.head)
+        with engine.begin() as conn:
+            conn.execute(table.delete().where(table.c.version_num == "9999"))
+        with engine.begin() as conn:
+            conn.execute(table.insert().values(version_num="0001"))
+        assert _revision(engine) == SchemaRevision("unknown", f"0001, {current.head}", current.head)
+        with engine.begin() as conn:
+            conn.execute(table.delete().where(table.c.version_num == current.head))
+
         assert _revision(engine) == SchemaRevision("behind", "0001", current.head)
         _stamp(engine, "9999")  # a newer release's migration, unknown to this one
         assert _revision(engine) == SchemaRevision("unknown", "9999", current.head)
