@@ -419,3 +419,39 @@ def test_post_commit_throttle_does_not_repeat_handler(code, recover, attempts):
     assert calls == ["once"]
     assert len(errors) == int(not recover)
     assert q.sweep_arguments() == int(not recover)
+
+
+def test_hot_queue_stages_each_argument_once_and_drains_across_pages():
+    from threading import Barrier
+    from time import sleep
+
+    client = MemoryS3()
+    work = job()(lambda i: i)
+    gate = Barrier(64, timeout=30)
+    with S3Queue("b", client=client) as queue:
+        put = queue.store.put
+
+        def stage(*args, **kwargs):
+            # Make the interval between reading the tail and committing it observable.
+            sleep(0.001)
+            return put(*args, **kwargs)
+
+        def publish(i):
+            gate.wait()
+            return queue.enqueue_many([(work, (i,), {})] * 3)
+
+        def consume(_):
+            claim = queue.claim()
+            assert claim is not None
+            queue.acknowledge(claim)
+            return claim.id
+
+        with ThreadPoolExecutor(64) as pool:
+            with patch.object(queue.store, "put", side_effect=stage) as uploads:
+                batches = list(pool.map(publish, range(64)))
+            assert uploads.call_count == 192
+            ids = {i for batch in batches for i in batch}
+            assert len(ids) == 192
+            assert set(pool.map(consume, range(192))) == ids
+        assert queue.size() == 0
+        assert not list(queue.store.iter_keys(queue._payloads))

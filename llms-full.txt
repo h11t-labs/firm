@@ -239,6 +239,13 @@ registered jobs. Use the SDK credential chain. Injected clients stay caller-owne
 
 ## Publisher limits and retries
 
+One queue instance serializes publication after preparing arguments. It also
+coordinates local claims separately so job execution can still run concurrently.
+Other instances compete through conditional S3 writes. Publishers back off with
+jitter after losing a sequence. A successful enqueue still waits for the S3 commit.
+Cache, channel and queue updates use a bounded set of local locks to reduce
+contention on frequently updated keys.
+
 Pass `max_publishers=8` to `S3Queue`, `S3Channel`, `S3Cache` or the audit
 `S3Storage` adapter to admit up to eight concurrent publications **per instance**.
 The default is unlimited. Size the limit using measured latency and throughput
@@ -710,9 +717,16 @@ Scheduled runs start after the workflow reaches the default branch.
 |---|---|
 | Pull request | 20 items, 1 and 4 workers, maintenance, correctness and a 30 s p99 timeout ceiling |
 | Nightly | 200 items, 1/4/16/64 workers, four cache mixes, a burst and maintenance |
-| Sunday | Nightly plus 100 B, 10 KiB and 100 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
+| Sunday | Nightly plus 100 B, 10 KiB and 60 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
 | Release tag | Sunday matrix without the soak, plus offline scale tests |
 | Manual | Select any of the four profiles |
+
+The 60 KiB payload leaves room for JSON framing under the 65,535-byte signed
+audit limit. A separate test checks that a 100 KiB payload is rejected.
+SQL workloads share one engine with the dashboard so idle dashboard connections
+do not exhaust the server's connection budget. Each scenario runs in a fresh
+process with its own database or prefix. A failed scenario leaves partial results
+and marks the job failed after the other scenarios have run.
 
 The p99 ceiling checks operation latency only. Set a tighter service target
 with `--max-p99-ms`. The pull request profile detects gross stalls and
