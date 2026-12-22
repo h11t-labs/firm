@@ -568,3 +568,13 @@ and `FIRM_TEST_PG_URL`/`FIRM_TEST_MYSQL_URL` (setup in
 [testing and contributing](../testing-and-contributing.md)). They isolate and clean their own
 prefix in the supplied **test** bucket. Workload latency and cost, rollout behaviour, and
 production IAM and Object Lock policies need deployment-specific validation.
+
+### Grouped upload concurrency
+
+For a fresh group fitting one v1 page, `write_many` pins retry tickets, then
+uploads and checks independent event objects through the adapter's worker pool.
+Each phase waits for at most 16 outstanding tasks per group at a time. A single
+conditional page write publishes the ordered references. Each body remains
+individually prunable. Parallelism overlaps latency and does not reduce the
+per-event request count. Retry an uncertain outcome with the original prepared
+events. Staging alone does not make an event visible.

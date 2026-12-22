@@ -6,6 +6,7 @@ import asyncio
 import math
 import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -14,7 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 from .._core.clock import now_utc
-from .._core.s3.objects import MAX_OBJECT_BYTES, ObjectConflict, digest
+from .._core.s3.objects import MAX_OBJECT_BYTES, DeleteRejected, ObjectConflict, digest
 from .._core.s3.state import PAGE_SIZE, Document, encode
 from .concurrency import ConcurrencySpec
 from .hooks import HOOKS
@@ -73,6 +74,10 @@ class S3Queue(Publications, Groups):
             endpoint_url=endpoint_url,
         )
         self._candidates: dict[str, tuple[str | None, tuple[int, int] | None, datetime | None]] = {}
+        self._bounds: dict[str, Any] | None = None
+        self._publish_lock = threading.Lock()
+        # Error hooks for malformed jobs may synchronously poll this queue again.
+        self._claim_lock = threading.RLock()
         self.keep_results = keep_results
         self.name = name
         self.key = self.root + digest(name.encode())
@@ -131,15 +136,76 @@ class S3Queue(Publications, Groups):
             raise ValueError("invalid job id")
         return self._page(self.key, (ident - 1) // PAGE_SIZE)
 
-    def claim(self) -> Claim | None:
+    @property
+    def _index_key(self) -> str:
+        return self.store.prefix + "claim-index/v1/" + digest(self.name.encode())
+
+    def refresh_claim_index(self) -> int:
+        """Snapshot priority floors for cold readers. Page zero has no LIST tag."""
+        bounds: Document = {}
+        for key, _ in self._pages(self.key)[1:]:
+            page, tag = self._read(key)
+            # Include leased and scheduled jobs so time alone cannot lower this floor.
+            priorities = (
+                row["priority"]
+                for row in page.get("jobs", {}).values()
+                if not row["failed"] and "result" not in row
+            )
+            bounds[str(self._number(key))] = [tag, min(priorities, default=None)]
+            if len(bounds) == 65536:
+                break
+
+        def publish(doc: Document) -> tuple[bool, int]:
+            doc["bounds"] = bounds
+            return True, len(bounds)
+
+        count = self._change(self._index_key, publish)
+        self._bounds = bounds
+        return count
+
+    def _load_bounds(self) -> Document:
+        try:
+            bounds = self._read(self._index_key)[0].get("bounds")
+        except (ValueError, ObjectConflict):
+            return {}
+        return bounds if isinstance(bounds, dict) else {}
+
+    def claim(self, *, shard: int = 0, shards: int = 1) -> Claim | None:
+        """Prefer local pages within a priority, then steal work from other lanes."""
+        return self._next_claim(shard, shards, None)
+
+    def _next_claim(
+        self, shard: int, shards: int, stopping: Callable[[], bool] | None
+    ) -> Claim | None:
+        if type(shard) is not int or type(shards) is not int or not 0 <= shard < shards:
+            raise ValueError("expected 0 <= shard < shards")
+        # Protect the shared candidate cache and avoid duplicate scans of the same head.
+        with self._claim_lock:
+            return self._claim(shard, shards, stopping)
+
+    def _claim(self, shard: int, shards: int, stopping: Callable[[], bool] | None) -> Claim | None:
         blocked: set[str] = set()
         # A stale candidate never authorizes a claim. Recheck under the page CAS.
         contention = 0
-        while contention < 32:
+        while contention < 32 and not (stopping and stopping()):
             now = now_utc()
             best = None
             candidates = {}
-            for key, tag in self._pages(self.key):
+            pages = self._pages(self.key)
+            if len(pages) >= 5 and self._bounds is None:
+                self._bounds = self._load_bounds()
+            if shards > 1:
+                pages.sort(key=lambda pair: self._number(pair[0]) % shards != shard)
+            for key, tag in pages:
+                # Stable page order settles ties, including when a floor skips a GET.
+                if tag and self._bounds:
+                    hint = self._bounds.get(str(self._number(key)))
+                    if isinstance(hint, list) and len(hint) == 2 and hint[0] == tag:
+                        floor = hint[1]
+                        if floor is None or (
+                            type(floor) is int and best is not None and best[0] <= floor
+                        ):
+                            continue
                 cached = self._candidates.get(key)
                 if (
                     not blocked
@@ -167,11 +233,11 @@ class S3Queue(Publications, Groups):
                             ready.append((row["priority"], int(ident)))
                     candidates[key] = (current, min(ready, default=None), min(future, default=None))
                 candidate = candidates[key][1]
-                if candidate is not None and (best is None or candidate < best):
+                if candidate is not None and (best is None or candidate[0] < best[0]):
                     best = candidate
             if not blocked:
                 self._candidates = candidates
-            if best is None or self.paused():
+            if best is None or self.paused() or (stopping and stopping()):
                 return None
             _, ident = best
             result, raced = self._take(ident, blocked)
@@ -330,7 +396,23 @@ class S3Queue(Publications, Groups):
 
     def _cleanup(self, uid: str) -> None:
         try:
-            self.store.delete_keys([self._payload_key(uid)])
+            # This UUID belongs to a completed job and cannot be reused.
+            # Never repeat a handler, a mutable-key delete or a whole batch.
+            key = self._payload_key(uid)
+            for attempt in range(6):
+                try:
+                    self.store.delete_keys([key])
+                    return
+                except DeleteRejected as exc:
+                    error = exc.errors[0]
+                    if (
+                        attempt == 5
+                        or len(exc.errors) != 1
+                        or error.get("Key") != key
+                        or error.get("Code") not in {"SlowDown", "SlowDownWrite"}
+                    ):
+                        raise
+                    time.sleep(0.1 * 2**attempt)
         except Exception as exc:
             # Completion is already durable. Never redeliver for cleanup failure.
             self.on_error(exc)
@@ -369,6 +451,20 @@ class S3Queue(Publications, Groups):
             ):
                 return "blocked"
         return "ready"
+
+    def latest_page_status(self) -> dict[str, int | bool]:
+        """Check the newest metadata page and pause flag without scanning older pages."""
+        number = self._latest(self.key)
+        page, tag = self._read(self._page(self.key, number))
+        if number and not tag:
+            raise ObjectConflict("missing S3 queue page")
+        rows = page.get("jobs", {})
+        return {
+            "paused": self.paused(),
+            "failed": sum(bool(row["failed"]) for row in rows.values()),
+            "jobs": len(rows),
+            "partial": number > 0,
+        }
 
     def summary(self) -> dict[str, int | float]:
         """One metadata scan, with no argument or result values in the response."""
@@ -514,7 +610,9 @@ class S3Queue(Publications, Groups):
             done.set()
             thread.join()
 
-    def run_once(self) -> bool:
+    def run_once(
+        self, *, shard: int = 0, shards: int = 1, _stopping: Callable[[], bool] | None = None
+    ) -> bool:
         """Execute at most one registered job. Lease expiry allows redelivery."""
         try:
             asyncio.get_running_loop()
@@ -522,7 +620,7 @@ class S3Queue(Publications, Groups):
             pass
         else:
             raise RuntimeError("run the S3 worker outside the event loop, e.g. asyncio.to_thread")
-        claim = self.claim()
+        claim = self._next_claim(shard, shards, _stopping)
         if claim is None:
             return False
         job = None
@@ -544,9 +642,13 @@ class S3Queue(Publications, Groups):
                 self._complete(claim, encoded)
         return True
 
-    def worker(self, *, polling_interval: float = 1.0, threads: int = 1) -> S3Worker:
+    def worker(
+        self, *, polling_interval: float = 1.0, threads: int = 1, shard: int = 0, shards: int = 1
+    ) -> S3Worker:
         """Return a stopped worker. Stop it before closing this queue."""
-        return S3Worker(self, polling_interval=polling_interval, threads=threads)
+        return S3Worker(
+            self, polling_interval=polling_interval, threads=threads, shard=shard, shards=shards
+        )
 
     def drain(self, limit: int = 100) -> int:
         return self.worker().drain(limit)

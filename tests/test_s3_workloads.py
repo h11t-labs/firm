@@ -171,7 +171,7 @@ def test_queue_workload():
         assert client.count["GET"] <= 4 and client.count["LIST"] <= 2
     with client.measure("queue_cold_claim"):
         first = cold.claim()
-        assert first.id == 1 and client.count["GET"] == pages + 3
+        assert first.id == 1 and client.count["GET"] == pages + 4
     with client.measure("queue_warm_claim"):
         second = cold.claim()
         assert second.id == 2 and client.count["GET"] == 4
@@ -190,6 +190,11 @@ def test_queue_workload():
         cold.acknowledge(first)
         cold.acknowledge(second)
         assert client.count["DELETE"] == 2 and client.count["PUT"] == 3
+    with client.measure("queue_build_index"):
+        assert q.refresh_claim_index() == pages - 1
+    with client.measure("queue_indexed_cold_claim"):
+        assert S3Queue("b", client=client).claim().id == 103
+        assert client.count["GET"] == 5
     with client.measure("queue_sweep"):
         assert cold.sweep_arguments() == 0 and client.count["GET"] == pages
 
@@ -218,7 +223,9 @@ def test_channel_workload():
             assert b"Latest Page Messages" in dashboard(channel_s3=writer)
             assert client.count["GET"] == 1 and client.count["LIST"] == 2
         with client.measure("channel_catchup"):
-            assert reader._dispatch_new() == received == N
+            while received < N:
+                assert reader._dispatch_new() > 0
+            assert received == N
             assert client.count["GET"] == pages
 
         def poll_idle():
@@ -227,10 +234,58 @@ def test_channel_workload():
         latency("channel_idle_latency", poll_idle)
         with client.measure("channel_idle"):
             assert reader._dispatch_new() == 0
-            assert client.count["GET"] <= 1
+            assert client.count["GET"] <= 1 and not client.count["LIST"]
         with (
             patch("firm.channel.s3.now_utc", return_value=now_utc() + timedelta(days=2)),
             client.measure("channel_trim"),
         ):
             assert writer.trim() == N
             assert client.count["PUT"] == pages
+
+
+def test_claim_index_rechecks_changed_and_scheduled_pages():
+    client = Meter()
+    q = S3Queue("b", client=client)
+    work = job(priority=10)(lambda i: i)
+    urgent = job(priority=1)(lambda i: i)
+    for _ in range(4):
+        q.enqueue_many([(work, (i,), {}) for i in range(128)])
+    due = now_utc() + timedelta(days=1)
+    q.enqueue(work, 0)
+    assert q.refresh_claim_index() == 4
+    reader = S3Queue("b", client=client)
+    assert reader.claim().id == 1
+    immediate = q.enqueue(urgent, 1)
+    claimed = reader.claim()
+    assert claimed.id == immediate
+    reader.acknowledge(claimed)
+    scheduled = q.enqueue_at(due, urgent, 0)
+    q.refresh_claim_index()
+    reader = S3Queue("b", client=client)
+    with patch("firm.queue.s3.now_utc", return_value=due):
+        assert reader.claim().id == scheduled
+
+
+def test_claim_shard_preserves_priority_and_steals():
+    import pytest
+
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    work = job(priority=10)(lambda i: i)
+    urgent = job(priority=1)(lambda i: i)
+    for _ in range(4):
+        queue.enqueue_many([(work, (i,), {}) for i in range(128)])
+    top = queue.enqueue(urgent, 0)
+    queue.refresh_claim_index()
+    with pytest.raises(ValueError):
+        queue.worker(shard=2, shards=2)
+    assert queue.claim(shard=1, shards=2).id == top
+    assert queue.claim(shard=1, shards=2).id == 129
+    assert queue.claim(shard=0, shards=2).id == 1
+    assert queue.claim(shard=7, shards=8).id == 2
+    assert queue.claim().id == 3
+    worker = queue.worker(shard=1, shards=2)
+    worker._heartbeat.register()
+    assert next(iter(queue.workers().values()))["affinity"] == "1/2"
+    worker._heartbeat.on_stop()
+    assert not queue.workers()

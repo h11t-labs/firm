@@ -165,6 +165,8 @@ class MemoryS3:
                     raise S3Error("NoSuchKey")
                 version = len(versions)
             assert body is not None
+            if kwargs.get("IfNoneMatch") == self._etag(body):
+                raise S3Error("304")
             return {"Body": io.BytesIO(body), "VersionId": str(version), "ETag": self._etag(body)}
 
     def head_object(self, **kwargs):

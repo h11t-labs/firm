@@ -36,6 +36,7 @@ def main(phase: str) -> None:
             elapsed = wait_ready(client, bucket, "", expected_versions)
             print(f"Rejoined after {elapsed:.2f}s across {len(expected_versions)} keys")
     seen: list[str] = []
+    errors: list[BaseException] = []
 
     @job()
     def process(value: str) -> None:
@@ -44,7 +45,7 @@ def main(phase: str) -> None:
     with (
         S3Cache(bucket, endpoint_url=endpoint) as cache,
         S3Channel(bucket, endpoint_url=endpoint) as channel,
-        S3Queue(bucket, endpoint_url=endpoint) as queue,
+        S3Queue(bucket, endpoint_url=endpoint, on_error=errors.append) as queue,
         AuditLog(
             storage=S3Storage(
                 bucket, log_id="00000000-0000-0000-0000-000000000001", endpoint_url=endpoint
@@ -61,6 +62,8 @@ def main(phase: str) -> None:
                 "audit mismatch",
             )
             require(queue.drain() == 1 and seen == [expected[-1]], "job mismatch")
+            require(not errors, f"worker errors after drain {errors!r}")
+            require(queue.sweep_arguments() == 0, "orphan arguments after drain")
         if phase != "rejoined":
             cache.increment("n")
             channel.broadcast("topic", phase)
