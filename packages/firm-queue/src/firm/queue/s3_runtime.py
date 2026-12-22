@@ -124,7 +124,10 @@ class S3Worker(InterruptiblePoller):
     def run_once(self) -> bool:
         with use_s3(*self.queues):
             return any(
-                not self.stopping and q.run_once(shard=self.shard, shards=self.shards)
+                not self.stopping
+                and q.run_once(
+                    shard=self.shard, shards=self.shards, _stopping=lambda: self.stopping
+                )
                 for q in self.queues
             )
 

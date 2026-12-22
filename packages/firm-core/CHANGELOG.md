@@ -10,6 +10,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Fixed
 
+- Reduce conditional write conflicts when threads update the same S3 key.
+
 - Report unknown parallel migration stamps even alongside the expected head.
 
 ### Added
