@@ -111,9 +111,16 @@ Scheduled runs start after the workflow reaches the default branch.
 |---|---|
 | Pull request | 20 items, 1 and 4 workers, maintenance, correctness and a 30 s p99 timeout ceiling |
 | Nightly | 200 items, 1/4/16/64 workers, four cache mixes, a burst and maintenance |
-| Sunday | Nightly plus 100 B, 10 KiB and 100 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
+| Sunday | Nightly plus 100 B, 10 KiB and 60 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
 | Release tag | Sunday matrix without the soak, plus offline scale tests |
 | Manual | Select any of the four profiles |
+
+The 60 KiB payload leaves room for JSON framing under the 65,535-byte signed
+audit limit. A separate test checks that a 100 KiB payload is rejected.
+SQL workloads share one engine with the dashboard so idle dashboard connections
+do not exhaust the server's connection budget. Each scenario runs in a fresh
+process with its own database or prefix. A failed scenario leaves partial results
+and marks the job failed after the other scenarios have run.
 
 The p99 ceiling checks operation latency only. Set a tighter service target
 with `--max-p99-ms`. The pull request profile detects gross stalls and
@@ -166,3 +173,27 @@ processing. Their cold identity index rebuild traverses every committed segment.
 Use the separate reconciliation phase to measure this cost. Publication alone cannot
 establish feature parity or production throughput. Neither prototype is selectable
 as a storage backend.
+
+### Packed audit slots
+
+Run `python -m benchmarks.segments --backend memory` to compare physical
+groups of 64 against the v1 writer. With 512 events of 1 KiB payload each,
+the offline client recorded these calls before independent reconciliation.
+
+| Writer | GET | PUT | LIST | Total |
+|---|---:|---:|---:|---:|
+| Individual v1 | 1,546 | 2,564 | 0 | 4,110 |
+| Grouped v1 | 538 | 2,060 | 0 | 2,598 |
+| Packed experiment | 7 | 520 | 16 | 543 |
+
+The packed experiment publishes one segment per group, plus one immutable
+reservation per entry. A fresh writer needs the previous segment to assign IDs.
+Replaying an old reservation can scan forward from its original boundary.
+Point lookup uses binary search. Reading all 512 events took eight GETs and
+one LIST. Filtered history scans segments. Partial retirement rewrites one
+segment conditionally, preserving replay coordinates and sibling bodies.
+Older object versions remain subject to the bucket lifecycle.
+
+The MinIO and RustFS jobs exercise overlapping writers and retirement. This
+format stays under `experiments/packed/`. It has no production seal, archive
+guard or restore integration. All deployed logs continue to use v1.

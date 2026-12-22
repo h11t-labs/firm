@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import random
 import re
-import threading
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
@@ -21,19 +23,7 @@ Invocation = tuple[Job, tuple[Any, ...], dict[str, Any]]
 class Publications(Paged):
     key: str
     _payloads: str
-    max_publishers: int | None
-    _admission: threading.Lock
-    _publishing: int
-    _rejected: int
-
-    def publisher_status(self) -> Document:
-        """Local admission counters, independent of stored queue depth."""
-        with self._admission:
-            return {
-                "active": self._publishing,
-                "limit": self.max_publishers,
-                "rejected": self._rejected,
-            }
+    _publish_lock: Lock
 
     def _prepare(
         self, when: datetime, job: Job, args: tuple[Any, ...], kwargs: dict[str, Any]
@@ -66,23 +56,23 @@ class Publications(Paged):
     ) -> list[int]:
         if not 1 <= len(calls) <= PAGE_SIZE:
             raise ValueError(f"batch must contain 1 to {PAGE_SIZE} jobs")
-        with self._admission:
-            if self.max_publishers is not None and self._publishing >= self.max_publishers:
-                self._rejected += 1
-                raise BlockingIOError("S3 queue publisher limit reached before submission")
-            self._publishing += 1
-        try:
+        with self._publish_slot():
             return self._publish_admitted(calls, when, cron)
-        finally:
-            with self._admission:
-                self._publishing -= 1
 
     def _publish_admitted(
         self, calls: Sequence[Invocation], when: datetime, cron: tuple[str, str, str] | None
     ) -> list[int]:
         prepared = [self._prepare(when, *call) for call in calls]
+        # Staged keys depend on the sequence. Let one local publisher reserve
+        # and commit that sequence at a time, after admission and serialization.
+        with self._publish_lock:
+            return self._commit_batch(prepared, cron)
+
+    def _commit_batch(
+        self, prepared: list[tuple[Document, bytes]], cron: tuple[str, str, str] | None
+    ) -> list[int]:
         page = self._latest(self.key)
-        for _ in range(64):
+        for attempt in range(64):
             key = self._page(self.key, page)
             doc, _ = self._read(key)
             last = doc.get("sequence", page * PAGE_SIZE)
@@ -139,6 +129,9 @@ class Publications(Paged):
                 return ids
             # Only a definitive loss of this sequence permits immediate cleanup.
             self.store.delete_keys(self._payloads + row["payload"] for row in rows.values())
+            # Another instance advanced the tail. Desynchronise before staging again.
+            time.sleep(random.uniform(0, min(0.002 * 2**attempt, 0.25)))
+            page = self._latest(self.key)
         raise ObjectConflict("S3 queue remained busy during publish")
 
     def sweep_arguments(self, *, dry_run: bool = True) -> int:
@@ -204,7 +197,9 @@ class Publications(Paged):
             if datetime.fromisoformat(v["heartbeat"]) > cutoff
         }
 
-    def update_worker(self, ident: str, threads: int | None) -> None:
+    def update_worker(
+        self, ident: str, threads: int | None, *, shard: int = 0, shards: int = 1
+    ) -> None:
         """Advisory process presence only. Job ownership is fenced independently."""
 
         def edit(doc: Document) -> tuple[bool, None]:
@@ -213,6 +208,8 @@ class Publications(Paged):
                 active.pop(ident, None)
             else:
                 active[ident] = {"threads": threads, "heartbeat": now_utc().isoformat()}
+                if shards > 1:
+                    active[ident]["affinity"] = f"{shard}/{shards}"
             doc["workers"] = active
             return True, None
 

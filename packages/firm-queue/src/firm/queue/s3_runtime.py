@@ -48,10 +48,12 @@ def handler_scope(queue: S3Queue) -> Generator[None]:
 
 
 class _Heartbeat(InterruptiblePoller):
-    def __init__(self, queues: tuple[S3Queue, ...], threads: int) -> None:
+    def __init__(self, queues: tuple[S3Queue, ...], threads: int, shard: int, shards: int) -> None:
         super().__init__(30, name="firm-s3-heartbeat", on_error=queues[0].on_error)
         self.queues = queues
         self.threads = threads
+        self.shard = shard
+        self.shards = shards
         self.ident = uuid4().hex
         self._initial = True
 
@@ -65,7 +67,7 @@ class _Heartbeat(InterruptiblePoller):
     def register(self) -> None:
         for queue in self.queues:
             try:
-                queue.update_worker(self.ident, self.threads)
+                queue.update_worker(self.ident, self.threads, shard=self.shard, shards=self.shards)
             except Exception as exc:
                 queue.on_error(exc)
 
@@ -80,14 +82,25 @@ class _Heartbeat(InterruptiblePoller):
 class S3Worker(InterruptiblePoller):
     """Poll named queues in order. Each execution lane claims its own lease."""
 
-    def __init__(self, *queues: S3Queue, threads: int = 1, polling_interval: float = 1.0) -> None:
+    def __init__(
+        self,
+        *queues: S3Queue,
+        threads: int = 1,
+        polling_interval: float = 1.0,
+        shard: int = 0,
+        shards: int = 1,
+    ) -> None:
         if not queues or len({q.name for q in queues}) != len(queues):
             raise ValueError("provide distinct named S3 queues")
         if type(threads) is not int or threads < 1 or not 0 < polling_interval < float("inf"):
             raise ValueError("positive threads and polling interval required")
         self.queues = queues
         self.threads = threads
-        self._heartbeat = _Heartbeat(queues, threads)
+        if type(shard) is not int or type(shards) is not int or not 0 <= shard < shards:
+            raise ValueError("expected 0 <= shard < shards")
+        self.shard = shard
+        self.shards = shards
+        self._heartbeat = _Heartbeat(queues, threads, shard, shards)
         self._pool: ThreadPoolExecutor | None = None
         super().__init__(
             0, idle_interval=polling_interval, name="firm-s3-worker", on_error=queues[0].on_error
@@ -110,7 +123,13 @@ class S3Worker(InterruptiblePoller):
 
     def run_once(self) -> bool:
         with use_s3(*self.queues):
-            return any(q.run_once() for q in self.queues)
+            return any(
+                not self.stopping
+                and q.run_once(
+                    shard=self.shard, shards=self.shards, _stopping=lambda: self.stopping
+                )
+                for q in self.queues
+            )
 
     def drain(self, limit: int = 100) -> int:
         if limit < 0:

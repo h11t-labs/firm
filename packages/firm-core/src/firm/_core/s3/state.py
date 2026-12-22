@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import random
 import re
+import threading
 import time
 from collections.abc import Callable
 from typing import Any, Self, TypeVar
 from uuid import uuid4
 
 from . import warn_alpha
+from .admission import Publisher
 from .objects import ObjectConflict, ObjectStore, error_code
 
 T = TypeVar("T")
@@ -21,7 +23,7 @@ def encode(value: Any) -> bytes:
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
 
 
-class Documents:
+class Documents(Publisher):
     """One conditional PUT per mutation. Never retry an ambiguous network error."""
 
     version = "v1"
@@ -33,9 +35,11 @@ class Documents:
         prefix: str,
         kind: str,
         client: Any = None,
+        max_publishers: int | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
     ) -> None:
+        super().__init__(max_publishers)
         warn_alpha()
         self.store = ObjectStore(
             bucket,
@@ -45,6 +49,8 @@ class Documents:
             endpoint_url=endpoint_url,
             total_attempts=1,
         )
+        # Bounded stripes keep local updates to hot keys out of the CAS retry loop.
+        self._edits = tuple(threading.RLock() for _ in range(64))
         self.root = f"{self.store.prefix}{kind}/{self.version}/"
 
     def _read(self, key: str) -> tuple[Document, str | None]:
@@ -62,6 +68,10 @@ class Documents:
 
     def _change(self, key: str, edit: Callable[[Document], tuple[bool, T]]) -> T:
         """Replay a side-effect-free edit only after a definite conditional conflict."""
+        with self._edits[hash(key) % len(self._edits)]:
+            return self._conditional_edit(key, edit)
+
+    def _conditional_edit(self, key: str, edit: Callable[[Document], tuple[bool, T]]) -> T:
         doc, tag = self._read(key)
         for attempt in range(32):
             dirty, result = edit(doc)

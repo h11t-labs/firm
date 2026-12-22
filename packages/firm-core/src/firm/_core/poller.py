@@ -76,9 +76,13 @@ class InterruptiblePoller:
         self._thread = threading.Thread(target=self._loop, name=self.name, daemon=True)
         self._thread.start()
 
-    def stop(self, timeout: float | None = 5.0) -> None:
+    def request_stop(self) -> None:
+        """End polling after current work without joining the thread."""
         self._stop.set()
         self._wake.set()
+
+    def stop(self, timeout: float | None = 5.0) -> None:
+        self.request_stop()
         if self._thread is not None:
             # A subscriber can close the listener from its own callback.
             if self._thread is not threading.current_thread():

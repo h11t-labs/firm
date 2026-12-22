@@ -2,6 +2,7 @@
 {% block content %}
 <div class="titlebar"><div><h1>S3 · {{ kind | title }}{% if name %} · {{ name }}{% endif %}<Tag text="Alpha" /></h1>
 <p class="lede mono">{{ location }}</p></div><ViewTabs items={{ views }} label="S3 backends" /></div>
+<span>Local publishers {{ publishers.active }} / {{ publishers.limit or "unlimited" }} · Rejected {{ publishers.rejected }}</span>
 {% if summary %}
 <div class="tw"><table>{% for k,v in summary.items() %}<tr><th>{{ k | replace("_"," ") | title }}</th><td class="mono">{{ v }}</td></tr>{% endfor %}</table></div>
 {% endif %}
@@ -20,13 +21,12 @@
 {% if states %}
 <form method="get" action="{{ urls.prefix }}/s3/queue"><label>State <select name="state"><option value="">All jobs</option>{% for s in states %}<option value="{{ s }}"{% if selected_state == s %} selected{% endif %}>{{ s | title }}</option>{% endfor %}</select></label> <button>Filter jobs</button></form>
 <p class="secondary">Filtering may scan all pages. {% if workers is none %}<a href="{{ urls.prefix }}/s3/queue?workers=1">Show worker heartbeats</a>{% else %}Worker heartbeats · {{ workers | length }} active{% endif %}</p>
-{% if workers %}<div class="tw"><table><tr><th>Worker</th><th>Threads</th><th>Last seen (UTC)</th></tr>
-{% for ident,worker in workers.items() %}<tr><td class="mono">{{ ident[:12] }}</td><td>{{ worker.threads }}</td><td>{{ worker.heartbeat[:19] | replace("T"," ") }}</td></tr>{% endfor %}
+{% if workers %}<div class="tw"><table><tr><th>Worker</th><th>Threads</th><th>Preferred shard</th><th>Last seen (UTC)</th></tr>
+{% for ident,worker in workers.items() %}<tr><td class="mono">{{ ident[:12] }}</td><td>{{ worker.threads }}</td><td>{{ worker.affinity | default("All") }}</td><td>{{ worker.heartbeat[:19] | replace("T"," ") }}</td></tr>{% endfor %}
 </table></div>{% endif %}
 {% endif %}
-<Section title="Current page"><div class="actions">
+<div class="storage-controls"><Section title="Current page"><div class="actions">
 {% if kind == "queue" %}
-<span>Local publishers {{ publishers.active }} / {{ publishers.limit or "unlimited" }} · Rejected {{ publishers.rejected }}</span>
 {% if paused %}<strong>Paused</strong>{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ 'resume' if paused else 'pause' }}"><button>{{ 'Resume' if paused else 'Pause' }}</button></form>
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/retry-all"{{ confirm("Retry every failed job in this queue?") }}><button>Retry all failed</button></form>
@@ -37,7 +37,7 @@
 {% elif kind == "channels" %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/channels/trim"{{ confirm("Remove expired messages from every topic?") }}><button>Trim older than {{ retention }}s</button></form>
 {% endif %}
-</div></Section>
+</div></Section></div>
 {% if rows %}
 <div class="tw"><table><tr>
 {% for column in rows[0] %}<th>{{ column | replace("_"," ") | title }}</th>{% endfor %}

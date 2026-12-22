@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import signal
 import threading
 import time
 
@@ -199,6 +200,13 @@ def s3_workers(queue: S3Queue) -> None:
     click.echo(json.dumps(queue.workers()))
 
 
+@s3.command("refresh-index")
+@click.pass_obj
+def s3_refresh_index(queue: S3Queue) -> None:
+    """Scan active pages and publish priority bounds for new workers."""
+    click.echo(queue.refresh_claim_index())
+
+
 @s3.command("jobs")
 @click.option("--state", type=click.Choice(S3Queue.states))
 @click.option("--cursor", default="")
@@ -252,6 +260,10 @@ def s3_clear(queue: S3Queue) -> None:
 
 
 @s3.command("work")
+@click.option(
+    "--shard", type=click.IntRange(min=0), default=0, help="Zero-based preferred page shard"
+)
+@click.option("--shards", type=click.IntRange(min=1), default=1, help="Number of page shards")
 @click.option("--queues", help="Comma-separated queue names in priority order")
 @click.option("--threads", type=click.IntRange(min=1), default=1)
 @click.option("--polling-interval", type=click.FloatRange(min=0, min_open=True), default=1.0)
@@ -273,13 +285,19 @@ def s3_work(
     keep_results: bool,
     tasks: str | None,
     sweep_interval: int | None,
+    shard: int,
+    shards: int,
 ) -> None:
     import time
 
     for module in imports:
         importlib.import_module(module)
     selected = _selected(queue, queues, keep_results)
-    worker = S3Worker(*selected, threads=threads, polling_interval=polling_interval)
+    if shard >= shards:
+        raise click.UsageError("--shard must be smaller than --shards")
+    worker = S3Worker(
+        *selected, threads=threads, polling_interval=polling_interval, shard=shard, shards=shards
+    )
     recurring = ()
     if tasks:
         module, _, attr = tasks.partition(":")
@@ -311,17 +329,33 @@ def s3_work(
                 source.on_error(exc)
 
     next_tick = next_sweep = 0.0
-    maintenance()
-    if once:
-        worker.run_once()
-        return
-    worker.start()
+    stopping = False
+
+    def terminate(signum: int, frame: object) -> None:
+        nonlocal stopping
+        stopping = True
+        worker.request_stop()
+
+    main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, terminate) if main else None
     try:
-        while True:
-            time.sleep(1)
-            maintenance()
+        maintenance()
+        if stopping:
+            return
+        if once:
+            worker.run_once()
+            return
+        worker.start()
+        try:
+            while not stopping:
+                time.sleep(1)
+                if not stopping:
+                    maintenance()
+        finally:
+            worker.stop(timeout=None)
     finally:
-        worker.stop(timeout=None)
+        if main:
+            signal.signal(signal.SIGTERM, previous)
 
 
 @s3.command("retry-all")

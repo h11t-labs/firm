@@ -815,3 +815,11 @@ details.json pre { margin-top: .5rem; }
   table.jobs .sel { min-width: 44px; min-height: 44px; margin: -.6rem -.6rem 0 0; }
   .bulk-actions button { min-height: 44px; }
 }
+
+/* S3 controls stay reachable independently of each scrollable table. */
+.storage-controls .sec, .storage-controls .actions { flex-wrap: wrap; }
+.storage-controls .actions, .storage-controls form { min-width: 0; max-width: 100%; }
+.storage-controls button { white-space: normal; overflow-wrap: anywhere; }
+.storage-checks { list-style: none; margin: 0; padding: 0; }
+.storage-checks li { display: grid; grid-template-columns: 6rem 1fr; gap: .5rem; padding: .5rem 0; }
+.storage-checks li > div { min-width: 0; overflow-wrap: anywhere; }

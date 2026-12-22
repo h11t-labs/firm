@@ -7,11 +7,12 @@ from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from threading import Lock
+from threading import Lock, RLock
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from ...._core.s3 import warn_alpha
+from ...._core.s3.admission import Publisher
 from ...._core.s3.lease import Lease
 from ...._core.s3.objects import ObjectStore, Receipt, digest, error_code
 from ...event_format import canonical, uuid_text
@@ -53,7 +54,7 @@ def _naive(value: datetime | None) -> datetime | None:
 _STATUS_ATTEMPTS = 50
 
 
-class S3Storage:
+class S3Storage(Publisher):
     """One stream's objects behind the storage seam, plus the event write path."""
 
     sql = False
@@ -69,12 +70,17 @@ class S3Storage:
         region: str | None = None,
         endpoint_url: str | None = None,
         client: Any = None,
+        max_publishers: int | None = None,
         workers: int = 16,
         lease_ttl: float = 300.0,
         lease_wait: float = 5.0,
     ) -> None:
+        super().__init__(max_publishers)
         self.verifier: Verifier | None = None
         self._closed = False
+        # Single and grouped writes share one conditional publication point.
+        # Admit first so callers waiting on this instance count toward the limit.
+        self._append_lock = RLock()
         self._batch_lock = Lock()
         self._batch_counts = {"active": 0, "grouped": 0, "fallback": 0, "errors": 0}
         if log_id is not None and stream is not None:
@@ -333,6 +339,10 @@ class S3Storage:
 
     def write_many(self, events: Sequence[PreparedEvent]) -> list[Receipt]:
         """Retry the entire original input on uncertainty. A fallback can partially commit."""
+        with self._publish_slot(), self._append_lock:
+            return self._write_many(events)
+
+    def _write_many(self, events: Sequence[PreparedEvent]) -> list[Receipt]:
         from ..models import MAX_BATCH_BYTES
         from .journal import BATCH_SIZE
 
@@ -348,7 +358,7 @@ class S3Storage:
         try:
             receipts = self.journal.append_group(batch)
             if receipts is None:
-                receipts = [self.write(event) for event in batch]
+                receipts = [self._write(event) for event in batch]
                 outcome = "fallback"
             else:
                 outcome = "grouped"
@@ -366,6 +376,10 @@ class S3Storage:
 
     def write(self, prepared: PreparedEvent) -> Receipt:
         """Publish exact prepared bytes; preserve the retry token on ambiguous failures."""
+        with self._publish_slot(), self._append_lock:
+            return self._write(prepared)
+
+    def _write(self, prepared: PreparedEvent) -> Receipt:
         try:
             return self.journal.append(prepared)
         except ValueError:

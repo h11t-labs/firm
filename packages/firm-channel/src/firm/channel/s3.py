@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import heapq
 import math
+import secrets
 import threading
 from base64 import b64decode, b64encode
 from collections.abc import Callable
@@ -36,6 +37,7 @@ class S3Channel(Paged):
         *,
         prefix: str = "firm-channel",
         client: Any = None,
+        max_publishers: int | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
         message_retention: float = ONE_DAY_SECONDS,
@@ -56,6 +58,7 @@ class S3Channel(Paged):
             prefix=prefix,
             kind="topics",
             client=client,
+            max_publishers=max_publishers,
             region=region,
             endpoint_url=endpoint_url,
         )
@@ -160,6 +163,10 @@ class S3Channel(Paged):
         }
 
     def broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
+        with self._publish_slot():
+            self._broadcast(channel, payload)
+
+    def _broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
         data = b64encode(payload.encode() if isinstance(payload, str) else payload).decode()
         key = self._topic(channel)
 
@@ -179,7 +186,9 @@ class S3Channel(Paged):
         previous = (seq - 1) // PAGE_SIZE
         if self.auto_trim and previous:
             try:
-                self._change(self._page(key, seq % previous), self._trim)
+                # Every sealed page, including page zero, must remain reachable
+                # even when large messages leave sequence gaps.
+                self._change(self._page(key, secrets.randbelow(previous)), self._trim)
             except Exception as exc:
                 self._listener.report(exc)
 
@@ -220,10 +229,15 @@ class S3Channel(Paged):
                     if not subs:
                         continue
                     first = min(sub.cursor for sub in subs) // PAGE_SIZE
-                last = self._latest(key)
-                for number in range(first, last + 1):
+                # A successor cannot exist before this page is sealed. Probe the
+                # cursor directly, even across byte gaps and zero-byte fences.
+                for number in range(first, first + 64):
                     doc, _ = self._read(self._page(key, number))
                     delivered += self._dispatch_page(key, doc)
+                    if doc.get("sequence", 0) < (number + 1) * PAGE_SIZE:
+                        break
+                else:
+                    self._listener.wake()
             except Exception as exc:
                 self._listener.report(exc)
         return delivered

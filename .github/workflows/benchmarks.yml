@@ -37,9 +37,18 @@ jobs:
           python-version: '3.13'
       - run: uv sync --locked
       - run: bash benchmarks/start-services.sh "${{ matrix.backend }}"
+      - name: Verify recovery after a RustFS outage
+        if: matrix.backend == 'rustfs'
+        run: uv run python -m benchmarks.restart
       - name: Verify the shared functional contracts on this backend
+        env:
+          FIRM_S3_OVERLOAD_SECONDS: ${{ env.PROFILE == 'weekly' && '300' || '0' }}
+          FIRM_S3_SOAK_SECONDS: ${{ env.PROFILE == 'weekly' && '300' || '0' }}
         run: bash benchmarks/run-contracts.sh "${{ matrix.backend }}"
       - run: bash benchmarks/run-ci.sh "${{ matrix.backend }}" "$PROFILE"
+      - name: Verify MinIO with one of four processes down and after rejoin
+        if: matrix.backend == 'minio'
+        run: bash benchmarks/minio-failover.sh
       - name: Summarize throughput and latency
         if: always() && hashFiles('results/*.jsonl') != ''
         run: |

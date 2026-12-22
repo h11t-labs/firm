@@ -186,3 +186,12 @@ def test_grouped_retry_preserves_receipts_and_history(log: AuditLog) -> None:
     assert log.write_many(group) == locators
     assert [log.get(item)["action"] for item in locators] == ["created", "updated"]
     assert [row["action"] for row in log.history(actor=("User", 3))] == ["updated", "created"]
+
+
+def test_empty_split_filters_never_widen_search(log: AuditLog) -> None:
+    log.record("a", subject=("Invoice", 333), actor=("User", 9))
+    for field in ("actor_id", "actor_type", "subject_id", "subject_type"):
+        filters = {field: ""}
+        assert log.history(**filters) == log.search(**filters) == []
+        assert log.count(**filters) == 0
+    assert log.count() == 1

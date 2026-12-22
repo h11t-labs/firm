@@ -154,7 +154,9 @@ def _halves(
         raise ValueError(f"pass either {name}= or {name}_type=/{name}_id=, not both")
     if ref is not None:
         type_, id_, _ = events._ref(ref)
-    return events._norm(type_), events._norm(id_)
+    # Explicit split filters match history(), including an empty string.
+    # Only an absent half removes a predicate.
+    return (None if type_ is None else str(type_), None if id_ is None else str(id_))
 
 
 def _naive_utc(value: datetime | None) -> datetime | None:

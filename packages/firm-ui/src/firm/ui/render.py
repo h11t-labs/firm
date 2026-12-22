@@ -480,7 +480,7 @@ def home_page(
     channel: dict[str, Any] | None = None,
     audit: list[dict[str, Any]] | None = None,
     archive: bool = False,
-    s3: list[str] | None = None,
+    s3: dict[str, dict[str, Any]] | None = None,
     unreadable: list[str] | None = None,
     system: dict[str, Any] | None = None,
     refresh: int = 10,
@@ -645,6 +645,33 @@ def home_page(
             }
         )
     if s3:
+        for kind, state in s3.items():
+            alarms = []
+            if state.get("unknown"):
+                alarms.append(("danger", "Queue status unknown"))
+            if snapshot := state.get("queue"):
+                failed = snapshot["failed"]
+                if failed:
+                    alarms.append(
+                        (
+                            "danger",
+                            f"{failed} failed job{'s' if failed != 1 else ''} on latest page",
+                        )
+                    )
+                if snapshot["paused"]:
+                    alarms.append(("warn", "Queue paused"))
+            if rejected := state["publishers"]["rejected"]:
+                alarms.append(("warn", f"Local publisher rejections: {rejected}"))
+            for tone, title in alarms:
+                attention.append(
+                    {
+                        "tone": tone,
+                        "part": f"S3 {kind.title()}",
+                        "title": title,
+                        "action": "Open " + kind,
+                        "href": urls.path("/s3/" + kind),
+                    }
+                )
         blocks.append(
             {
                 "kind": "s3",
@@ -654,7 +681,8 @@ def home_page(
                 "href": urls.path("/s3"),
                 "open": "Open S3",
                 "sources": [
-                    {"label": kind.title(), "href": urls.path("/s3/" + kind)} for kind in s3
+                    {"label": kind.title(), "href": urls.path("/s3/" + kind), **state}
+                    for kind, state in s3.items()
                 ],
             }
         )
@@ -672,6 +700,7 @@ def home_page(
         theme=theme,
         urls=urls,
         attention=attention,
+        has_s3=bool(s3),
         blocks=blocks,
         backends=_home_backends(blocks, logs, archive),
         system=_system_view(system) if system is not None else None,
@@ -3009,6 +3038,7 @@ def s3_source(log: Any) -> dict[str, Any]:
         hint="Batches assign IDs. Sealing, retention and verification "
         "run under one maintenance lease",
     )
+    view["publishers"] = log.storage.publisher_status()
     view["batches"] = log.storage.batch_status()
     return view
 

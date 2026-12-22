@@ -25,4 +25,4 @@ PY
     target=live_s3 ;;
   *) exit 2 ;;
 esac
-uv run python -m pytest tests -m backend_contract -k "$target" -o addopts=--import-mode=importlib -q -rs
+uv run python -m pytest tests -m backend_contract -k "$target" -o addopts=--import-mode=importlib -q -rsP

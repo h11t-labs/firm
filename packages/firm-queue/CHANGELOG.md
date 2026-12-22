@@ -6,7 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-21
+
 ### Added
+
+- Expose bounded latest-page status for S3 queue dashboards.
+- Retry explicit S3 throttling of completed job argument cleanup without replaying handlers.
+- Prefer a configurable S3 page shard within each job priority and steal from idle peers.
+- Publish optional ETag-bound page priority floors for faster cold S3 claims.
+- S3 CLI workers stop polling on SIGTERM and drain in-flight jobs.
+- Queue admission uses the shared S3 limit with the existing publisher status API.
 
 - Alpha `S3Queue` with renewable claims, scheduled jobs, retries, atomic batches, recurring jobs, concurrency groups, optional results and argument cleanup.
 - `queries.jobs_by_state(conn, "failed")` rows carry `error`, the recorded traceback text, so a
@@ -24,6 +33,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
   hours, as range counts over `jobs.finished_at` and `failed_executions.created_at`.
 
 ### Fixed
+
+- Coordinate competing S3 enqueue and claim calls locally and back off after sequence conflicts.
+- Recheck shutdown after waiting to claim and allow error hooks to claim the next job.
 
 - SQL workers wait for async jobs to complete before acknowledging them. Malformed job
   arguments and async exceptions now follow the job failure and retry policy.
@@ -166,6 +178,8 @@ inter-package pins to `~=1.0.0`.
   and job retention.
 - Forked and threaded supervisor with heartbeats and crash recovery, plus a `firm-queue` CLI.
 
-[Unreleased]: https://github.com/h11t-labs/firm/compare/firm-queue-v1.0.0...HEAD
+[Unreleased]: https://github.com/h11t-labs/firm/compare/v1.3.0...HEAD
+[1.2.0]: https://github.com/h11t-labs/firm/compare/firm-queue-v1.1.0...v1.3.0
+[1.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-queue-v1.1.0
 [1.0.0]: https://github.com/h11t-labs/firm/compare/firm-queue-v0.1.0...firm-queue-v1.0.0
 [0.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-queue-v0.1.0
