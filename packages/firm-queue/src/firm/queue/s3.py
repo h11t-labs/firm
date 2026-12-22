@@ -75,6 +75,8 @@ class S3Queue(Publications, Groups):
         )
         self._candidates: dict[str, tuple[str | None, tuple[int, int] | None, datetime | None]] = {}
         self._bounds: dict[str, Any] | None = None
+        self._publish_lock = threading.Lock()
+        self._claim_lock = threading.Lock()
         self.keep_results = keep_results
         self.name = name
         self.key = self.root + digest(name.encode())
@@ -171,6 +173,11 @@ class S3Queue(Publications, Groups):
         """Prefer local pages within a priority, then steal work from other lanes."""
         if type(shard) is not int or type(shards) is not int or not 0 <= shard < shards:
             raise ValueError("expected 0 <= shard < shards")
+        # Protect the shared candidate cache and avoid duplicate scans of the same head.
+        with self._claim_lock:
+            return self._claim(shard, shards)
+
+    def _claim(self, shard: int, shards: int) -> Claim | None:
         blocked: set[str] = set()
         # A stale candidate never authorizes a claim. Recheck under the page CAS.
         contention = 0
