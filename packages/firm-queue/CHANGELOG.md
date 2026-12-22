@@ -35,6 +35,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 ### Fixed
 
 - Coordinate competing S3 enqueue and claim calls locally and back off after sequence conflicts.
+- Recheck shutdown after waiting to claim and allow error hooks to claim the next job.
 
 - SQL workers wait for async jobs to complete before acknowledging them. Malformed job
   arguments and async exceptions now follow the job failure and retry policy.
