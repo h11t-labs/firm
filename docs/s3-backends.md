@@ -23,6 +23,16 @@ registered jobs. Use the SDK credential chain. Injected clients stay caller-owne
 
 ## Publisher limits and retries
 
+One queue instance serializes publication after preparing arguments. It also
+coordinates local claims separately so job execution can still run concurrently.
+Other instances compete through conditional S3 writes. Publishers back off with
+jitter after losing a sequence. A successful enqueue still waits for the S3 commit.
+An S3 audit adapter takes one turn at a time for individual and grouped publication.
+Explicit batches still stage their objects concurrently. Admission limits count
+waiting calls. Independent adapters continue to use conditional page writes.
+Cache, channel and queue updates use a bounded set of local locks to reduce
+contention on frequently updated keys.
+
 Pass `max_publishers=8` to `S3Queue`, `S3Channel`, `S3Cache` or the audit
 `S3Storage` adapter to admit up to eight concurrent publications **per instance**.
 The default is unlimited. Size the limit using measured latency and throughput

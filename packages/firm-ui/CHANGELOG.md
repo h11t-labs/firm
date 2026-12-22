@@ -6,15 +6,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
-- Read named SQL `AuditLog` instances through their configured engine.
-- Scope S3 overview alerts to checked data, wrap mobile controls and return to GET pages after totals.
-
-- Show S3 worker shard preferences alongside heartbeats.
-
-- Install `firm-ui[s3]` for S3 queue, cache, channel, audit and archive views. The S3 tab supports failed job retry and discard, cache cleanup and channel trimming.
+## [1.2.0] - 2026-12-21
 
 ### Added
 
+- Show S3 worker shard preferences alongside heartbeats.
+- Install `firm-ui[s3]` for S3 queue, cache, channel, audit and archive views. The S3 tab supports failed job retry and discard, cache cleanup and channel trimming.
 - Show local publisher limits and rejections on all primary S3 event and data views.
 
 - Several audit logs on one dashboard. `build_dashboard(audit_logs={name: url | engine |
@@ -147,6 +144,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ### Fixed
 
+- Read named SQL `AuditLog` instances through their configured engine.
+- Scope S3 overview alerts to checked data, wrap mobile controls and return to GET pages after totals.
 - A failed job shows the exception it ended with, not a later line of a multi-line message
   (PostgreSQL's `DETAIL: ...`).
 - `--audit-log` without a name no longer prints the value, which may hold a database password.
@@ -230,6 +229,8 @@ inter-package pins to `~=1.0.0`.
   safe-bind guard for non-loopback interfaces.
 - Light / dark / system theme toggle.
 
-[Unreleased]: https://github.com/h11t-labs/firm/compare/firm-ui-v1.0.0...HEAD
+[Unreleased]: https://github.com/h11t-labs/firm/compare/v1.3.0...HEAD
+[1.2.0]: https://github.com/h11t-labs/firm/compare/firm-ui-v1.1.0...v1.3.0
+[1.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-ui-v1.1.0
 [1.0.0]: https://github.com/h11t-labs/firm/compare/firm-ui-v0.1.0...firm-ui-v1.0.0
 [0.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-ui-v0.1.0

@@ -111,9 +111,16 @@ Scheduled runs start after the workflow reaches the default branch.
 |---|---|
 | Pull request | 20 items, 1 and 4 workers, maintenance, correctness and a 30 s p99 timeout ceiling |
 | Nightly | 200 items, 1/4/16/64 workers, four cache mixes, a burst and maintenance |
-| Sunday | Nightly plus 100 B, 10 KiB and 100 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
+| Sunday | Nightly plus 100 B, 10 KiB and 60 KiB payloads, batches of 1/10/100, 10k existing audit events, 30 min cache soak and offline scale tests |
 | Release tag | Sunday matrix without the soak, plus offline scale tests |
 | Manual | Select any of the four profiles |
+
+The 60 KiB payload leaves room for JSON framing under the 65,535-byte signed
+audit limit. A separate test checks that a 100 KiB payload is rejected.
+SQL workloads share one engine with the dashboard so idle dashboard connections
+do not exhaust the server's connection budget. Each scenario runs in a fresh
+process with its own database or prefix. A failed scenario leaves partial results
+and marks the job failed after the other scenarios have run.
 
 The p99 ceiling checks operation latency only. Set a tighter service target
 with `--max-p99-ms`. The pull request profile detects gross stalls and
