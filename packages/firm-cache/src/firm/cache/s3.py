@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import math
 from base64 import b64decode, b64encode
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from threading import Lock
 from typing import Any
 
 from .._core.clock import now_utc
@@ -33,6 +35,7 @@ class S3Cache(Documents):
         max_publishers: int | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
+        local_cache_bytes: int = 0,
         max_age: float | None = TWO_WEEKS_SECONDS,
         max_entries: int | None = None,
         max_size: int | None = None,
@@ -53,6 +56,12 @@ class S3Cache(Documents):
             or not 0 < expiry_interval < math.inf
         ):
             raise ValueError("invalid expiry batch size or interval")
+        if type(local_cache_bytes) is not int or local_cache_bytes < 0:
+            raise ValueError("invalid local cache size")
+        self._local_budget = local_cache_bytes
+        self._local_size = 0
+        self._local: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        self._local_lock = Lock()
         self.max_size = max_size
         self.max_entries = max_entries
         self.expiry_batch_size = expiry_batch_size
@@ -85,6 +94,9 @@ class S3Cache(Documents):
 
     def close(self) -> None:
         self.expiry.shutdown()
+        with self._local_lock:
+            self._local.clear()
+            self._local_size = 0
         super().close()
 
     def _store_value(self, doc: Document, key: str | bytes, data: bytes) -> None:
@@ -109,15 +121,35 @@ class S3Cache(Documents):
             except Exception as exc:
                 if strict:
                     raise ValueError("unreadable cache entry, refusing to overwrite") from exc
-                return _MISS
+                raise
         return _MISS
 
-    def _get(self, key: str | bytes) -> Any:
+    def _validated(self, path: str) -> Document:
+        if not self._local_budget:
+            return self._read(path)[0]
+        with self._local_lock:
+            cached = self._local.get(path)
+        current = self.store.read_tagged(path, cached=cached)
+        doc, _ = self._decode(path, current)
+        with self._local_lock:
+            previous = self._local.pop(path, None)
+            if previous:
+                self._local_size -= len(previous[0])
+            if current and len(current[0]) <= self._local_budget:
+                self._local[path] = current
+                self._local_size += len(current[0])
+                while self._local_size > self._local_budget:
+                    self._local_size -= len(self._local.popitem(last=False)[1][0])
+        return doc
+
+    def _get(self, key: str | bytes, *, strict: bool = False) -> Any:
         path = self._key(key)
         try:
-            return self._value(self._read(path)[0])
+            return self._value(self._validated(path), strict=strict)
         except Exception as exc:
             self.on_error(exc)
+            if strict:
+                raise
             return _MISS
 
     def get(self, key: str | bytes) -> Any:
@@ -145,10 +177,7 @@ class S3Cache(Documents):
     def fetch(
         self, key: str | bytes, default: Any, *, force: bool = False, skip_nil: bool = False
     ) -> Any:
-        if (
-            not force
-            and (value := self._value(self._read(self._key(key))[0], strict=True)) is not _MISS
-        ):
+        if not force and (value := self._get(key, strict=True)) is not _MISS:
             return value
         value = default() if callable(default) else default
         if not (skip_nil and value is None):

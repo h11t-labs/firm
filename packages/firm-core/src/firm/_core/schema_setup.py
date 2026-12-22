@@ -117,8 +117,9 @@ def schema_revision(
     if not stamped:
         return SchemaRevision("unstamped", None, head)
     shown = ", ".join(stamped)
-    if head in stamped:
+    if stamped == [head]:
         return SchemaRevision("current", head, head)
-    if set(stamped) <= _known_revisions(migrations_package):
+    # Each package has a linear history. Alembic cannot upgrade overlapping stamps.
+    if len(stamped) == 1 and stamped[0] in _known_revisions(migrations_package):
         return SchemaRevision("behind", shown, head)
     return SchemaRevision("unknown", shown, head)

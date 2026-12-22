@@ -6,10 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-21
+
+### Fixed
+
 - Auto-trim can reach all sealed S3 pages, including those past page 128.
 
 ### Added
 
+- S3 listeners follow sealed pages from the subscriber cursor without listing topic history.
 - Optional `S3Channel(max_publishers=...)` bounds concurrent broadcasts.
 
 - Alpha `S3Channel` with ordered per-topic delivery and retention.
@@ -78,6 +83,8 @@ inter-package pins to `~=1.0.0`.
 - Broadcast/subscribe over the database with a polling listener and automatic message trimming,
   plus a `firm-channel` CLI.
 
-[Unreleased]: https://github.com/h11t-labs/firm/compare/firm-channel-v1.0.0...HEAD
+[Unreleased]: https://github.com/h11t-labs/firm/compare/v1.3.0...HEAD
+[1.2.0]: https://github.com/h11t-labs/firm/compare/firm-channel-v1.1.0...v1.3.0
+[1.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-channel-v1.1.0
 [1.0.0]: https://github.com/h11t-labs/firm/compare/firm-channel-v0.1.0...firm-channel-v1.0.0
 [0.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-channel-v0.1.0

@@ -26,6 +26,14 @@ def _endpoint_identity(url: str) -> str:
     )
 
 
+class DeleteRejected(RuntimeError):
+    """S3 returned per-key errors in a successful HTTP response."""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        self.errors = errors
+        super().__init__(f"S3 refused to delete {len(errors)} object(s): {errors[0]}")
+
+
 class ObjectConflict(ValueError):
     """The immutable key already contains different bytes."""
 
@@ -213,12 +221,17 @@ class ObjectStore:
                 return
             after = objects[-1][0]
 
-    def read_tagged(self, key: str) -> tuple[bytes, str] | None:
-        """The current bytes and ETag (for a compare-and-swap), or ``None`` when absent."""
+    def read_tagged(
+        self, key: str, *, cached: tuple[bytes, str] | None = None
+    ) -> tuple[bytes, str] | None:
+        """Revalidate optional immutable bytes with the server on every read."""
         self._check_key(key)
+        condition = {"IfNoneMatch": cached[1]} if cached else {}
         try:
-            response = self.client.get_object(Bucket=self.bucket, Key=key)
+            response = self.client.get_object(Bucket=self.bucket, Key=key, **condition)
         except Exception as exc:
+            if cached and error_code(exc) in {"NotModified", "304"}:
+                return cached
             if error_code(exc) in {"NoSuchKey", "404"}:
                 return None
             raise
@@ -299,7 +312,7 @@ class ObjectStore:
         )
         errors = result.get("Errors") or []
         if errors:
-            raise RuntimeError(f"S3 refused to delete {len(errors)} object(s): {errors[0]}")
+            raise DeleteRejected(errors)
 
     def close(self) -> None:
         if self._owns_client:

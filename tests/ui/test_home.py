@@ -211,3 +211,32 @@ def test_s3_panel_links_without_scanning_bucket(tmp_path):
             assert not client.mock_calls
         finally:
             dash.close()
+
+
+def test_s3_home_distinguishes_failures_partial_and_unknown(tmp_path):
+    from firm.queue import S3Queue, job
+
+    client = MemoryS3()
+    queue = S3Queue("objects", client=client)
+    task = job()(lambda: None)
+    queue.enqueue(task)
+    queue.fail(queue.claim())
+    dash = build_dashboard(database_url=_all_parts(tmp_path), queue_s3=queue)
+    try:
+        app = DashboardApp(dash)
+        start = client.request_count
+        body = _home(app, prefix="/ops")
+        assert client.request_count - start == 3
+        assert "1 failed job on latest page" in body and 'href="/ops/s3/queue"' in body
+        queue.enqueue_many([(task, (), {})] * 128)
+        start = client.request_count
+        body = _home(app)
+        assert client.request_count - start == 3
+        assert "latest page only" in body and "Nothing needs attention" not in body
+        queue.set_paused(True)
+        assert "Queue paused" in _home(app)
+        client.fail_key = "queues"
+        body = _home(app)
+        assert "Queue status unknown" in body and "Open cache" in body
+    finally:
+        dash.close()

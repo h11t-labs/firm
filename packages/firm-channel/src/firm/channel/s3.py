@@ -229,10 +229,15 @@ class S3Channel(Paged):
                     if not subs:
                         continue
                     first = min(sub.cursor for sub in subs) // PAGE_SIZE
-                last = self._latest(key)
-                for number in range(first, last + 1):
+                # A successor cannot exist before this page is sealed. Probe the
+                # cursor directly, even across byte gaps and zero-byte fences.
+                for number in range(first, first + 64):
                     doc, _ = self._read(self._page(key, number))
                     delivered += self._dispatch_page(key, doc)
+                    if doc.get("sequence", 0) < (number + 1) * PAGE_SIZE:
+                        break
+                else:
+                    self._listener.wake()
             except Exception as exc:
                 self._listener.report(exc)
         return delivered

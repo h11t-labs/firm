@@ -6,12 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
 ### Fixed
 
+- Report S3 read and decode errors once, preserving strict fetch semantics.
 - Counter updates acquire an exclusive lock during initialization to avoid a MySQL lock upgrade deadlock under concurrent increments.
 
 ### Added
 
+- Optional local_cache_bytes bounds ETag-revalidated encoded S3 cache values.
 - Optional `S3Cache(max_publishers=...)` bounds concurrent sets and counter mutations.
 
 - Alpha `S3Cache` with per-key conditional writes, expiry and counters.
@@ -94,6 +98,8 @@ inter-package pins to `~=1.0.0`.
   (`firm-cache[encryption]`).
 - `fetch` with `force`/`skip_nil`, failure-safe reads, and a `firm-cache` CLI.
 
-[Unreleased]: https://github.com/h11t-labs/firm/compare/firm-cache-v1.0.0...HEAD
+[Unreleased]: https://github.com/h11t-labs/firm/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/h11t-labs/firm/compare/firm-cache-v1.2.0...v1.3.0
+[1.2.0]: https://github.com/h11t-labs/firm/releases/tag/firm-cache-v1.2.0
 [1.0.0]: https://github.com/h11t-labs/firm/compare/firm-cache-v0.1.0...firm-cache-v1.0.0
 [0.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-cache-v0.1.0

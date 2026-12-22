@@ -164,3 +164,32 @@ def test_sigterm_stops_s3_worker_and_restores_handler():
     worker.return_value.request_stop.assert_called_once()
     worker.return_value.stop.assert_called_once_with(timeout=None)
     assert signal.getsignal(signal.SIGTERM) == previous
+
+
+def test_conditional_cache_hit_revalidates_eviction_and_delete():
+    client = MemoryS3()
+    reader = S3Cache("b", client=client, local_cache_bytes=300)
+    writer = S3Cache("b", client=client)
+    writer.set("x", [1])
+    reader.get("x").append(9)
+    with patch.object(client, "get_object", wraps=client.get_object) as get:
+        assert reader.get("x") == [1]
+        assert "IfNoneMatch" in get.call_args.kwargs
+    writer.set("x", [2])
+    assert reader.get("x") == [2]
+    writer.delete("x")
+    assert reader.get("x") is None
+    for i in range(10):
+        writer.set(str(i), i)
+        assert reader.get(str(i)) == i
+    assert 0 < reader._local_size <= 300 and len(reader._local) < 10
+
+
+def test_quiet_channel_uses_one_get_per_topic():
+    client = MemoryS3()
+    with S3Channel("b", client=client) as channel, patch.object(channel._listener, "start"):
+        for i in range(10):
+            channel.subscribe(str(i), lambda _: None)
+        before = client.request_count
+        assert channel._dispatch_new() == 0
+        assert client.request_count - before == 10
