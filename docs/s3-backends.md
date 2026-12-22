@@ -23,6 +23,16 @@ registered jobs. Use the SDK credential chain. Injected clients stay caller-owne
 
 ## Publisher limits and retries
 
+One queue instance serializes publication after preparing arguments. It also
+coordinates local claims separately so job execution can still run concurrently.
+Other instances compete through conditional S3 writes. Publishers back off with
+jitter after losing a sequence. A successful enqueue still waits for the S3 commit.
+An S3 audit adapter takes one turn at a time for individual and grouped publication.
+Explicit batches still stage their objects concurrently. Admission limits count
+waiting calls. Independent adapters continue to use conditional page writes.
+Cache, channel and queue updates use a bounded set of local locks to reduce
+contention on frequently updated keys.
+
 Pass `max_publishers=8` to `S3Queue`, `S3Channel`, `S3Cache` or the audit
 `S3Storage` adapter to admit up to eight concurrent publications **per instance**.
 The default is unlimited. Size the limit using measured latency and throughput
@@ -267,6 +277,13 @@ to the application before using cleanup. Cache expiry defaults to two weeks and
 channel retention to one day. With the Python API pass configured instances as
 `build_dashboard(queue_s3=queue, cache_s3=cache, channel_s3=channel)`.
 The dashboard closes these adapters when closed.
+
+On a multi-part overview, each refresh checks the latest S3 queue page and
+pause flag (one LIST and two GETs). Failures on earlier pages need an explicit
+totals scan. A read failure shows unknown status. Cache and channel storage
+stay unchecked on the overview. Publisher counters cover the attached
+instances only. Open the queue and select **Show worker heartbeats** for
+worker presence and shard preferences.
 
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
 CLI `stats` returns the same metadata as JSON.

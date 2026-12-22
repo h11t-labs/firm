@@ -95,3 +95,35 @@ def test_group_parallel_uploads_drain_before_replay(object_client, monkeypatch):
             assert log.count() == 0
         log.write_many(pair)
         assert [row["action"] for row in log.history()] == ["after", "before"]
+
+
+def test_local_writers_commit_once_per_batch_under_contention(object_client, monkeypatch):
+    from threading import Barrier
+    from time import sleep
+
+    gate = Barrier(64, timeout=30)
+    attempts = []
+    replace = Journal.replace
+
+    def delayed_replace(self, number, page, tag):
+        attempts.append(number)
+        sleep(0.001)
+        return replace(self, number, page, tag)
+
+    monkeypatch.setattr(Journal, "replace", delayed_replace)
+    with open_log(object_client) as log:
+
+        def publish(i):
+            gate.wait()
+            if i % 2:
+                log.record(str(i))
+            else:
+                log.write_many([log.prepare(str(i)), log.prepare(f"extra-{i}")])
+
+        with ThreadPoolExecutor(64) as pool:
+            list(pool.map(publish, range(64)))
+        assert len(attempts) == 64
+        assert log.count() == 96
+        assert {r["action"] for r in log.history(limit=100)} == (
+            {str(i) for i in range(64)} | {f"extra-{i}" for i in range(0, 64, 2)}
+        )

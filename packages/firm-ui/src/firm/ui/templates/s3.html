@@ -25,7 +25,7 @@
 {% for ident,worker in workers.items() %}<tr><td class="mono">{{ ident[:12] }}</td><td>{{ worker.threads }}</td><td>{{ worker.affinity | default("All") }}</td><td>{{ worker.heartbeat[:19] | replace("T"," ") }}</td></tr>{% endfor %}
 </table></div>{% endif %}
 {% endif %}
-<Section title="Current page"><div class="actions">
+<div class="storage-controls"><Section title="Current page"><div class="actions">
 {% if kind == "queue" %}
 {% if paused %}<strong>Paused</strong>{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ 'resume' if paused else 'pause' }}"><button>{{ 'Resume' if paused else 'Pause' }}</button></form>
@@ -37,7 +37,7 @@
 {% elif kind == "channels" %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/channels/trim"{{ confirm("Remove expired messages from every topic?") }}><button>Trim older than {{ retention }}s</button></form>
 {% endif %}
-</div></Section>
+</div></Section></div>
 {% if rows %}
 <div class="tw"><table><tr>
 {% for column in rows[0] %}<th>{{ column | replace("_"," ") | title }}</th>{% endfor %}
