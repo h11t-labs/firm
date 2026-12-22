@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import Executor
+from concurrent.futures import Executor, wait
 from dataclasses import dataclass, field
 from itertools import chain, groupby, takewhile
-from typing import Any
+from typing import Any, TypeVar
 
 from ...._core.s3.objects import ObjectConflict, ObjectStore, Receipt, digest
 from ...event_format import canonical
@@ -21,6 +21,7 @@ from ...serialization import link_pairs
 from ..models import MAX_EVENT_BYTES
 from .layout import Layout
 
+_T = TypeVar("_T")
 BATCH_SIZE = 256
 # Even a full page of large projections fits the 16 MiB object limit.
 _MAX_PROJECTION = 48 * 1024
@@ -138,6 +139,33 @@ class Journal:
                 raise ObjectConflict("different content for this audit entry")
         return start
 
+    def _stage(
+        self, operation: Callable[[str, bytes], _T], entries: list[str], bodies: list[bytes]
+    ) -> list[_T]:
+        """Drain in-flight writes before fallback or returning an uncertain outcome."""
+        results = []
+        for start in range(0, len(entries), 16):
+            pending = []
+            try:
+                for index in range(start, min(start + 16, len(entries))):
+                    pending.append(self.pool.submit(operation, entries[index], bodies[index]))
+            finally:
+                wait(pending)
+            results.extend(future.result() for future in pending)
+        return results
+
+    def _upload(self, entry: str, body: bytes) -> tuple[Receipt, str] | None:
+        key = self.layout.event(entry)
+        try:
+            receipt = self.store.put(key, body)
+        except ObjectConflict:
+            # A concurrent replay can already have committed and pruned this entry.
+            return None
+        current = self.store.read_tagged(key)
+        if current is None or current[0] != body:
+            return None
+        return receipt, current[1]
+
     def append_group(self, events: Sequence[PreparedEvent]) -> list[Receipt] | None:
         """Publish fresh entries in one v1 page CAS. Return None for individual replay."""
         from ...archive.store import fingerprint, row_entry
@@ -151,10 +179,13 @@ class Journal:
             raise ValueError("duplicate batch entry")
         latest, _ = self._head()
         number = max(latest, 0)
+
         # Pin every entry before observing the page, including racing individual retries.
-        for entry, body in zip(entries, bodies, strict=True):
-            if self._ticket(entry, digest(body), number) != number:
-                return None
+        def pin(entry: str, body: bytes, start: int = number) -> int:
+            return self._ticket(entry, digest(body), start)
+
+        if any(start != number for start in self._stage(pin, entries, bodies)):
+            return None
         page, tag = self._read(number)
         if not page and number <= latest:
             raise ObjectConflict("missing published S3 audit page")
@@ -173,23 +204,18 @@ class Journal:
             return None
         receipts = []
         routes: set[str] = set()
-        for ident, (item, body) in enumerate(zip(fields, bodies, strict=True), last + 1):
+        uploads = self._stage(self._upload, entries, bodies)
+        for ident, (item, uploaded) in enumerate(zip(fields, uploads, strict=True), last + 1):
+            if uploaded is None:
+                return None
+            receipt, etag = uploaded
             entry = item["entry_id"]
-            key = self.layout.event(entry)
-            try:
-                receipt = self.store.put(key, body)
-            except ObjectConflict:
-                # A concurrent replay can already have committed and pruned this entry.
-                return None
-            current = self.store.read_tagged(key)
-            if current is None or current[0] != body:
-                return None
             projection = project(item)
             routes.update(self.routes(projection))
             if len(canonical(projection)) > _MAX_PROJECTION:
                 projection = []
             token = fingerprint(row_entry("s3", self.log_id, {**item, "id": ident}))
-            page.append(EventRef(ident, entry, current[1], receipt.version_id, projection, token))
+            page.append(EventRef(ident, entry, etag, receipt.version_id, projection, token))
             receipts.append(receipt)
         self.publish_routes(number, routes)
         if not self.replace(number, page, tag):

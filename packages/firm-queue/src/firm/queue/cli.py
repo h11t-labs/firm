@@ -260,6 +260,10 @@ def s3_clear(queue: S3Queue) -> None:
 
 
 @s3.command("work")
+@click.option(
+    "--shard", type=click.IntRange(min=0), default=0, help="Zero-based preferred page shard"
+)
+@click.option("--shards", type=click.IntRange(min=1), default=1, help="Number of page shards")
 @click.option("--queues", help="Comma-separated queue names in priority order")
 @click.option("--threads", type=click.IntRange(min=1), default=1)
 @click.option("--polling-interval", type=click.FloatRange(min=0, min_open=True), default=1.0)
@@ -281,13 +285,19 @@ def s3_work(
     keep_results: bool,
     tasks: str | None,
     sweep_interval: int | None,
+    shard: int,
+    shards: int,
 ) -> None:
     import time
 
     for module in imports:
         importlib.import_module(module)
     selected = _selected(queue, queues, keep_results)
-    worker = S3Worker(*selected, threads=threads, polling_interval=polling_interval)
+    if shard >= shards:
+        raise click.UsageError("--shard must be smaller than --shards")
+    worker = S3Worker(
+        *selected, threads=threads, polling_interval=polling_interval, shard=shard, shards=shards
+    )
     recurring = ()
     if tasks:
         module, _, attr = tasks.partition(":")

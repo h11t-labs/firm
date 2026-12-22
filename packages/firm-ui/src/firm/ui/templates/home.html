@@ -3,7 +3,7 @@
 {# The dashboard overview: every part that is on, at a glance. Alarms from any part, the audit
    logs' integrity included, gather under "Needs attention", each tagged with its part; then one
    block per part in that part's own form, and how the dashboard is set up. #}
-<div class="titlebar"><div><h1>Overview</h1><p class="lede">{{ part_count }} {{ "part" if part_count == 1 else "parts" }}{% if backends %} on {{ backends }}{% endif %} · {% if attention %}{{ attention | length }} {{ "thing needs" if attention | length == 1 else "things need" }} attention{% else %}nothing needs attention{% endif %}</p></div></div>
+<div class="titlebar"><div><h1>Overview</h1><p class="lede">{{ part_count }} {{ "part" if part_count == 1 else "parts" }}{% if backends %} on {{ backends }}{% endif %} · {% if attention %}{{ attention | length }} {{ "thing needs" if attention | length == 1 else "things need" }} attention{% elif has_s3 %}no alerts in checked data{% else %}nothing needs attention{% endif %}</p></div></div>
 <section>
 <div class="sec" style="margin-top:0"><h2>Needs attention</h2>{% if attention %}<span class="note">{{ attention | length }} {{ "item" if attention | length == 1 else "items" }}</span>{% endif %}</div>
 {% if attention %}
@@ -14,7 +14,7 @@
 {% endfor %}
 </ul>
 {% else %}
-<p class="calm">Nothing needs attention in any part.</p>
+<p class="calm">{% if has_s3 %}No alerts in checked data. S3 totals have not been scanned.{% else %}Nothing needs attention in any part.{% endif %}</p>
 {% endif %}
 </section>
 <div class="home-parts">
@@ -24,8 +24,14 @@
 {% if b.kind == "channel" and b.hours %}
 <div class="cols home-cols" role="img" aria-label="Messages buffered per hour over the last {{ b.hours_span }} hours">{% for h in b.hours %}<span title="{{ h.title }}"><i style="--h:{{ h.pct }}%"></i></span>{% endfor %}</div>
 {% elif b.kind == "s3" %}
-<div class="actions">{% for item in b.sources %}<a class="btn" href="{{ item.href }}">{{ item.label }}</a>{% endfor %}</div>
-<p class="secondary">Open a backend to load its entries and request totals.</p>
+<ul class="storage-checks">{% for item in b.sources %}
+<li><a href="{{ item.href }}">{{ item.label }}</a>
+<div>{% if item.unknown %}<strong class="text-warn">Unknown · read failed</strong>
+{% elif item.queue %}{{ "Paused" if item.queue.paused else "Not paused" }} · {{ item.queue.jobs }} {{ "job" if item.queue.jobs == 1 else "jobs" }} · {{ item.queue.failed }} failed{% if item.queue.partial %} · latest page only{% endif %}
+{% else %}Storage not checked{% endif %}
+<div class="secondary">Local publishers {{ item.publishers.active }} / {{ item.publishers.limit or "unlimited" }} · {{ item.publishers.rejected }} rejected</div></div></li>
+{% endfor %}</ul>
+<p class="secondary">Open a backend to inspect entries or calculate totals.</p>
 {% elif b.kind == "audit" %}
 <ul class="home-logs">
 {% for log in b.logs %}<li><a href="{{ log.href }}"><span class="dot {{ log.tone }}"></span><span class="name{{ " alarm" if log.alarm else "" }}">{{ log.name }}{% if log.tag %}<Tag text={{ log.tag }} />{% endif %}</span><span class="mono secondary">{{ log.events }}</span><span class="word{{ " alarm" if log.alarm else "" }}">{{ log.word }}</span></a></li>

@@ -264,3 +264,28 @@ def test_claim_index_rechecks_changed_and_scheduled_pages():
     reader = S3Queue("b", client=client)
     with patch("firm.queue.s3.now_utc", return_value=due):
         assert reader.claim().id == scheduled
+
+
+def test_claim_shard_preserves_priority_and_steals():
+    import pytest
+
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    work = job(priority=10)(lambda i: i)
+    urgent = job(priority=1)(lambda i: i)
+    for _ in range(4):
+        queue.enqueue_many([(work, (i,), {}) for i in range(128)])
+    top = queue.enqueue(urgent, 0)
+    queue.refresh_claim_index()
+    with pytest.raises(ValueError):
+        queue.worker(shard=2, shards=2)
+    assert queue.claim(shard=1, shards=2).id == top
+    assert queue.claim(shard=1, shards=2).id == 129
+    assert queue.claim(shard=0, shards=2).id == 1
+    assert queue.claim(shard=7, shards=8).id == 2
+    assert queue.claim().id == 3
+    worker = queue.worker(shard=1, shards=2)
+    worker._heartbeat.register()
+    assert next(iter(queue.workers().values()))["affinity"] == "1/2"
+    worker._heartbeat.on_stop()
+    assert not queue.workers()

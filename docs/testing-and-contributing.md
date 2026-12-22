@@ -173,7 +173,7 @@ assert firm's behavior and go green.
 
 ## Releasing
 
-Every package under `packages/` is published to PyPI independently (they share the `firm.*`
+The seven public packages are versioned independently (they share the `firm.*`
 namespace but carry their own versions). Publishing is fully automated through
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) using
 [PyPI trusted publishing](https://docs.pypi.org/trusted-publishers/) — there are no PyPI tokens
@@ -181,6 +181,15 @@ to manage. The workflow checks the changelog, builds, runs the test suite, `twin
 uploads, and finishes by creating a GitHub Release for the tag — the changelog section for the
 released version is the entire body (no auto-generated PR list: it isn't path-aware and would
 pull in unrelated packages' PRs).
+
+The `firm` alias stays out of coordinated PyPI uploads pending the name transfer.
+Install `firm-stack` instead. A coordinated GitHub release links the package changelogs.
+
+Before tagging, run `bash scripts/check_release.sh` from the repository root with uv.
+It builds distributions, upgrades the published 1.2.0 stack with selected extras,
+migrates an existing SQLite audit log and checks a clean `firm-stack[all]` installation.
+CI adds `--browser` to install Chromium and exercise the dashboard against the wheels
+with an in-memory S3 client. CI checks version headings for all packages.
 
 ### Changelogs
 
