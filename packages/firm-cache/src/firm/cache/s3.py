@@ -121,7 +121,7 @@ class S3Cache(Documents):
             except Exception as exc:
                 if strict:
                     raise ValueError("unreadable cache entry, refusing to overwrite") from exc
-                return _MISS
+                raise
         return _MISS
 
     def _validated(self, path: str) -> Document:
@@ -142,12 +142,14 @@ class S3Cache(Documents):
                     self._local_size -= len(self._local.popitem(last=False)[1][0])
         return doc
 
-    def _get(self, key: str | bytes) -> Any:
+    def _get(self, key: str | bytes, *, strict: bool = False) -> Any:
         path = self._key(key)
         try:
-            return self._value(self._validated(path))
+            return self._value(self._validated(path), strict=strict)
         except Exception as exc:
             self.on_error(exc)
+            if strict:
+                raise
             return _MISS
 
     def get(self, key: str | bytes) -> Any:
@@ -175,10 +177,7 @@ class S3Cache(Documents):
     def fetch(
         self, key: str | bytes, default: Any, *, force: bool = False, skip_nil: bool = False
     ) -> Any:
-        if (
-            not force
-            and (value := self._value(self._validated(self._key(key)), strict=True)) is not _MISS
-        ):
+        if not force and (value := self._get(key, strict=True)) is not _MISS:
             return value
         value = default() if callable(default) else default
         if not (skip_nil and value is None):

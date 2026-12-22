@@ -683,7 +683,7 @@ class _Handler:
                 else {},
                 cursor=cursor,
                 refresh=0 if totals or status else self._refresh_seconds(default=0),
-                request_path=self.request.full_path,
+                request_path=self.urls.path(f"/s3/{kind}") if totals else self.request.full_path,
                 theme=self._theme(),
                 urls=self.urls,
             )
@@ -726,13 +726,23 @@ class _Handler:
                     "integrity": integrity,
                 }
             )
+        storage = {}
+        for kind, adapter in dash.s3_sources.items():
+            state: dict[str, Any] = {"publishers": adapter.publisher_status()}
+            if kind == "queue" and dash.queue_s3 is not None:
+                try:
+                    state["queue"] = dash.queue_s3.latest_page_status()
+                except Exception as exc:
+                    traceback.print_exception(exc, file=sys.stderr)
+                    state["unknown"] = True
+            storage[kind] = state
         body = render.home_page(
             dash.parts,
             queue=parts["queue"],
             cache=parts["cache"],
             channel=parts["channels"],
             audit=logs,
-            s3=list(dash.s3_sources),
+            s3=storage,
             archive=dash.audit_archive is not None,
             unreadable=unreadable,
             system=self._system(),

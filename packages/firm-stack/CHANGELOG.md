@@ -6,9 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
+### Fixed
+
+- Upgrade selected extras together so existing installations receive the S3 adapters.
+
 ### Added
 
-- `firm-stack[audit-s3]` installs the optional audit S3 SDK; `[all]` includes it too.
+- `firm-stack[audit-s3]` and `[s3]` install the optional audit S3 SDK.
+  Combine `s3` with the desired modules or use `[all]`. S3 backends remain alpha.
 
 ## [1.2.0] - 2026-12-03
 
@@ -49,6 +56,8 @@ inter-package pins to `~=1.0.0`.
   `firm` meta-package while its PyPI name transfer is pending, and stays as a compatible alias
   afterwards.
 
-[Unreleased]: https://github.com/h11t-labs/firm/compare/firm-stack-v1.0.0...HEAD
+[Unreleased]: https://github.com/h11t-labs/firm/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/h11t-labs/firm/compare/firm-stack-v1.2.0...v1.3.0
+[1.2.0]: https://github.com/h11t-labs/firm/releases/tag/firm-stack-v1.2.0
 [1.0.0]: https://github.com/h11t-labs/firm/compare/firm-stack-v0.1.0...firm-stack-v1.0.0
 [0.1.0]: https://github.com/h11t-labs/firm/releases/tag/firm-stack-v0.1.0

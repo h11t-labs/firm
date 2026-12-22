@@ -419,3 +419,82 @@ def test_post_commit_throttle_does_not_repeat_handler(code, recover, attempts):
     assert calls == ["once"]
     assert len(errors) == int(not recover)
     assert q.sweep_arguments() == int(not recover)
+
+
+def test_hot_queue_stages_each_argument_once_and_drains_across_pages():
+    from threading import Barrier
+    from time import sleep
+
+    client = MemoryS3()
+    work = job()(lambda i: i)
+    gate = Barrier(64, timeout=30)
+    with S3Queue("b", client=client) as queue:
+        put = queue.store.put
+
+        def stage(*args, **kwargs):
+            # Make the interval between reading the tail and committing it observable.
+            sleep(0.001)
+            return put(*args, **kwargs)
+
+        def publish(i):
+            gate.wait()
+            return queue.enqueue_many([(work, (i,), {})] * 3)
+
+        def consume(_):
+            claim = queue.claim()
+            assert claim is not None
+            queue.acknowledge(claim)
+            return claim.id
+
+        with ThreadPoolExecutor(64) as pool:
+            with patch.object(queue.store, "put", side_effect=stage) as uploads:
+                batches = list(pool.map(publish, range(64)))
+            assert uploads.call_count == 192
+            ids = {i for batch in batches for i in batch}
+            assert len(ids) == 192
+            assert set(pool.map(consume, range(192))) == ids
+        assert queue.size() == 0
+        assert not list(queue.store.iter_keys(queue._payloads))
+
+
+def test_missing_argument_hook_can_claim_next_job():
+    from threading import Thread
+
+    recovered = []
+    q = S3Queue("b", client=MemoryS3(), on_error=lambda exc: recovered.append(q.claim()))
+    work = job()(lambda: None)
+    q.enqueue(work)
+    q.store.delete_keys(list(q.store.iter_keys(q._payloads)))
+    second = q.enqueue(work)
+    thread = Thread(target=q.claim, daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert [claim.id for claim in recovered] == [second]
+    q.acknowledge(recovered[0])
+
+
+def test_stop_skips_waiting_claims():
+    from threading import Barrier
+
+    q = S3Queue("b", client=MemoryS3())
+    q.enqueue(job()(lambda: None))
+    worker = q.worker(threads=3)
+    lock = q._claim_lock
+    ready = Barrier(4, timeout=5)
+
+    class WaitingLock:
+        def __enter__(self):
+            ready.wait()
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    with ThreadPoolExecutor(3) as pool, patch.object(q, "_claim_lock", WaitingLock()):
+        with lock:
+            lanes = [pool.submit(worker.run_once) for _ in range(3)]
+            ready.wait()
+            worker.request_stop()
+        assert [lane.result() for lane in lanes] == [False] * 3
+    assert q.size() == 1
