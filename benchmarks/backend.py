@@ -21,6 +21,7 @@ from firm.queue import S3Queue, schema
 from firm.queue.config import QueueSettings
 from firm.ui import build_dashboard
 from firm.ui.app import DashboardApp
+from firm.ui.context import Dashboard
 
 from .metrics import MeasuredClient, Metrics
 
@@ -86,14 +87,20 @@ class Backend:
             self.queue = stack.enter_context(S3Queue(**self.options, on_error=self.metrics.error))
         self.log = stack.enter_context(self.audit())
         channel = stack.enter_context(self.channel())
-        dash = build_dashboard(
-            database_url=self.url or None,
-            cache_s3=self.cache if isinstance(self.cache, S3Cache) else None,
-            queue_s3=self.queue,
-            channel_s3=channel if isinstance(channel, S3Channel) else None,
-            audit_s3=self.log if self.client else None,
-        )
-        stack.callback(dash.close)
+        if self.engine is not None:
+            # One database per scenario. Reuse its pool instead of retaining four
+            # additional idle pools after the dashboard phases. The stack owns it.
+            dash = Dashboard(
+                queue=self.runtime, cache=self.engine, channel=self.engine, audit=self.engine
+            )
+        else:
+            dash = build_dashboard(
+                cache_s3=self.cache if isinstance(self.cache, S3Cache) else None,
+                queue_s3=self.queue,
+                channel_s3=channel if isinstance(channel, S3Channel) else None,
+                audit_s3=self.log,
+            )
+            stack.callback(dash.close)
         self.dashboard = DashboardApp(dash)
 
     @property
