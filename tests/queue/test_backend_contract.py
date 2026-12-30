@@ -209,3 +209,63 @@ def test_discard_scheduled_and_retain_finished(contract_backend):
         assert clear() == 0
     finally:
         worker.close()
+
+
+def test_immediate_discard_at_enqueue_and_release(worker):
+    task = job(concurrency={"on_conflict": "discard", "to": 1})(lambda: None)
+    assert worker.enqueue(task) is not None
+    assert worker.enqueue(task) is None
+    assert worker.size() == 1
+    assert worker.run_once()
+    assert worker.enqueue(task) is not None
+    assert worker.clear() == 1
+    assert worker.enqueue(task) is not None
+
+
+def test_blocked_admission_and_delayed_job(worker):
+    task = job(concurrency={"on_conflict": "block", "to": 1})(lambda: None)
+    assert worker.enqueue(task) is not None
+    assert worker.enqueue(task) is not None
+    assert worker.enqueue_in(timedelta(days=1), task) is not None
+    assert worker.size() == 1
+    assert worker.run_once() and worker.size() == 1
+    assert worker.run_once() and not worker.run_once()
+
+
+def test_global_priority_across_named_queues(contract_backend):
+    from firm.queue import S3Worker
+
+    seen = []
+
+    @job(queue="a", priority=9)
+    def later():
+        seen.append(9)
+
+    @job(queue="b", priority=1)
+    def first():
+        seen.append(1)
+
+    if "bucket" in contract_backend:
+        with S3Queue(**contract_backend, name="a") as a, S3Queue(**contract_backend, name="b") as b:
+            a.enqueue(later)
+            b.enqueue(first)
+            assert a.queue_names() == ["a", "b"]
+            assert S3Worker(a, b, global_priority=True).drain() == 2
+    else:
+        sql = SQLQueue(contract_backend["database_url"])
+        try:
+            sql.enqueue(later)
+            sql.enqueue(first)
+            assert sql.drain(2) == 2
+        finally:
+            sql.close()
+    assert seen == [1, 9]
+
+
+def test_clear_hands_reserved_capacity_to_blocked_work(worker):
+    task = job(concurrency={"to": 1})(lambda: None)
+    worker.enqueue(task)
+    worker.enqueue(task)
+    assert worker.clear() == 1
+    assert worker.size() == 1
+    assert worker.run_once() and not worker.run_once()

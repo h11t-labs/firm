@@ -387,6 +387,21 @@ class _Handler:
                 return self._landing()
             if path == "/s3" and dash.s3_sources:
                 return _redirect(self.urls.path("/s3/" + next(iter(dash.s3_sources))))
+            if (match := re.fullmatch(r"/s3/queue/([1-9][0-9]{0,21})", path)) and dash.queue_s3:
+                detail = dash.queue_s3.job_detail(int(match[1]))
+                if detail is None:
+                    return self._not_found()
+                response = _html(
+                    render.s3_job_page(
+                        detail,
+                        parts=dash.parts,
+                        theme=self._theme(),
+                        urls=self.urls,
+                        request_path=self.request.full_path,
+                    )
+                )
+                response.headers.append(("Cache-Control", "private, no-store"))
+                return response
             if path.startswith("/s3/"):
                 return self._s3(path[4:], params.get("cursor", [""])[0])
             if path == "/queue" and dash.queue is not None:
@@ -716,6 +731,9 @@ class _Handler:
                 for k, v in render.cache_filters(self.request.params).items()
                 if k in ("age", "size")
             }
+            filters["pattern"] = self.request.params.get("pattern", [""])[0]
+            if filters["pattern"] and not self.dash.cache_s3.searchable_keys:
+                return self.error("Cache name search is disabled.", 400)
             filters["hash"] = self.request.params.get("hash", [""])[0]
             if not re.fullmatch("[a-f0-9]{0,64}", filters["hash"]) or (
                 cursor and not cursor.startswith(filters["hash"])
@@ -723,7 +741,11 @@ class _Handler:
                 return self.error("Invalid cache hash prefix or cursor.", 400)
             args = render.cache_query_args(filters, now_utc())
             page = self.dash.cache_s3.inspect_page(
-                cursor, key_prefix=filters["hash"], **args["size"], **args["scan"]
+                cursor,
+                key_prefix=filters["hash"],
+                pattern=filters["pattern"],
+                **args["size"],
+                **args["scan"],
             )
         else:
             page = source.inspect_page(cursor)
@@ -752,6 +774,7 @@ class _Handler:
                 filters=filters,
                 filter_query=query,
                 page=page,
+                searchable_keys=getattr(source, "searchable_keys", False),
                 cache_sizes=render.CACHE_SIZE_FILTERS,
                 cache_ages=render.CACHE_AGE_FILTERS,
                 topic=topic,

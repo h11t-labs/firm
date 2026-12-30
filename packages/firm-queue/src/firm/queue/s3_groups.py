@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from uuid import uuid4
 
 from .._core.clock import now_utc
 from .._core.s3.objects import ObjectConflict
@@ -11,7 +12,14 @@ from .._core.s3.state import Document, Documents
 
 class Groups(Documents):
     def _permit(
-        self, group: str, token: str, limit: int, deadline: datetime | None, *, renew: bool = False
+        self,
+        group: str,
+        token: str,
+        limit: int,
+        deadline: datetime | None,
+        *,
+        renew: bool = False,
+        reservation: str = "",
     ) -> bool:
         if not group:
             return True
@@ -24,6 +32,8 @@ class Groups(Documents):
                     return False, False
                 del owners[token]
             else:
+                if reservation:
+                    owners.pop(reservation, None)
                 if renew and token not in owners:
                     raise ObjectConflict("S3 concurrency permit expired")
                 if owners and doc["limit"] != limit:
@@ -36,3 +46,19 @@ class Groups(Documents):
             return True, True
 
         return self._change(self.store.prefix + "groups/v1/" + group, edit)
+
+    def _reserve(self, row: Document) -> bool:
+        """Reserve immediate work. Delayed jobs compete when they become due."""
+        now = now_utc()
+        if not row.get("group") or datetime.fromisoformat(row["due"]) > now:
+            return True
+        token = uuid4().hex
+        deadline = now + timedelta(seconds=row["duration"])
+        if self._permit(row["group"], token, row["limit"], deadline):
+            row["reservation"] = token
+            return True
+        return row["conflict"] == "block"
+
+    def _unreserve(self, row: Document) -> None:
+        if token := row.get("reservation"):
+            self._permit(row["group"], token, row["limit"], None)

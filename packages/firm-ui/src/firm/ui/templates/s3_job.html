@@ -1,0 +1,9 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="titlebar"><h1>S3 job #{{ detail.id }}</h1><a href="{{ urls.prefix }}/s3/queue">Back to queue</a></div>
+<div class="tw"><table>
+{% for field,value in detail.items() %}
+<tr><th>{{ field | replace("_"," ") | title }}</th><td class="mono">{{ value }}</td></tr>
+{% endfor %}
+</table></div>
+{% endblock %}

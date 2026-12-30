@@ -384,3 +384,19 @@ def test_fetch_multi_computes_each_distinct_miss_once(store: Cache | S3Cache) ->
     assert store.fetch_multi(keys, compute) == expected
     assert calls == ["a", "b"]
     assert store.get_multi(expected) == expected
+
+
+def test_multi_write_and_fetch_rollback(store: Cache | S3Cache) -> None:
+    store.set_multi({"a": 1, "b": 2})
+    with pytest.raises((TypeError, ValueError)):
+        store.set_multi({"a": 3, "b": object()})
+    assert store.get_multi(["a", "b"]) == {"a": 1, "b": 2}
+
+    def compute(key: str) -> int:
+        if key == "d":
+            raise RuntimeError("computation failed")
+        return 3
+
+    with pytest.raises(RuntimeError, match="computation failed"):
+        store.fetch_multi(["c", "d"], compute)
+    assert not store.exist("c") and not store.exist("d")

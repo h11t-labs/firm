@@ -42,7 +42,7 @@ class S3Expiry(InterruptiblePoller):
         if not 0 <= limit <= 100:
             raise ValueError("invalid overview limit")
         counts = {"entries": 0, "expired": 0, "estimated_bytes": 0}
-        candidates = self._scan(counts)
+        candidates = self._scan(counts, write=False)
         if limit:
             newest = heapq.nlargest(limit, candidates, key=lambda row: (row[1], row[2]))
         else:
@@ -62,14 +62,19 @@ class S3Expiry(InterruptiblePoller):
             ],
         }
 
-    def _scan(self, counts: dict[str, int]) -> Iterator[tuple[bool, datetime, str, str, int]]:
+    def _scan(
+        self, counts: dict[str, int], *, write: bool = True
+    ) -> Iterator[tuple[bool, datetime, str, str, int]]:
         previous = self._metadata
         current = {}
         for path, listed_tag in self.cache.store.iter_objects(self.cache.root):
             entry = previous.get(path)
             if not listed_tag or not entry or entry[0] != listed_tag:
-                doc, tag = self.cache._read(path)
-                if tag is None:
+                if write:
+                    doc, tag = self.cache._read(path)
+                else:
+                    doc, tag = self.cache._read_metadata(path)
+                if tag is None or not doc:
                     continue
                 size = int(doc.get("byte_size", len(doc["value"])))
                 entry = (
@@ -78,7 +83,7 @@ class S3Expiry(InterruptiblePoller):
                     datetime.fromisoformat(doc.get("inserted", doc["created"])),
                     size,
                 )
-            if len(current) < 10000:
+            if entry[0] and len(current) < 10000:
                 current[path] = entry
             tag, created, inserted, size = entry
             live = self.cache._live({"created": created})

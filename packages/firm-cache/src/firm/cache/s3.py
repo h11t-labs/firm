@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
+import fnmatch
 import math
 from base64 import b64decode, b64encode
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from threading import Lock
 from typing import Any
 
 from .._core.clock import now_utc
 from .._core.poller import default_on_error
-from .._core.s3.objects import digest
-from .._core.s3.state import Document, Documents
+from .._core.s3.objects import ObjectConflict, digest
+from .._core.s3.state import Document
 from .entries import compute_byte_size
 from .keys import normalize_key
+from .s3_batch import BatchEntries
 from .s3_expiry import S3Expiry
 from .serialization import Coder, JSONCoder, build_encrypted_coder
 from .store import TWO_WEEKS_SECONDS
@@ -23,7 +25,7 @@ from .store import TWO_WEEKS_SECONDS
 _MISS = object()
 
 
-class S3Cache(Documents):
+class S3Cache(BatchEntries):
     """Cache with atomic per-key updates, read-time expiry and explicit cleanup."""
 
     def __init__(
@@ -35,6 +37,7 @@ class S3Cache(Documents):
         max_publishers: int | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
+        searchable_keys: bool = False,
         local_cache_bytes: int = 0,
         max_age: float | None = TWO_WEEKS_SECONDS,
         max_entries: int | None = None,
@@ -58,6 +61,8 @@ class S3Cache(Documents):
             raise ValueError("invalid expiry batch size or interval")
         if type(local_cache_bytes) is not int or local_cache_bytes < 0:
             raise ValueError("invalid local cache size")
+        self.searchable_keys = searchable_keys
+        self._names: dict[str, tuple[str, str | None]] = {}
         self._local_budget = local_cache_bytes
         self._local_size = 0
         self._local: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
@@ -103,6 +108,10 @@ class S3Cache(Documents):
         now = now_utc().isoformat()
         doc.setdefault("inserted", doc.get("created", now))
         size = compute_byte_size(normalize_key(key, self.max_key_bytesize), data, self.encrypted)
+        if self.searchable_keys:
+            doc["key_name"] = b64encode(normalize_key(key, self.max_key_bytesize)).decode()
+        else:
+            doc.pop("key_name", None)
         doc.update(created=now, value=b64encode(data).decode(), byte_size=size)
 
     def _key(self, key: str | bytes) -> str:
@@ -126,11 +135,11 @@ class S3Cache(Documents):
 
     def _validated(self, path: str) -> Document:
         if not self._local_budget:
-            return self._read(path)[0]
+            return self._resolve_entry(path, self.store.read_tagged(path), write=False)[0]
         with self._local_lock:
             cached = self._local.get(path)
         current = self.store.read_tagged(path, cached=cached)
-        doc, _ = self._decode(path, current)
+        doc, _ = self._resolve_entry(path, current, write=False)
         with self._local_lock:
             previous = self._local.pop(path, None)
             if previous:
@@ -205,20 +214,87 @@ class S3Cache(Documents):
         _, tag = self._read(path)
         return tag is not None and self._remove(path, tag)
 
+    def _snapshot(self, keys: Iterable[str | bytes]) -> dict[str | bytes, Document]:
+        paths = {k: self._key(k) for k in keys}
+        first = {k: self._validated(path) for k, path in paths.items()}
+        if len(paths) < 2:
+            return first
+        for _ in range(16):
+            second = {k: self._validated(path) for k, path in paths.items()}
+            if all(first[k].get("revision") == doc.get("revision") for k, doc in second.items()):
+                return second
+            first = second
+        raise ObjectConflict("cache snapshot remained busy")
+
     def get_multi(self, keys: Iterable[str | bytes]) -> dict[Any, Any]:
-        return {key: self.get(key) for key in dict.fromkeys(keys)}
+        names = list(dict.fromkeys(keys))
+        result: dict[Any, Any] = dict.fromkeys(names)
+        try:
+            snapshot = self._snapshot(names)
+        except Exception as exc:
+            self.on_error(exc)
+            return result
+        for key, doc in snapshot.items():
+            try:
+                value = self._value(doc)
+                if value is not _MISS:
+                    result[key] = value
+            except Exception as exc:
+                self.on_error(exc)
+        return result
 
     def set_multi(self, mapping: Mapping[str | bytes, Any]) -> None:
-        for key, value in mapping.items():
-            self.set(key, value)
+        if not mapping:
+            return
+        with self._publish_slot():
+            entries: dict[str, Document] = {}
+            for key, value in mapping.items():
+                doc: Document = {}
+                self._store_value(doc, key, self.coder.dumps(value))
+                entries[self._key(key)] = doc
+            count = self._batch(entries)
+        if self.auto_expire:
+            self.expiry.maybe_trigger(count)
 
     def fetch_multi(
         self, keys: Iterable[str | bytes], default: Callable[[Any], Any]
     ) -> dict[Any, Any]:
-        return {key: self.fetch(key, lambda k=key: default(k)) for key in dict.fromkeys(keys)}
+        result = {}
+        missing = {}
+        for key, doc in self._snapshot(keys).items():
+            value = self._value(doc, strict=True)
+            if value is _MISS:
+                value = missing[key] = default(key)
+            result[key] = value
+        self.set_multi(missing)
+        return result
 
     def delete_multi(self, keys: Iterable[str | bytes]) -> int:
-        return sum(self.delete(key) for key in keys)
+        return self._batch({self._key(key): {} for key in keys})
+
+    def _matching(self, cursor: str, prefix: str, pattern: str) -> Iterator[tuple[str, Document]]:
+        """Validate cached names against LIST ETags. Never index a pending batch."""
+        after = self.root + cursor if cursor else ""
+        for key, tag in self.store.iter_objects(self.root + prefix, after=after):
+            cached = self._names.get(key)
+            if (
+                tag
+                and cached
+                and cached[0] == tag
+                and (cached[1] is None or not fnmatch.fnmatchcase(cached[1], pattern))
+            ):
+                continue
+            doc, actual = self._read_metadata(key)
+            name = self._name(doc)
+            if actual and len(self._names) < 10000:
+                self._names[key] = (actual, name)
+            if name is not None and fnmatch.fnmatchcase(name, pattern):
+                yield key, doc
+
+    def _name(self, doc: Document) -> str | None:
+        if self.searchable_keys and "key_name" in doc:
+            return b64decode(doc["key_name"]).decode("utf-8", "replace")
+        return None
 
     def inspect_page(
         self,
@@ -230,15 +306,37 @@ class S3Cache(Documents):
         created_before: datetime | None = None,
         created_after: datetime | None = None,
         key_prefix: str = "",
+        pattern: str = "",
     ) -> Document:
         """Filter one directory page without disclosing keys or decoding values."""
-        keys, following = self._directory(cursor, limit, prefix=key_prefix)
+        if pattern and not self.searchable_keys:
+            raise ValueError("enable searchable_keys to filter by name")
+        if pattern:
+            import re
+
+            if (
+                not 1 <= limit <= 100
+                or not re.fullmatch("[a-f0-9]{0,64}", key_prefix)
+                or (
+                    cursor
+                    and (
+                        not cursor.startswith(key_prefix)
+                        or not re.fullmatch("[a-f0-9]{64}", cursor)
+                    )
+                )
+            ):
+                raise ValueError("invalid cursor, hash prefix or page size")
+            entries = self._matching(cursor, key_prefix, pattern)
+            following = ""
+        else:
+            keys, following = self._directory(cursor, limit, prefix=key_prefix)
+            entries = ((key, self._validated(key)) for key in keys)
         rows = []
-        for key in keys:
+        for key, doc in entries:
             label = key.removeprefix(self.root)
-            doc, _ = self._read(key)
             if not doc:
                 continue
+            name = self._name(doc)
             size = int(doc.get("byte_size", len(doc["value"])))
             created = datetime.fromisoformat(doc["created"])
             if (
@@ -248,9 +346,13 @@ class S3Cache(Documents):
                 or (created_after is not None and created < created_after)
             ):
                 continue
+            if len(rows) == limit:
+                following = rows[-1]["key"]
+                break
             rows.append(
                 {
                     "key": label,
+                    **({"name": name} if self.searchable_keys else {}),
                     "created": doc["created"],
                     "state": "live" if self._live(doc) else "expired",
                     "encoded_bytes": len(doc["value"]),

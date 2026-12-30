@@ -43,7 +43,7 @@ on your endpoint. Four independent pods with one such instance each can have
   Apply bounded retries with jitter or return backpressure to the caller.
 - A queue batch or audit group takes one slot including individual fallback.
   Each broadcast, cache set or counter update takes one slot. Cache multi-writes
-  acquire slots per key and can partially complete. A fetch can read and compute
+  take one slot per set_multi call. A fetch can read and compute
   before its set is admitted. Deletes, maintenance and SQL outbox staging are separate.
 - `publisher_status()` and the dashboard show active, limit and rejected counts
   for the local instance only. A standalone dashboard cannot observe producer
@@ -118,6 +118,11 @@ FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=28800 FIRM_S3_OVERLOAD_SECONDS=1800
   -k 'live_s3_replica_cycles or live_s3_pressure'
 ```
 
+On 30 December 2026 both providers passed the eight-hour replica runs and
+the separate 30-minute pressure runs (local pressure revision `e8aec06`).
+These results predate the new cache batch and queue admission protocols.
+Repeat qualification on the final candidate before promoting S3 to beta.
+
 ## General availability
 
 Before promoting beta to GA, repeat the provider checks on the release
@@ -182,8 +187,28 @@ this optimization. Limits and automatic passes are opt-in. Use `background_expir
 `auto_expire=True` for probabilistic passes after writes. Pending triggers coalesce.
 Concurrent mutations can leave the cache above a limit until a later pass.
 Use `firm-cache s3 --bucket my-bucket --max-entries 5000 --batch-size 100 trim`
-or supply `--cache-s3-max-entries` and/or `--cache-s3-max-size` to firm-ui. Batch operations commit one key at a time. Two concurrent
-`fetch()` calls may both compute their defaults.
+or supply `--cache-s3-max-entries` and/or `--cache-s3-max-size` to firm-ui.
+
+### Cache batches and searchable names
+
+`set_multi` and `delete_multi` stage old and new values at each key. A single
+conditional decision under `cache-batches/v1/` makes the batch visible.
+`fetch_multi` computes all misses before publishing them together. Concurrent
+callers can still compute the same default. `get_multi` checks revisions on
+a second pass and retries if they changed. Under sustained contention it
+can report misses via the normal cache error policy.
+
+Readers follow the decision even if a publisher stops before cleanup. A
+conflicting writer can abort an unfinished batch, causing the publisher to
+raise a conflict. Interrupted or aborted batches may leave decision objects.
+Do not expire decisions independently of their entries. Upgrade all readers,
+writers and maintenance processes together or choose a fresh cache prefix.
+
+Set `searchable_keys=True` on writers and inspectors to use
+`cache.inspect_page(pattern="user:123:*")`. Enable `--cache-s3-searchable-keys`
+on firm-ui for the same filter. Searches can scan the whole prefix. Only keys
+written with this option have names. Normalized names are stored as reversible
+base64 even with value encryption. Leave this off for sensitive identifiers.
 
 ## Channels
 
@@ -262,16 +287,25 @@ Use `queue.drain(limit=100)` or `firm-queue s3 --bucket my-bucket drain --import
 to drain ready jobs. Continuous `work` accepts `--threads` and `--polling-interval`.
 Both commands accept `--queues urgent,default` for explicitly ordered queue names.
 This overrides the group name. Quote selectors such as `--queues 'urgent,reports-*'`.
-Prefixes expand alphabetically against registered jobs after module imports.
+Prefixes expand alphabetically against imported jobs and persistent queue
+names. Publishing records the queue name in clear text under `queue-names/v1/`.
+List them with `firm-queue s3 --bucket my-bucket queues`. For old, idle queues
+run `firm-queue s3 --bucket my-bucket --name reports register` once. Wildcard
+workers refresh discovery every 30 seconds. Import job implementations on
+workers even when the queue name is already registered.
 A bare `--queues '*'` ranks eligible jobs across those queues by priority and
 creation time. Older jobs without a creation time use the due time. For Python
 workers pass `S3Worker(first, second, global_priority=True)`. Global selection
-scans metadata before claiming. It cannot provide an atomic order across
-independent S3 objects. Queues without imported jobs need explicit names. Use
+uses ETag-validated priority bounds and checks the winning rank again before
+claiming. A lost claim triggers a new ranking pass. A job arriving after the
+last check can still race a claim across independent objects. Use
 `retry-all` to requeue failed jobs across all pages, preserving active claims.
 Use `jobs --state failed` or the dashboard filter for ready, scheduled, claimed,
-blocked, failed or finished jobs. Filters may scan all pages. Failed attempts expose
-only the exception class. The dashboard hides arguments, error messages and results.
+blocked, failed or finished jobs. Filters may scan all pages. By default only the exception class is shown.
+Use `S3Queue(diagnostics=True)` or `firm-queue s3 --diagnostics` to record
+bounded error text on workers and inspect details on clients. Enable
+`--queue-s3-diagnostics` on firm-ui for job details with arguments, retained
+results and recorded errors. These fields may contain secrets. Restrict access.
 The explicit `summary` scan reports counts and time since the oldest ready job became
 due. `queue.size()` and `queue.latency()` also scan metadata. Concurrency-group
 status is observed at read time. Clearing ready jobs rechecks each page conditionally
@@ -294,8 +328,11 @@ Watermarks share a 64 KiB budget per queue. Pages carrying watermarks retain met
 
 Use the same decorator concurrency options as SQL. Permits are shared across
 queues in one bucket and prefix by group and key. Configure identical limits
-for a shared key. Conflict handling happens at claim time. Blocked jobs stay
-eligible, while discard removes the job when the group is full. A heartbeat
+for a shared key. Immediate jobs reserve capacity at enqueue. With a full
+group, discard returns `None` and block keeps the job waiting. Batch IDs
+include accepted jobs only. Scheduled jobs compete when due. Workers recheck
+capacity at claim because reservations expire. Ambiguous writes can leave a
+reservation until its configured duration expires. A heartbeat
 renews the permit and job lease at one third of the shorter duration.
 
 Set `preserve_finished_jobs=True` or `--preserve-finished-jobs` to retain
@@ -310,8 +347,7 @@ Use `queue.set_paused(True)` to stop new polls from claiming work. Claims alread
 in progress can finish. Use `keep_results=True` on workers or `work --keep-results`
 to retain tagged JSON results up to 32 KiB encoded per job. Unsupported or oversized
 results follow the failure and retry policy. Retrieve them with `queue.result(id)`
-and explicitly remove them with `queue.forget(id)`. The dashboard exposes status
-and deletion only. CLI actions include `pause`, `resume`, `result ID` and `forget ID`.
+and explicitly remove them with `queue.forget(id)`. The default dashboard exposes status and deletion only. CLI actions include `pause`, `resume`, `result ID` and `forget ID`.
 
 
 ## Dashboard and CLI
@@ -344,8 +380,7 @@ Use `jobs --search TEXT`, `--class-name NAME` or `--exception TYPE` for job
 filters, and `detail ID` or `queue.job_detail(id)` for a single metadata record.
 The dashboard supports selected failed-job retries and discards, and groups
 classes and exceptions on the totals view. Cache size and age filters apply
-within each directory page. Key prefix lookup uses the displayed hash because
-raw keys are absent from storage. Choose a topic hash to inspect message
+within each directory page. Hash prefix lookup works without enabling searchable names. Choose a topic hash to inspect message
 timestamps and sizes across pages and filter by UTC time range.
 
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
@@ -357,7 +392,7 @@ entries or the 25 busiest channels and most recent messages, all from the same
 scan. These views display hashes, timestamps and sizes, never raw payloads.
 Use `cache.overview(limit=25)` and `channel.overview(limit=25)` for the same
 summaries. The normal queue view loads worker presence only on request. Pass the next cursor to `stats --cursor`.
-Queue views read only metadata. Cache and channel views fetch one object per
+Queue lists read only metadata. Cache and channel views fetch one object per
 displayed key or topic, showing hashed identifiers and omitting payloads.
 A topic sequence is a high-water mark with possible gaps. Message counts cover
 only its latest page. Use queue `retry ID` or `discard ID` for failed jobs, cache
@@ -411,20 +446,19 @@ append-only, indexed audit layout.
 | Cache eviction | Indexed candidates and estimated size | Explicit or opt-in object scan with conditional deletion |
 | Channel delivery | Commit grace handles transaction ordering | Conditional publication orders each topic |
 | Decorated jobs | Process-wide SQL runtime | Scoped queues via `use_s3` |
-| Worker selection | SQL queue selectors and supervisor | Explicit queue instances in priority order, threads or independent pods |
-| Concurrency | Admission at enqueue or scheduled promotion | Admission at claim, including discard conflicts |
+| Worker selection | SQL queue selectors and supervisor | Persistent name discovery, wildcard selectors, threads or independent pods |
+| Concurrency | Admission at enqueue or scheduled promotion | Immediate reservation at enqueue, scheduled admission at claim |
 | Claimed job recovery | Process registration and reaping | Renewable lease with fenced acknowledgement |
 | Job operations | Ready, scheduled, claimed, failed, blocked and finished | Same filters, computed at read time. Retaining results is opt-in |
 | Audit querying | `log.search()`, `log.count()`, `log.detail()`, `log.stats()` | Same methods and filters |
 | Business transaction | Audit insert on the caller's connection | Optional SQL outbox with delayed publication |
-| Multiple keys | Transactions where supported by the API | Independent writes unless one object is the commit point |
+| Multiple keys | Transactions where supported by the API | One conditional decision for cache batches |
 
 S3 has no cross-object snapshot or rollback. The standalone adapters need no SQL
 database. When an application requires atomicity with its business transaction,
 use the SQL path or stage an audit event with the existing transactional outbox.
 The SQL supervisor, schema migrations and process-table APIs are specific to SQL.
-The S3 queue dashboard exposes worker presence, metadata and error classes without
-job arguments, exception text or result values. It cannot inspect SQL process tables.
+The S3 queue dashboard hides arguments, exception text and results by default. It cannot inspect SQL process tables.
 
 ### Cold queue workers
 

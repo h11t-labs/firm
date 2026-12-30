@@ -192,7 +192,31 @@ def maintenance(database_url: str | None, imports: tuple[str, ...]) -> None:
     click.echo(f"promoted {run_maintenance(runtime)} blocked job(s)")
 
 
-s3 = s3_group(main, S3Queue, "firm-queue", click.option("--name", default="default"))
+s3 = s3_group(
+    main,
+    S3Queue,
+    "firm-queue",
+    click.option("--name", default="default"),
+    click.option(
+        "--diagnostics",
+        is_flag=True,
+        help="Record error text on workers and show sensitive fields in detail",
+    ),
+)
+
+
+@s3.command("queues")
+@click.pass_obj
+def s3_queues(queue: S3Queue) -> None:
+    """List persistent queue names in the selected prefix."""
+    click.echo(json.dumps(queue.queue_names()))
+
+
+@s3.command("register")
+@click.pass_obj
+def s3_register(queue: S3Queue) -> None:
+    """Register a legacy queue for wildcard workers."""
+    queue.register_queue()
 
 
 @s3.command("workers")
@@ -244,7 +268,11 @@ def _selected(
     patterns = [name.strip() for name in names.split(",")]
     if not all(patterns) or any("*" in n[:-1] for n in patterns):
         raise click.UsageError("use queue names, prefix* or *")
-    available = sorted({task.queue_name for task in REGISTRY.all().values()})
+    available = (
+        sorted({task.queue_name for task in REGISTRY.all().values()} | set(queue.queue_names()))
+        if "*" in names
+        else []
+    )
     ordered: list[str] = []
     for pattern in patterns:
         if pattern.endswith("*"):
@@ -253,7 +281,7 @@ def _selected(
             matches = [pattern]
         ordered.extend(n for n in matches if n not in ordered)
     if not ordered:
-        raise click.UsageError("no imported jobs match the queue selector")
+        raise click.UsageError("no known queues match the queue selector")
     return [
         queue
         if name == queue.name
@@ -262,6 +290,7 @@ def _selected(
             client=queue.store.client,
             prefix=queue.store.prefix,
             name=name,
+            diagnostics=queue.diagnostics,
             keep_results=keep,
             preserve_finished_jobs=preserve,
         )
@@ -395,8 +424,17 @@ def s3_work(
         raise click.UsageError("recurring task refers to an unselected queue")
 
     def maintenance() -> None:
-        nonlocal next_tick, next_sweep
+        nonlocal next_tick, next_sweep, next_discovery, selected
         now = time.monotonic()
+        if queues and "*" in queues and now >= next_discovery:
+            next_discovery = now + 30
+            try:
+                current = {q.name: q for q in selected}
+                found = _selected(queue, queues, keep_results, preserve_finished_jobs)
+                selected = [current.get(q.name, q) for q in found]
+                worker.update_queues(*selected)
+            except Exception as exc:
+                queue.on_error(exc)
         tick = recurring and now >= next_tick
         sweep = sweep_interval and now >= next_sweep
         if tick:
@@ -418,6 +456,7 @@ def s3_work(
                 source.on_error(exc)
 
     next_tick = next_sweep = 0.0
+    next_discovery = time.monotonic() + 30
     stopping = False
 
     def terminate(signum: int, frame: object) -> None:

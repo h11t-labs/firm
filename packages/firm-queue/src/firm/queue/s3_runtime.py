@@ -149,35 +149,51 @@ class S3Worker(InterruptiblePoller):
         self._heartbeat.stop(timeout=None)
         HOOKS.fire("worker_exit")
 
+    def update_queues(self, *queues: S3Queue) -> None:
+        """Extend a running worker's selection without interrupting active handlers."""
+        names = {queue.name for queue in queues}
+        if len(names) != len(queues) or not {q.name for q in self.queues} <= names:
+            raise ValueError("queue discovery may only extend the selection")
+        self.queues = queues
+        self._heartbeat.queues = queues
+        if self._index:
+            self._index.queues = queues
+
     def run_once(self) -> bool:
         if self.stopping:
             return False
-        with use_s3(*self.queues):
-            if self.global_priority and len(self.queues) > 1:
-                return self._run_global()
+        queues = self.queues
+        with use_s3(*queues):
+            if self.global_priority and len(queues) > 1:
+                return self._run_global(queues)
             return any(
                 not self.stopping
                 and q.run_once(
                     shard=self.shard, shards=self.shards, _stopping=lambda: self.stopping
                 )
-                for q in self.queues
+                for q in queues
             )
 
-    def _run_global(self) -> bool:
-        """Compete only for the chosen ID. Re-rank after losing a claim."""
-        self.queues[0]._check_sync()
+    def _run_global(self, queues: tuple[S3Queue, ...]) -> bool:
+        """Revalidate the whole selection before competing for one exact job."""
+        queues[0]._check_sync()
+
+        def rank():
+            return [
+                (rank, q.name, q)
+                for q in queues
+                if (rank := q._next_rank(self.shard, self.shards)) is not None
+            ]
+
         for _ in range(32):
             if self.stopping:
                 return False
-            ranked = [
-                (rank, queue.name, queue)
-                for queue in self.queues
-                if (rank := queue._next_rank(self.shard, self.shards)) is not None
-            ]
+            ranked = rank()
             if not ranked:
                 return False
             best, _, selected = min(ranked, key=lambda item: item[:2])
-            if selected.paused() or self.stopping:
+            # A matching winner alone is insufficient if a different queue changed.
+            if rank() != ranked or self.stopping:
                 continue
             claim, _ = selected._take(best[-1], set())
             if claim is not None:

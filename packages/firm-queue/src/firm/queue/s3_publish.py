@@ -17,15 +17,38 @@ from .._core.clock import now_utc
 from .._core.s3.objects import ObjectConflict, digest
 from .._core.s3.state import PAGE_SIZE, Document, Paged, encode
 from .job import Job
+from .s3_groups import Groups
 from .scheduler import RecurringTask
 
 Invocation = tuple[Job, tuple[Any, ...], dict[str, Any]]
 
 
-class Publications(Paged):
+class Publications(Paged, Groups):
+    name: str
+    _registered = False
     key: str
     _payloads: str
     _publish_lock: Lock
+
+    def register_queue(self) -> None:
+        """Register a queue once, including existing queues created before discovery."""
+        if not self._registered:
+            key = self.store.prefix + "queue-names/v1/" + digest(self.name.encode())
+            self.store.put(key, encode({"name": self.name}))
+            self._registered = True
+
+    def queue_names(self) -> list[str]:
+        """Discover named queues in this bucket and prefix, including idle ones."""
+        import json
+
+        root = self.store.prefix + "queue-names/v1/"
+        names: list[str] = []
+        for key in self.store.iter_keys(root):
+            name = json.loads(self.store.read(key)[0])["name"]
+            if not isinstance(name, str) or not name or root + digest(name.encode()) != key:
+                raise ObjectConflict("invalid S3 queue registration")
+            names.append(name)
+        return sorted(names)
 
     def _prepare(
         self, when: datetime, job: Job, args: tuple[Any, ...], kwargs: dict[str, Any]
@@ -68,7 +91,25 @@ class Publications(Paged):
         # Staged keys depend on the sequence. Let one local publisher reserve
         # and commit that sequence at a time, after admission and serialization.
         with self._publish_lock:
-            return self._commit_batch(prepared, cron)
+            self.register_queue()
+            accepted: list[tuple[Document, bytes]] = []
+            try:
+                for row, data in prepared:
+                    if self._reserve(row):
+                        accepted.append((row, data))
+            except Exception:
+                for row, _ in accepted:
+                    self._unreserve(row)
+                raise
+            if not accepted:
+                return []
+            # An ambiguous publication may already be visible. Its permits must
+            # survive until the consumer takes them over or the duration expires.
+            ids = self._commit_batch(accepted, cron)
+            if not ids:
+                for row, _ in accepted:
+                    self._unreserve(row)
+            return ids
 
     def _commit_batch(
         self, prepared: list[tuple[Document, bytes]], cron: tuple[str, str, str] | None

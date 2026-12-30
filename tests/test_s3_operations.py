@@ -449,7 +449,11 @@ def test_hot_queue_stages_each_argument_once_and_drains_across_pages():
         with ThreadPoolExecutor(64) as pool:
             with patch.object(queue.store, "put", side_effect=stage) as uploads:
                 batches = list(pool.map(publish, range(64)))
-            assert uploads.call_count == 192
+            assert (
+                sum(call.args[0].startswith(queue._payloads) for call in uploads.call_args_list)
+                == 192
+            )
+            assert uploads.call_count == 193  # One immutable queue registration.
             ids = {i for batch in batches for i in batch}
             assert len(ids) == 192
             assert set(pool.map(consume, range(192))) == ids

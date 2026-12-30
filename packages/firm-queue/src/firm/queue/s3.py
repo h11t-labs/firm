@@ -22,7 +22,6 @@ from .concurrency import ConcurrencySpec
 from .hooks import HOOKS
 from .job import Job, perform_sync
 from .registry import REGISTRY
-from .s3_groups import Groups
 from .s3_publish import Publications
 from .s3_runtime import S3Worker, handler_scope
 from .serialization import deserialize, serialize
@@ -43,7 +42,7 @@ class Claim:
     duration: float | None = None
 
 
-class S3Queue(Publications, Groups):
+class S3Queue(Publications):
     """Paged job metadata with independent argument objects. Tasks must tolerate redelivery."""
 
     def __init__(
@@ -56,6 +55,7 @@ class S3Queue(Publications, Groups):
         region: str | None = None,
         endpoint_url: str | None = None,
         lease_seconds: float = 300,
+        diagnostics: bool = False,
         keep_results: bool = False,
         preserve_finished_jobs: bool = False,
         max_publishers: int | None = None,
@@ -80,6 +80,7 @@ class S3Queue(Publications, Groups):
         self._publish_lock = threading.Lock()
         # Error hooks for malformed jobs may synchronously poll this queue again.
         self._claim_lock = threading.RLock()
+        self.diagnostics = diagnostics
         self.keep_results = keep_results
         self.preserve_finished_jobs = preserve_finished_jobs
         self.name = name
@@ -87,14 +88,15 @@ class S3Queue(Publications, Groups):
         self.on_error = on_error if on_error is not None else HOOKS.fire_error
         self._payloads = self.store.prefix + "arguments/v1/" + digest(name.encode()) + "/"
 
-    def enqueue(self, job: Job, /, *args: Any, **kwargs: Any) -> int:
+    def enqueue(self, job: Job, /, *args: Any, **kwargs: Any) -> int | None:
         return self.enqueue_at(now_utc(), job, *args, **kwargs)
 
-    def enqueue_in(self, delay: timedelta, job: Job, /, *args: Any, **kwargs: Any) -> int:
+    def enqueue_in(self, delay: timedelta, job: Job, /, *args: Any, **kwargs: Any) -> int | None:
         return self.enqueue_at(now_utc() + delay, job, *args, **kwargs)
 
-    def enqueue_at(self, when: datetime, job: Job, /, *args: Any, **kwargs: Any) -> int:
-        return self._publish([(job, args, kwargs)], when)[0]
+    def enqueue_at(self, when: datetime, job: Job, /, *args: Any, **kwargs: Any) -> int | None:
+        ids = self._publish([(job, args, kwargs)], when)
+        return ids[0] if ids else None
 
     def _prepare(
         self, when: datetime, job: Job, args: tuple[Any, ...], kwargs: dict[str, Any]
@@ -240,11 +242,7 @@ class S3Queue(Publications, Groups):
                     ready = []
                     future = []
                     for ident, row in page.get("jobs", {}).items():
-                        if (
-                            row["failed"]
-                            or "result" in row
-                            or (row.get("group") in blocked and row["conflict"] == "block")
-                        ):
+                        if row["failed"] or "result" in row or (ident in blocked):
                             continue
                         due = datetime.fromisoformat(row["due"])
                         if due > now:
@@ -307,11 +305,13 @@ class S3Queue(Publications, Groups):
             row.get("limit", 1),
             row.get("duration"),
         )
-        if not self._permit(claim.group, token, claim.limit, deadline):
+        if not self._permit(
+            claim.group, token, claim.limit, deadline, reservation=row.get("reservation", "")
+        ):
             if row["conflict"] == "discard":
                 self._discard_claim(claim)
             else:
-                blocked.add(claim.group)
+                blocked.add(str(ident))
 
                 def unblock(doc: Document) -> tuple[bool, None]:
                     self._owned(doc, claim).update(owner=None, due=now_utc().isoformat())
@@ -443,6 +443,11 @@ class S3Queue(Publications, Groups):
             row.update(owner=None, attempt=row["attempt"] + 1, failed=retry_after is None)
             if error is not None:
                 row["error_type"] = type(error).__name__[:128]
+                if self.diagnostics:
+                    try:
+                        row["error_message"] = str(error)[:1024]
+                    except Exception:
+                        row["error_message"] = "<unprintable>"
             if retry_after is not None:
                 row["due"] = (now_utc() + timedelta(seconds=retry_after)).isoformat()
             return True, None
@@ -462,7 +467,10 @@ class S3Queue(Publications, Groups):
         if check_permits and row.get("group") and row["conflict"] == "block":
             permits = self._read(self.store.prefix + "groups/v1/" + row["group"])[0]
             if (
-                sum(datetime.fromisoformat(v) > now for v in permits.get("owners", {}).values())
+                sum(
+                    datetime.fromisoformat(v) > now and k != row.get("reservation")
+                    for k, v in permits.get("owners", {}).items()
+                )
                 >= row["limit"]
             ):
                 return "blocked"
@@ -525,21 +533,29 @@ class S3Queue(Publications, Groups):
         """Remove ready jobs only. A concurrent claim invalidates the page CAS."""
         cutoff = now_utc()
 
-        def remove(doc: Document) -> tuple[bool, list[str]]:
+        def remove(doc: Document) -> tuple[bool, list[Document]]:
             jobs = doc.get("jobs", {})
             victims = [
                 k for k, r in jobs.items() if self._state(r, cutoff) == "ready" and not r["owner"]
             ]
-            payloads = [jobs.pop(k)["payload"] for k in victims]
+            payloads = [jobs.pop(k) for k in victims]
             if victims:
                 self._retire_if_empty(doc, "jobs")
             return bool(victims), payloads
 
         removed = 0
-        for key, _ in self._pages(self.key):
-            for uid in self._change(key, remove):
-                self._cleanup(uid)
-                removed += 1
+        reservations = []
+        try:
+            for key, _ in self._pages(self.key):
+                victims = self._change(key, remove)
+                reservations.extend(row for row in victims if row.get("reservation"))
+                for row in victims:
+                    self._cleanup(row["payload"])
+                    removed += 1
+        finally:
+            # Do not cascade into newly promoted jobs on a later page.
+            for row in reservations:
+                self._unreserve(row)
         return removed
 
     def clear_finished(self, older_than: timedelta | None = None, batch_size: int = 500) -> int:
@@ -574,46 +590,70 @@ class S3Queue(Publications, Groups):
         if state and state not in self.states:
             raise ValueError("invalid job state")
 
-        def remove(doc: Document) -> tuple[bool, tuple[bool, str | None]]:
+        def remove(doc: Document) -> tuple[bool, Document | None]:
             jobs = doc.get("jobs", {})
             row = jobs.get(str(ident))
             if not row or row["owner"] or (state and self._state(row, now_utc()) != state):
-                return False, (False, None)
+                return False, None
             del jobs[str(ident)]
             self._retire_if_empty(doc, "jobs")
-            return True, (True, row.get("payload"))
+            return True, row
 
-        removed, payload = self._change(self._job_page(ident), remove)
-        if payload:
-            self._cleanup(payload)
-        return removed
+        removed = self._change(self._job_page(ident), remove)
+        if removed is None:
+            return False
+        self._unreserve(removed)
+        if "payload" in removed:
+            self._cleanup(removed["payload"])
+        return True
 
     def _next_rank(self, shard: int, shards: int) -> tuple[int, bool, str, int] | None:
         """Rank eligible work across queues without claiming losing candidates."""
         if self.paused():
             return None
         now = now_utc()
-        return min(
-            (
-                (
+        best = None
+        pages = self._pages(self.key)
+        if len(pages) >= 5 and self._bounds is None:
+            self._bounds = self._load_bounds()
+        for key, tag in pages:
+            page = self._number(key)
+            hint = (self._bounds or {}).get(str(page))
+            if tag and isinstance(hint, list) and len(hint) == 2 and hint[0] == tag:
+                floor = hint[1]
+                if floor is None or (type(floor) is int and best and floor > best[0]):
+                    continue
+            for ident, row in self._read(key)[0].get("jobs", {}).items():
+                candidate = (
                     row["priority"],
-                    self._number(key) % shards != shard,
+                    page % shards != shard,
                     row.get("created", row["due"]),
                     int(ident),
                 )
-                for key, _ in self._pages(self.key)
-                for ident, row in self._read(key)[0].get("jobs", {}).items()
-                if self._state(row, now) == "ready"
-            ),
-            default=None,
-        )
+                if (best is None or candidate < best) and self._state(row, now) == "ready":
+                    best = candidate
+        return best
 
     def job_detail(self, ident: int) -> Document | None:
-        """Read one job directly without downloading arguments or exposing leases."""
+        """Read one job directly with optional diagnostics and without exposing leases."""
         row = self._read(self._job_page(ident))[0].get("jobs", {}).get(str(ident))
         if not row:
             return None
-        return self._metadata(ident, row, self._state(row, now_utc()))
+        detail = self._metadata(ident, row, self._state(row, now_utc()))
+        if self.diagnostics:
+            if "payload" in row:
+                try:
+                    raw, _ = self.store.read(self._payload_key(row["payload"]))
+                except FileNotFoundError:
+                    # A concurrent acknowledgement may already have removed it.
+                    detail["arguments"] = "(unavailable)"
+                else:
+                    detail["arguments"] = raw.decode()[:4096]
+            if "result" in row:
+                detail["result"] = row["result"][:4096]
+            if "error_message" in row:
+                detail["error_message"] = row["error_message"]
+        return detail
 
     @staticmethod
     def _metadata(ident: int, row: Document, state: str) -> Document:
@@ -687,6 +727,7 @@ class S3Queue(Publications, Groups):
             if not row or not row["failed"]:
                 return False, False
             row.pop("error_type", None)
+            row.pop("error_message", None)
             row.update(due=now_utc().isoformat(), failed=False, attempt=0)
             return True, True
 
@@ -699,6 +740,7 @@ class S3Queue(Publications, Groups):
             rows = [r for r in doc.get("jobs", {}).values() if r["failed"]]
             for row in rows:
                 row.pop("error_type", None)
+                row.pop("error_message", None)
                 row.update(due=now_utc().isoformat(), failed=False, attempt=0)
             return bool(rows), len(rows)
 

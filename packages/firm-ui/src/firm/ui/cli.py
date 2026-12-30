@@ -66,12 +66,17 @@ def main(argv: list[str] | None = None) -> None:
     sources: dict[str, Any] = {}
     if args.queue_s3_bucket:
         sources["queue_s3"] = S3Queue(
-            args.queue_s3_bucket, prefix=args.queue_s3_prefix, name=args.queue_s3_name, **options
+            args.queue_s3_bucket,
+            prefix=args.queue_s3_prefix,
+            name=args.queue_s3_name,
+            diagnostics=args.queue_s3_diagnostics,
+            **options,
         )
     if args.cache_s3_bucket:
         sources["cache_s3"] = S3Cache(
             args.cache_s3_bucket,
             prefix=args.cache_s3_prefix,
+            searchable_keys=args.cache_s3_searchable_keys,
             max_age=args.cache_s3_max_age,
             max_size=args.cache_s3_max_size,
             max_entries=args.cache_s3_max_entries,
@@ -301,6 +306,16 @@ def _build_parser() -> argparse.ArgumentParser:
         parser.add_argument(f"--{module}-s3-bucket", help=f"S3 {module} backend (alpha)")
         parser.add_argument(f"--{module}-s3-prefix", default=f"firm-{module}")
     parser.add_argument("--queue-s3-name", default="default")
+    parser.add_argument(
+        "--queue-s3-diagnostics",
+        action="store_true",
+        help="Expose stored arguments, errors and results on job detail pages",
+    )
+    parser.add_argument(
+        "--cache-s3-searchable-keys",
+        action="store_true",
+        help="Allow viewing and searching opt-in stored cache names",
+    )
     parser.add_argument(
         "--cache-s3-max-age",
         type=float,

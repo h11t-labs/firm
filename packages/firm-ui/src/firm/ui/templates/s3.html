@@ -20,6 +20,7 @@
 {% endif %}
 {% if kind == "cache" %}
 <form method="get" action="{{ urls.prefix }}/s3/cache">
+{% if searchable_keys %}<label>Key pattern <input name="pattern" placeholder="user:123:*" value="{{ filters.get('pattern','') }}"></label>{% endif %}
 <label>Key hash prefix <input name="hash" value="{{ filters.get('hash','') }}"></label>
 {% for field,choices in [("size",cache_sizes),("age",cache_ages)] %}
 <label>{{ field | title }} <select name="{{ field }}"><option value="">All</option>{% for k,item in choices.items() %}<option value="{{ k }}"{% if filters.get(field) == k %} selected{% endif %}>{{ item[0] }}</option>{% endfor %}</select></label>
@@ -70,7 +71,7 @@
 {% for column in rows[0] %}<th>{{ column | replace("_"," ") | title }}</th>{% endfor %}
 {% if kind == "queue" %}<th>Actions</th>{% endif %}</tr>
 {% for row in rows %}<tr>
-{% for column,value in row.items() %}<td class="mono">{% if column == "topic" %}<a title="{{ value }}" href="{{ urls.prefix }}/s3/channels?topic={{ value }}">{{ value[:16] }}…</a>{% elif column == "key" %}<span title="{{ value }}">{{ value[:16] }}…</span>{% elif column in ("due","last_at","created") %}{{ value[:19] | replace("T"," ") }}{% else %}{{ value }}{% endif %}</td>{% endfor %}
+{% for column,value in row.items() %}<td class="mono">{% if column == "id" and kind == "queue" %}<a href="{{ urls.prefix }}/s3/queue/{{ value }}">{{ value }}</a>{% elif column == "topic" %}<a title="{{ value }}" href="{{ urls.prefix }}/s3/channels?topic={{ value }}">{{ value[:16] }}…</a>{% elif column == "key" %}<span title="{{ value }}">{{ value[:16] }}…</span>{% elif column in ("due","last_at","created") %}{{ value[:19] | replace("T"," ") }}{% else %}{{ value }}{% endif %}</td>{% endfor %}
 {% if kind == "queue" %}<td>{% if row.state == "failed" %}
 {% if selected_state == "failed" %}<input form="s3-bulk" type="checkbox" name="id" value="{{ row.id }}" aria-label="Select job {{ row.id }}">{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/retry"><button>Retry</button></form>
