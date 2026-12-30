@@ -289,3 +289,19 @@ def test_claim_shard_preserves_priority_and_steals():
     assert next(iter(queue.workers().values()))["affinity"] == "1/2"
     worker._heartbeat.on_stop()
     assert not queue.workers()
+
+
+def test_queue_index_refresh_only_reads_changed_pages():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    work = job()(lambda i: i)
+    for start in range(0, 513, 128):
+        queue.enqueue_many([(work, (i,), {}) for i in range(start, min(start + 128, 513))])
+    assert queue.refresh_claim_index() == 4
+    with client.measure("queue_index_unchanged"):
+        assert S3Queue("b", client=client).refresh_claim_index() == 4
+        assert client.count["GET"] == 1 and client.count["PUT"] == 0
+    queue.enqueue(work, 513)
+    with client.measure("queue_index_one_change"):
+        assert S3Queue("b", client=client).refresh_claim_index() == 4
+        assert client.count["GET"] == 2 and client.count["PUT"] == 1

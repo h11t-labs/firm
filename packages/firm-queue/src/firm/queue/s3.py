@@ -142,26 +142,42 @@ class S3Queue(Publications, Groups):
 
     def refresh_claim_index(self) -> int:
         """Snapshot priority floors for cold readers. Page zero has no LIST tag."""
+
+        def publish(doc: Document) -> tuple[bool, Document]:
+            previous = doc.get("bounds")
+            bounds = self._priority_bounds(previous if isinstance(previous, dict) else {})
+            doc["bounds"] = bounds
+            return previous != bounds, bounds
+
+        bounds = self._change(self._index_key, publish)
+        self._bounds = bounds
+        return len(bounds)
+
+    def _priority_bounds(self, previous: Document) -> Document:
         bounds: Document = {}
-        for key, _ in self._pages(self.key)[1:]:
-            page, tag = self._read(key)
-            # Include leased and scheduled jobs so time alone cannot lower this floor.
-            priorities = (
-                row["priority"]
-                for row in page.get("jobs", {}).values()
-                if not row["failed"] and "result" not in row
-            )
-            bounds[str(self._number(key))] = [tag, min(priorities, default=None)]
+        for key, listed_tag in self._pages(self.key)[1:]:
+            number = str(self._number(key))
+            hint = previous.get(number)
+            if (
+                listed_tag
+                and isinstance(hint, list)
+                and len(hint) == 2
+                and hint[0] == listed_tag
+                and (hint[1] is None or type(hint[1]) is int)
+            ):
+                bounds[number] = hint
+            else:
+                page, tag = self._read(key)
+                # Include leased and scheduled jobs so time alone cannot lower this floor.
+                priorities = (
+                    row["priority"]
+                    for row in page.get("jobs", {}).values()
+                    if not row["failed"] and "result" not in row
+                )
+                bounds[number] = [tag, min(priorities, default=None)]
             if len(bounds) == 65536:
                 break
-
-        def publish(doc: Document) -> tuple[bool, int]:
-            doc["bounds"] = bounds
-            return True, len(bounds)
-
-        count = self._change(self._index_key, publish)
-        self._bounds = bounds
-        return count
+        return bounds
 
     def _load_bounds(self) -> Document:
         try:
