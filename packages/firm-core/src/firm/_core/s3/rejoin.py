@@ -36,7 +36,7 @@ def _latest(client: Any, bucket: str, prefix: str) -> Snapshot:
 
 
 def differences(client: Any, bucket: str, prefix: str, expected: Snapshot) -> set[str]:
-    """Independently verify LIST and unpinned GET, including deleted keys."""
+    """Verify LIST, unpinned GET and current versions, including delete markers."""
     pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
     listed = {item["Key"] for page in pages for item in page.get("Contents", [])}
     live = {k for k, (_, field) in expected.items() if field == "Versions"}
@@ -55,6 +55,9 @@ def differences(client: Any, bucket: str, prefix: str, expected: Snapshot) -> se
                 pass
         if field != "Versions" or result.get("VersionId") != version:
             stale.add(key)
+    # A missing key and an unreplicated delete marker both produce a 404.
+    current = _latest(client, bucket, prefix)
+    stale.update(k for k in current.keys() | expected.keys() if current.get(k) != expected.get(k))
     return stale
 
 
@@ -68,11 +71,6 @@ def wait_ready(
     clean = 0
     while True:
         stale = differences(client, bucket, prefix, expected)
-        # A missing key and an unreplicated delete marker both produce a 404.
-        current = _latest(client, bucket, prefix)
-        stale.update(
-            k for k in current.keys() | expected.keys() if current.get(k) != expected.get(k)
-        )
         elapsed = time.monotonic() - start
         if elapsed >= timeout:
             raise TimeoutError(f"rejoin failed after {elapsed:.2f}s with {len(stale)} stale keys")

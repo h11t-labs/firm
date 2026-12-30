@@ -63,3 +63,19 @@ def test_rejoin_requires_two_consecutive_matching_delete_markers(monkeypatch):
     monkeypatch.setattr("firm._core.s3.rejoin.time.sleep", lambda _: None)
     wait_ready(client, "b", "", {"gone": ["v2", "DeleteMarkers"]})
     assert client.get_object.call_count == 6
+
+
+def test_survivor_detects_missing_and_unexpected_tombstones():
+    client = Mock()
+    listing, versions = Mock(), Mock()
+    client.get_paginator.side_effect = {
+        "list_object_versions": versions,
+        "list_objects_v2": listing,
+    }.__getitem__
+    listing.paginate.return_value = []
+    client.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+    versions.paginate.return_value = [
+        {"DeleteMarkers": [{"Key": "other", "VersionId": "v1", "IsLatest": True}]}
+    ]
+    expected = {"gone": ["v2", "DeleteMarkers"]}
+    assert differences(client, "b", "", expected) == {"gone", "other"}
