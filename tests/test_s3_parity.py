@@ -508,3 +508,53 @@ def test_slow_publication_does_not_discard_accepted_job() -> None:
         assert a.claim() is None
         assert b.clear() == 1
         assert a.claim().id == 1
+
+
+def test_clear_reranks_due_jobs_when_another_worker_claims() -> None:
+    client = MemoryS3()
+    queue, worker = S3Queue("b", client=client), S3Queue("b", client=client)
+    task = job(concurrency={"to": 2})(lambda: None)
+    due = now_utc() + timedelta(hours=1)
+    ids = [queue.enqueue_at(due, task) for _ in range(3)]
+    swap = queue.store.swap
+    claimed = []
+
+    def race(key: str, data: bytes, *, etag: str | None) -> bool:
+        if key == queue.key and not claimed:
+            claimed.append(worker.claim())
+        return swap(key, data, etag=etag)
+
+    with (
+        patch("firm.queue.s3.now_utc", return_value=due),
+        patch("firm.queue.s3_groups.now_utc", return_value=due),
+        patch.object(queue.store, "swap", race),
+    ):
+        assert queue.clear() == 1
+        assert claimed[0].id == ids[0]
+        assert queue.job_detail(ids[1]) is None
+        assert queue.claim().id == ids[2]
+
+
+def test_clear_rechecks_priority_after_late_scheduled_publication() -> None:
+    client = MemoryS3()
+    queue, publisher = S3Queue("b", client=client), S3Queue("b", client=client)
+    spec = {"group": "shared", "to": 1}
+    normal = job(priority=5, concurrency=spec)(lambda: None)
+    urgent = job(priority=1, concurrency=spec)(lambda: None)
+    due = now_utc() + timedelta(hours=1)
+    original = queue.enqueue_at(due, normal)
+    swap = queue.store.swap
+    published = []
+
+    def race(key: str, data: bytes, *, etag: str | None) -> bool:
+        if key == queue.key and not published:
+            # The publisher admitted scheduled work before the cutoff, but its
+            # page only became visible during the first conditional delete.
+            published.append(publisher.enqueue_at(due, urgent))
+            assert publisher.job_detail(original)["state"] == "blocked"
+        return swap(key, data, etag=etag)
+
+    with patch("firm.queue.s3.now_utc", return_value=due), patch.object(queue.store, "swap", race):
+        assert queue.clear() == 0
+        assert queue.claim().id == published[0]
+        assert queue.job_detail(original)["state"] == "blocked"

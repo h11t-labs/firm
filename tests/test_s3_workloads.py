@@ -382,3 +382,47 @@ def test_channel_time_bounds_use_utc_instants():
     offset = (stamp + timedelta(hours=1)).isoformat() + "+01:00"
     assert channel.message_page(topic, since=offset)["rows"]
     assert not channel.message_page(topic, until=offset)["rows"]
+
+
+def test_claim_checks_only_competitive_groups():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"to": 1, "key": lambda i: i})(lambda i: None)
+    for start in range(0, 1024, 128):
+        queue.enqueue_many([(task, (i,), {}) for i in range(start, start + 128)])
+    client.count.clear()
+    assert queue.claim().id == 1
+    assert client.count["GET"] <= 14
+    assert queue.claim(shard=1, shards=2).id == 129
+
+
+def test_clear_reuses_due_ranks_across_pages():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"to": 1, "key": lambda i: i})(lambda i: None)
+    due = now_utc() + timedelta(hours=1)
+    for start in range(0, 1024, 128):
+        queue._publish([(task, (i,), {}) for i in range(start, start + 128)], due)
+    with patch("firm.queue.s3.now_utc", return_value=due):
+        client.count.clear()
+        assert queue.job_detail(1)["state"] == "ready"
+        assert client.count["GET"] <= 10
+        client.count.clear()
+        assert queue.clear() == 1024
+        assert client.count["LIST"] == 2
+        assert client.count["GET"] <= 2 * 1024 + 3 * 8
+
+
+def test_expired_groups_share_publication_scan_only_within_one_view():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"duration": 2, "key": lambda i: i})(lambda i: None)
+    for start in (0, 128):
+        queue.enqueue_many([(task, (i,), {}) for i in range(start, start + 128)])
+    later = now_utc() + timedelta(seconds=30)
+    with patch("firm.queue.s3.now_utc", return_value=later):
+        for _ in range(2):
+            client.count.clear()
+            assert queue.size() == 256
+            assert client.count["LIST"] == 2
+            assert client.count["GET"] == 260

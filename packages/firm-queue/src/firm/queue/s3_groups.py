@@ -22,12 +22,15 @@ class Groups(Paged):
             if "reservation" in row and not row["failed"] and "result" not in row
         }
 
-    def _promote(self, doc: Document, now: datetime) -> dict[str, str]:
+    def _promote(
+        self, doc: Document, now: datetime, *, published: dict[str, set[str]] | None = None
+    ) -> dict[str, str]:
         """Hand free capacity to pending reservations by priority then insertion order."""
         waiting = doc.setdefault("waiting", {})
         owners = doc.setdefault("owners", {})
         tickets = doc.setdefault("tickets", {})
-        published: dict[str, set[str]] = {}
+        if published is None:
+            published = {}
         stamp = now.isoformat()
         # A publisher can die after reserving but before writing its page.
         # Give both waiting and ready reservations a bounded provisional life.
@@ -141,12 +144,29 @@ class AdmissionView:
         self.now = now
         self.claiming = claiming
         self.owners: dict[str, dict[str, str]] = {}
-        self.ranks: dict[str, int] | None = None
+        # Share expiry reconciliation only within this read pass. Permit
+        # writes and page retries must independently check publication.
+        self.published: dict[str, set[str]] = {}
+        self.revisions: dict[str, str] = {}
+        self.previous: AdmissionView | None = None
+        self.ranks: dict[str, int] = {}
+        self.pending: dict[str, list[tuple[int, int, str, str]]] | None = None
+
+    def recheck(self, page: str, doc: Document) -> AdmissionView:
+        """Only reuse ranks for the exact page revision that supplied them."""
+        current = AdmissionView(self.queue, self.now)
+        # A late scheduled publication can change priority without a permit
+        # write. A CAS retry must rank that new page before removing anything.
+        if page in self.revisions and self.revisions[page] == doc.get("revision"):
+            current.previous = self
+        return current
 
     def _owners(self, group: str) -> dict[str, str]:
         if group not in self.owners:
             doc = self.queue._read(self.queue.store.prefix + "groups/v1/" + group)[0]
-            self.owners[group] = self.queue._promote(doc, now_utc() if self.claiming else self.now)
+            self.owners[group] = self.queue._promote(
+                doc, now_utc() if self.claiming else self.now, published=self.published
+            )
         return self.owners[group]
 
     def eligible(self, row: Document) -> bool:
@@ -158,14 +178,26 @@ class AdmissionView:
             return free > 0
         # A claim selects one winner itself. Read-only views and clear must
         # project each free slot only once, independently of page/filter order.
-        if self.ranks is None:
-            self.ranks = self._due_ranks()
+        group = row["group"]
+        # A concurrent claim consumes a slot and removes a contender. Counting
+        # it in the old ranking as well would spare a still-ready job.
+        if self.previous is not None and owners == self.previous.owners.get(group):
+            return self.previous.ranks.get(row["payload"], free) < free
+        if self.pending is None:
+            self.pending = self._due_jobs()
+        if group in self.pending:
+            ordered = sorted(self.pending.pop(group))
+            unreserved = (key for _, _, key, token in ordered if token not in owners)
+            self.ranks.update((key, rank) for rank, key in enumerate(unreserved))
         return self.ranks.get(row["payload"], free) < free
 
-    def _due_ranks(self) -> dict[str, int]:
-        pending: dict[str, list[tuple[int, int, str]]] = {}
+    def _due_jobs(self) -> dict[str, list[tuple[int, int, str, str]]]:
+        pending: dict[str, list[tuple[int, int, str, str]]] = {}
         for page, _ in self.queue._pages(self.queue.key):
-            for ident, row in self.queue._read(page)[0].get("jobs", {}).items():
+            doc = self.queue._read(page)[0]
+            if "revision" in doc:
+                self.revisions[page] = doc["revision"]
+            for ident, row in doc.get("jobs", {}).items():
                 group = row.get("group")
                 if (
                     not group
@@ -173,12 +205,9 @@ class AdmissionView:
                     or row["failed"]
                     or "result" in row
                     or datetime.fromisoformat(row["due"]) > self.now
-                    or row.get("reservation") in self._owners(group)
                 ):
                     continue
-                pending.setdefault(group, []).append((row["priority"], int(ident), row["payload"]))
-        return {
-            payload: rank
-            for rows in pending.values()
-            for rank, (_, _, payload) in enumerate(sorted(rows))
-        }
+                pending.setdefault(group, []).append(
+                    (row["priority"], int(ident), row["payload"], row.get("reservation", ""))
+                )
+        return pending

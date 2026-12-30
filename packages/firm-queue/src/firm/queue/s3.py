@@ -246,15 +246,23 @@ class S3Queue(Publications):
                         due = datetime.fromisoformat(row["due"])
                         if due > now:
                             future.append(due)
-                        elif row.get("group") and row["conflict"] == "block":
-                            # Another page or queue can release a permit without
-                            # changing this page's ETag. Recheck on the next poll.
-                            future.append(now)
-                            if view.eligible(row):
-                                ready.append((row["priority"], int(ident)))
                         else:
                             ready.append((row["priority"], int(ident)))
-                    candidates[key] = (current, min(ready, default=None), min(future, default=None))
+                    # Resolve permits in priority order, only until a page can
+                    # improve the current winner. Group state can change without
+                    # a new page ETag, so never reuse a permit-dependent result.
+                    winner = None
+                    for priority, job_id in sorted(ready):
+                        row = page["jobs"][str(job_id)]
+                        if row.get("group") and row["conflict"] == "block":
+                            future.append(now)
+                            if best is not None and best[0] <= priority:
+                                break
+                            if not view.eligible(row):
+                                continue
+                        winner = (priority, job_id)
+                        break
+                    candidates[key] = (current, winner, min(future, default=None))
                 candidate = candidates[key][1]
                 if candidate is not None and (best is None or candidate[0] < best[0]):
                     best = candidate
@@ -554,9 +562,11 @@ class S3Queue(Publications):
         removed = 0
         for key, ids in selected.items():
 
-            def remove(doc: Document, candidates: set[str] = ids) -> tuple[bool, list[Document]]:
+            def remove(
+                doc: Document, candidates: set[str] = ids, page: str = key
+            ) -> tuple[bool, list[Document]]:
                 jobs = doc.get("jobs", {})
-                current = AdmissionView(self, cutoff)
+                current = view.recheck(page, doc)
                 victims = [
                     k
                     for k, row in jobs.items()
