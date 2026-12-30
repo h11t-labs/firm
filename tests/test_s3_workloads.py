@@ -296,7 +296,7 @@ def test_claim_shard_preserves_priority_and_steals():
     assert not queue.workers()
 
 
-def test_queue_index_refresh_only_reads_changed_pages():
+def test_queue_index_refresh_only_reads_changed_pages() -> None:
     client = Meter()
     queue = S3Queue("b", client=client)
     work = job()(lambda i: i)
@@ -312,7 +312,7 @@ def test_queue_index_refresh_only_reads_changed_pages():
         assert client.count["GET"] == 2 and client.count["PUT"] == 1
 
 
-def test_expiry_scan_reuses_only_current_metadata():
+def test_expiry_scan_reuses_only_current_metadata() -> None:
     client = Meter()
     cache = S3Cache("b", client=client)
     cache.set_multi({"a": 1, "b": 2})
@@ -328,7 +328,7 @@ def test_expiry_scan_reuses_only_current_metadata():
         assert cache.expiry.run_once() == 2
 
 
-def test_channel_batch_single_publication():
+def test_channel_batch_single_publication() -> None:
     client = Meter()
     bus = S3Channel("b", client=client)
     with client.measure("channel_batch"):

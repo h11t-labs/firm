@@ -71,7 +71,7 @@ class S3Expiry(InterruptiblePoller):
             entry = previous.get(path)
             if not listed_tag or not entry or entry[0] != listed_tag:
                 if write:
-                    doc, tag = self.cache._read(path)
+                    doc, tag = self.cache._maintenance_entry(path)
                 else:
                     doc, tag = self.cache._read_metadata(path)
                 if tag is None or not doc:

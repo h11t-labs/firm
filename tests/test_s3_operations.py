@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from firm._core.clock import now_utc
 from firm._core.s3.objects import ObjectConflict
 from firm.queue import S3Queue, job
+from firm.queue.s3 import Claim
 from firm.queue.scheduler import RecurringTask
 from firm.ui import build_dashboard
 from firm.ui.app import DashboardApp, UIRequest
@@ -504,18 +506,18 @@ def test_stop_skips_waiting_claims():
     assert q.size() == 1
 
 
-def test_selectors_priority_pause_and_order():
+def test_selectors_priority_pause_and_order() -> None:
     from firm.queue import S3Worker
     from firm.queue.cli import _selected
 
     seen = []
 
     @job(queue="reports-z", priority=-10)
-    def urgent():
+    def urgent() -> None:
         seen.append("urgent")
 
     @job(queue="reports-a")
-    def normal():
+    def normal() -> None:
         seen.append("normal")
 
     q = S3Queue("b", client=MemoryS3())
@@ -533,7 +535,7 @@ def test_selectors_priority_pause_and_order():
     assert seen == ["normal", "urgent", "normal"]
 
 
-def test_s3_filtered_actions_are_state_guarded():
+def test_s3_filtered_actions_are_state_guarded() -> None:
     q = S3Queue("b", client=MemoryS3())
     work = job()(lambda n: n)
     q.enqueue_many([(work, ("private",), {})] * 3)
@@ -564,7 +566,7 @@ def test_s3_filtered_actions_are_state_guarded():
     assert q.job_detail(1) is None
 
 
-def test_background_refresh_and_worker_presence():
+def test_background_refresh_and_worker_presence() -> None:
     from threading import Event
 
     q = S3Queue("b", client=MemoryS3())
@@ -581,7 +583,7 @@ def test_background_refresh_and_worker_presence():
     assert not q.workers()
 
 
-def test_job_discard_loses_to_concurrent_claim():
+def test_job_discard_loses_to_concurrent_claim() -> None:
     client = MemoryS3()
     q = S3Queue("b", client=client)
     other = S3Queue("b", client=client)
@@ -589,7 +591,7 @@ def test_job_discard_loses_to_concurrent_claim():
     swap = q.store.swap
     claimed = []
 
-    def race(*args, **kwargs):
+    def race(*args: Any, **kwargs: Any) -> bool:
         claimed.append(other.claim())
         return swap(*args, **kwargs)
 
@@ -598,7 +600,7 @@ def test_job_discard_loses_to_concurrent_claim():
     other.acknowledge(claimed[0])
 
 
-def test_s3_filtered_cache_and_topic_history():
+def test_s3_filtered_cache_and_topic_history() -> None:
     from firm.cache import S3Cache
     from firm.channel import S3Channel
 
@@ -623,7 +625,7 @@ def test_s3_filtered_cache_and_topic_history():
     assert app.handle(UIRequest("GET", "/s3/channels", query="topic=../")).status == 400
 
 
-def test_s3_queue_totals_group_failures():
+def test_s3_queue_totals_group_failures() -> None:
     q = S3Queue("b", client=MemoryS3())
     task = job()(lambda: None)
     q.enqueue(task)
@@ -634,7 +636,7 @@ def test_s3_queue_totals_group_failures():
     assert q.overview()["top"] == [{"job": task.class_name, "jobs": 1}]
 
 
-def test_global_worker_rechecks_priority_after_lost_claim():
+def test_global_worker_rechecks_priority_after_lost_claim() -> None:
     from firm.queue import S3Worker
 
     seen = []
@@ -643,15 +645,15 @@ def test_global_worker_rechecks_priority_after_lost_claim():
     b = S3Queue("b", name="other", client=client)
 
     @job(priority=0)
-    def first():
+    def first() -> None:
         seen.append(0)
 
     @job(queue="other", priority=1)
-    def second():
+    def second() -> None:
         seen.append(1)
 
     @job(priority=2)
-    def third():
+    def third() -> None:
         seen.append(2)
 
     a.enqueue(first)
@@ -660,7 +662,7 @@ def test_global_worker_rechecks_priority_after_lost_claim():
     worker = S3Worker(a, b, global_priority=True)
     take = a._take
 
-    def race(ident, blocked):
+    def race(ident: int, blocked: set[str]) -> tuple[Claim | None, bool]:
         assert S3Queue("b", client=client).run_once()
         return take(ident, blocked)
 

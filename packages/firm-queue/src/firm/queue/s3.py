@@ -279,6 +279,10 @@ class S3Queue(Publications):
                 if "duration" in row
                 else self.lease
             )
+            # Discard applies only at first admission. An expired lease must
+            # remain recoverable even if a waiter took the released group slot.
+            if row.get("group") and (row["owner"] or row["attempt"] or row.get("reservation")):
+                row["conflict"] = "block"
             row.update(owner=token, due=(now + lease).isoformat())
             return True, (token, row)
 
@@ -523,29 +527,39 @@ class S3Queue(Publications):
         """Remove ready jobs only. A concurrent claim invalidates the page CAS."""
         cutoff = now_utc()
 
-        def remove(doc: Document) -> tuple[bool, list[Document]]:
-            jobs = doc.get("jobs", {})
-            victims = [
-                k for k, r in jobs.items() if self._state(r, cutoff) == "ready" and not r["owner"]
-            ]
-            payloads = [jobs.pop(k) for k in victims]
-            if victims:
-                self._retire_if_empty(doc, "jobs")
-            return bool(victims), payloads
+        # Expired reservations are reconciled against published pages. Freeze
+        # the selection before deleting any page, then recheck under each CAS.
+        selected: dict[str, set[str]] = {}
+        for key, _ in self._pages(self.key):
+            jobs = self._read(key)[0].get("jobs", {})
+            ids = {
+                k
+                for k, row in jobs.items()
+                if not row["owner"] and self._state(row, cutoff) == "ready"
+            }
+            if ids:
+                selected[key] = ids
 
         removed = 0
-        reservations = []
-        try:
-            for key, _ in self._pages(self.key):
-                victims = self._change(key, remove)
-                reservations.extend(row for row in victims if row.get("reservation"))
-                for row in victims:
-                    self._cleanup(row["payload"])
-                    removed += 1
-        finally:
-            # Do not cascade into newly promoted jobs on a later page.
-            for row in reservations:
-                self._unreserve(row)
+        for key, ids in selected.items():
+
+            def remove(doc: Document, candidates: set[str] = ids) -> tuple[bool, list[Document]]:
+                jobs = doc.get("jobs", {})
+                victims = [
+                    k
+                    for k, row in jobs.items()
+                    if k in candidates and not row["owner"] and self._state(row, cutoff) == "ready"
+                ]
+                payloads = [jobs.pop(k) for k in victims]
+                if victims:
+                    self._retire_if_empty(doc, "jobs")
+                return bool(victims), payloads
+
+            victims = self._change(key, remove)
+            self._rollback_reservations(victims)
+            for row in victims:
+                self._cleanup(row["payload"])
+                removed += 1
         return removed
 
     def clear_finished(self, older_than: timedelta | None = None, batch_size: int = 500) -> int:
@@ -715,30 +729,49 @@ class S3Queue(Publications):
             if row["failed"]
         }
 
-    def retry(self, ident: int) -> bool:
-        def resolve(doc: Document) -> tuple[bool, bool]:
-            row = doc.get("jobs", {}).get(str(ident))
-            if not row or not row["failed"]:
-                return False, False
-            row.pop("error_type", None)
-            row.pop("error_message", None)
-            row.update(due=now_utc().isoformat(), failed=False, attempt=0)
-            return True, True
+    def _retry_page(self, key: str, only: str | None = None) -> int:
+        """Reserve before publishing retries. A losing CAS releases only our tokens."""
+        for _ in range(32):
+            doc, tag = self._read(key)
+            rows = [
+                row
+                for ident, row in doc.get("jobs", {}).items()
+                if row["failed"] and (only is None or ident == only)
+            ]
+            if not rows:
+                return 0
+            prepared: list[Document] = []
+            try:
+                for row in rows:
+                    for field in ("error_type", "error_message", "reservation"):
+                        row.pop(field, None)
+                    row.update(due=now_utc().isoformat(), failed=False, attempt=0)
+                    if row.get("group"):
+                        # Explicit retries wait for capacity even for discard-on-enqueue jobs.
+                        row["conflict"] = "block"
+                        prepared.append(row)
+                        self._reserve(row)
+                doc["revision"] = uuid4().hex
+                data = encode(doc)
+            except Exception:
+                self._rollback_reservations(prepared)
+                raise
+            # A timeout here may mean success. Expiring reservations reconcile
+            # against the durable page if the caller never learns the outcome.
+            if self.store.swap(key, data, etag=tag):
+                return len(rows)
+            saved = self.store.read_tagged(key)
+            if saved and saved[0] == data:
+                return len(rows)
+            self._rollback_reservations(prepared)
+        raise ObjectConflict("S3 retry page remained busy")
 
-        return self._change(self._job_page(ident), resolve)
+    def retry(self, ident: int) -> bool:
+        return bool(self._retry_page(self._job_page(ident), str(ident)))
 
     def retry_all(self) -> int:
-        """Reset failed jobs per page, leaving active leases and completed jobs alone."""
-
-        def edit(doc: Document) -> tuple[bool, int]:
-            rows = [r for r in doc.get("jobs", {}).values() if r["failed"]]
-            for row in rows:
-                row.pop("error_type", None)
-                row.pop("error_message", None)
-                row.update(due=now_utc().isoformat(), failed=False, attempt=0)
-            return bool(rows), len(rows)
-
-        return sum(self._change(key, edit) for key, _ in self._pages(self.key))
+        """Re-admit failed jobs per page, leaving active leases and results alone."""
+        return sum(self._retry_page(key) for key, _ in self._pages(self.key))
 
     def discard(self, ident: int) -> bool:
         return self.discard_job(ident, state="failed")

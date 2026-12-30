@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from sqlalchemy import Connection
 
 import firm.channel.messages as messages_mod
 from firm import channel as channel_pkg
@@ -314,7 +315,9 @@ def test_ordered_batch_crosses_page_boundary(bus: Channel | S3Channel, wait_for:
 
 
 @pytest.mark.parametrize("active", [False, True])
-def test_subscribe_during_interleaved_batch(channel, backend, monkeypatch, active):
+def test_subscribe_during_interleaved_batch(
+    channel: Channel, backend: str, monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
     """A lower uncommitted id belongs to the same batch as the following higher id."""
     from firm.channel.channel import Listener
 
@@ -329,7 +332,7 @@ def test_subscribe_during_interleaved_batch(channel, backend, monkeypatch, activ
         from firm.channel.keys import channel_hash
         from firm.channel.schema import messages
 
-        def write(ident, payload):
+        def write(ident: int, payload: bytes) -> None:
             with channel.engine.begin() as conn:
                 conn.execute(
                     insert(messages).values(
@@ -347,7 +350,7 @@ def test_subscribe_during_interleaved_batch(channel, backend, monkeypatch, activ
     else:
         original = messages_mod.insert_message
 
-        def interleave(conn, name, data):
+        def interleave(conn: Connection, name: bytes, data: bytes) -> None:
             original(conn, name, data)
             if data == b"a":
                 channel.broadcast("room", b"old")

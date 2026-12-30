@@ -195,7 +195,7 @@ def test_quiet_channel_uses_one_get_per_topic():
         assert client.request_count - before == 10
 
 
-def test_quiet_channel_revalidates_tail_without_downloading_payload():
+def test_quiet_channel_revalidates_tail_without_downloading_payload() -> None:
     client = MemoryS3()
     seen = []
     with (

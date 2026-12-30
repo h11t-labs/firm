@@ -2,10 +2,13 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from firm._core.clock import now_utc
 from firm._core.s3.objects import ObjectConflict
 from firm.cache import S3Cache
 from firm.queue import S3Queue, S3Worker, job
@@ -16,7 +19,7 @@ from tests.audit.conftest import MemoryS3
 
 
 @pytest.mark.parametrize("delete", [False, True])
-def test_interrupted_batch_is_invisible_to_readers(delete):
+def test_interrupted_batch_is_invisible_to_readers(delete: bool) -> None:
     client = MemoryS3()
     writer = S3Cache("b", client=client)
     reader = S3Cache("b", client=client, local_cache_bytes=8192)
@@ -25,7 +28,7 @@ def test_interrupted_batch_is_invisible_to_readers(delete):
     original = client.put_object
     staged = 0
 
-    def interrupt(**kwargs):
+    def interrupt(**kwargs: Any) -> Any:
         nonlocal staged
         if "transaction" in json.loads(kwargs["Body"]):
             staged += 1
@@ -43,14 +46,14 @@ def test_interrupted_batch_is_invisible_to_readers(delete):
     assert reader.summary()["entries"] == 2
 
 
-def test_concurrent_writer_fences_batch():
+def test_concurrent_writer_fences_batch() -> None:
     client = MemoryS3()
     a, b = S3Cache("b", client=client), S3Cache("b", client=client)
     a.set_multi({"a": 1, "b": 2})
     first = min("ab", key=a._key)
     original = a.store.swap
 
-    def race(key, data, *, etag):
+    def race(key: str, data: bytes, *, etag: str | None) -> bool:
         result = original(key, data, etag=etag)
         if key == a._key(first) and "transaction" in json.loads(data):
             b.set(first, 99)
@@ -61,13 +64,13 @@ def test_concurrent_writer_fences_batch():
     assert b.get_multi(["a", "b"]) == {"a": 1, "b": 2, first: 99}
 
 
-def test_commit_response_lost_and_compaction_interrupted():
+def test_commit_response_lost_and_compaction_interrupted() -> None:
     client = MemoryS3()
     errors = []
     a = S3Cache("b", client=client, on_error=errors.append)
     original = client.put_object
 
-    def fault(**kwargs):
+    def fault(**kwargs: Any) -> Any:
         doc = json.loads(kwargs["Body"])
         if doc.get("state") == "commit":
             original(**kwargs)
@@ -84,7 +87,7 @@ def test_commit_response_lost_and_compaction_interrupted():
     assert reader.increment("a") == 2 and reader.delete("b")
 
 
-def test_cache_names_opt_in_and_filtered_pagination():
+def test_cache_names_opt_in_and_filtered_pagination() -> None:
     client = MemoryS3()
     cache = S3Cache("b", client=client, searchable_keys=True)
     cache.set_multi({"user:123:a": 1, "user:123:b": 2, "other": 3})
@@ -100,7 +103,7 @@ def test_cache_names_opt_in_and_filtered_pagination():
     assert b"user:123:a" in body and b"user:123:b" in body and b">other<" not in body
 
 
-def test_queue_details_explicit_only():
+def test_queue_details_explicit_only() -> None:
     client = MemoryS3()
     q = S3Queue("b", client=client, diagnostics=True)
     q.enqueue(job()(lambda x: x), "<secret>")
@@ -115,12 +118,12 @@ def test_queue_details_explicit_only():
         assert (b"&lt;secret&gt;" in view.body) == queue.diagnostics
 
 
-def test_concurrent_admission_across_queues_and_discard():
+def test_concurrent_admission_across_queues_and_discard() -> None:
     client = MemoryS3()
     spec = {"group": "shared", "on_conflict": "discard", "to": 2}
     queues = [S3Queue("b", client=client, name=f"mail-{i}") for i in range(8)]
 
-    def send(q):
+    def send(q: S3Queue) -> int | None:
         return q.enqueue(job(queue=q.name, concurrency=spec)(lambda: None))
 
     with ThreadPoolExecutor(8) as pool:
@@ -133,24 +136,24 @@ def test_concurrent_admission_across_queues_and_discard():
         assert len(_selected(winner, "mail-*", False)) == 8
 
 
-def test_global_priority_rechecks_competing_queue():
+def test_global_priority_rechecks_competing_queue() -> None:
     client = MemoryS3()
     a = S3Queue("b", client=client, name="a")
     b = S3Queue("b", client=client, name="b")
     seen = []
 
     @job(queue="a", priority=-1)
-    def urgent():
+    def urgent() -> None:
         seen.append("urgent")
 
     @job(queue="b")
-    def normal():
+    def normal() -> None:
         seen.append("normal")
 
     b.enqueue(normal)
     poll = b._next_rank
 
-    def race(*args):
+    def race(*args: Any) -> tuple[int, bool, str, int] | None:
         if not a.size():
             a.enqueue(urgent)
         return poll(*args)
@@ -161,7 +164,7 @@ def test_global_priority_rechecks_competing_queue():
 
 
 @pytest.mark.backend_contract
-def test_live_s3_discovery_and_cache_batches(live_s3):
+def test_live_s3_discovery_and_cache_batches(live_s3: tuple[Any, str, str]) -> None:
     client, bucket, prefix = live_s3
     cache = S3Cache(bucket, client=client, prefix=prefix, searchable_keys=True)
     reader = S3Cache(bucket, client=client, prefix=prefix, searchable_keys=True)
@@ -181,7 +184,7 @@ def test_live_s3_discovery_and_cache_batches(live_s3):
     assert any(item.name == "mail-a" and item.diagnostics for item in selected)
 
 
-def test_get_multi_retries_when_commit_splits_read():
+def test_get_multi_retries_when_commit_splits_read() -> None:
     client = MemoryS3()
     cache = S3Cache("b", client=client)
     cache.set_multi({"a": 1, "b": 2})
@@ -190,7 +193,7 @@ def test_get_multi_retries_when_commit_splits_read():
 
     changed = False
 
-    def race(path):
+    def race(path: str) -> dict[str, Any]:
         nonlocal changed
         value = read(path)
         if not changed:
@@ -202,7 +205,7 @@ def test_get_multi_retries_when_commit_splits_read():
         assert cache.get_multi(updated) == updated
 
 
-def test_staging_failure_releases_reservation_before_retry():
+def test_staging_failure_releases_reservation_before_retry() -> None:
     q = S3Queue("b", client=MemoryS3())
     task = job(concurrency={"to": 1, "on_conflict": "discard"})(lambda: None)
     q.register_queue()
@@ -214,12 +217,12 @@ def test_staging_failure_releases_reservation_before_retry():
     assert q.enqueue(task) == 1
 
 
-def test_lost_publication_response_retains_reservation():
+def test_lost_publication_response_retains_reservation() -> None:
     q = S3Queue("b", client=MemoryS3())
     task = job(concurrency={"to": 1, "on_conflict": "discard"})(lambda: None)
     swap = q.store.swap
 
-    def lost(key, data, *, etag):
+    def lost(key: str, data: bytes, *, etag: str | None) -> bool:
         result = swap(key, data, etag=etag)
         if key == q.key:
             raise TimeoutError("lost confirmation")
@@ -231,10 +234,7 @@ def test_lost_publication_response_retains_reservation():
     assert q.run_once()
 
 
-def test_global_drain_continues_after_32_scheduled_discards():
-    from datetime import timedelta
-
-    from firm._core.clock import now_utc
+def test_global_drain_continues_after_32_scheduled_discards() -> None:
 
     client = MemoryS3()
     a = S3Queue("b", client=client)
@@ -250,7 +250,7 @@ def test_global_drain_continues_after_32_scheduled_discards():
     a.acknowledge(held)
 
 
-def test_large_batch_overwrite_and_cleanup():
+def test_large_batch_overwrite_and_cleanup() -> None:
     client = MemoryS3()
     cache = S3Cache("b", client=client)
     payload = "x" * (7 * 1024 * 1024)
@@ -262,7 +262,7 @@ def test_large_batch_overwrite_and_cleanup():
 
 
 @pytest.mark.parametrize("batch", [False, True])
-def test_missing_key_revisions_fence_create_delete_cycles(batch):
+def test_missing_key_revisions_fence_create_delete_cycles(batch: bool) -> None:
     client = MemoryS3()
     reader = S3Cache("b", client=client)
     writer = S3Cache("b", client=client)
@@ -270,7 +270,7 @@ def test_missing_key_revisions_fence_create_delete_cycles(batch):
     read = reader._validated
     remaining = 6
 
-    def race(path):
+    def race(path: str) -> dict[str, Any]:
         nonlocal remaining
         doc = read(path)
         if remaining:
@@ -287,7 +287,7 @@ def test_missing_key_revisions_fence_create_delete_cycles(batch):
         assert reader.get_multi(["x", "y"]) == {"x": None, "y": 1}
 
 
-def test_waiters_across_queues_get_capacity_before_new_arrivals():
+def test_waiters_across_queues_get_capacity_before_new_arrivals() -> None:
     client = MemoryS3()
     a = S3Queue("b", client=client)
     b = S3Queue("b", client=client, name="other")
@@ -303,12 +303,12 @@ def test_waiters_across_queues_get_capacity_before_new_arrivals():
     assert b.clear() == 1 and a.size() == 1
 
 
-def test_lost_permit_response_before_publication_is_released():
+def test_lost_permit_response_before_publication_is_released() -> None:
     q = S3Queue("b", client=MemoryS3())
     task = job(concurrency={"to": 1, "on_conflict": "discard"})(lambda: None)
     swap = q.store.swap
 
-    def lost(key, data, *, etag):
+    def lost(key: str, data: bytes, *, etag: str | None) -> bool:
         result = swap(key, data, etag=etag)
         if etag is None and "/groups/" in key:
             raise TimeoutError("lost confirmation")
@@ -319,12 +319,12 @@ def test_lost_permit_response_before_publication_is_released():
     assert q.enqueue(task) == 1
 
 
-def test_large_staged_entry_survives_interrupted_compaction():
+def test_large_staged_entry_survives_interrupted_compaction() -> None:
     cache = S3Cache("b", client=MemoryS3(), on_error=lambda exc: None)
     cache.set("key", "x" * 512)
     swap = cache.store.swap
 
-    def stop_compaction(key, data, *, etag):
+    def stop_compaction(key: str, data: bytes, *, etag: str | None) -> bool:
         if key == cache._key("key") and "value" in json.loads(data):
             raise TimeoutError("compaction unavailable")
         return swap(key, data, etag=etag)
@@ -336,3 +336,175 @@ def test_large_staged_entry_survives_interrupted_compaction():
         cache.set_multi({"key": "y" * 512})
     assert cache.get("key") == "y" * 512
     assert cache.delete("key")
+
+
+def test_unpublished_waiters_expire_but_live_waiters_keep_order() -> None:
+    q = S3Queue("b", client=MemoryS3())
+    task = job(concurrency={"to": 1, "duration": 2})(lambda: None)
+    q.enqueue(task)
+    held = q.claim()
+    swap = q.store.swap
+
+    def timeout(key: str, data: bytes, *, etag: str | None) -> bool:
+        if key == q.key:
+            raise TimeoutError("uncertain page publication")
+        return swap(key, data, etag=etag)
+
+    with patch.object(q.store, "swap", timeout), pytest.raises(TimeoutError):
+        q.enqueue_many([(task, (), {})] * 2)
+    first = q.enqueue(task)
+    second = q.enqueue(task)
+    q.acknowledge(held)
+    later = now_utc() + timedelta(seconds=6000)
+    with (
+        patch("firm.queue.s3.now_utc", return_value=later),
+        patch("firm.queue.s3_groups.now_utc", return_value=later),
+    ):
+        assert q.size() == 1
+        claim = q.claim()
+        assert claim.id == first
+        q.acknowledge(claim)
+        assert q.claim().id == second
+
+
+def test_racing_retries_release_losing_reservations() -> None:
+    from threading import Barrier
+
+    client = MemoryS3()
+    a, b = S3Queue("b", client=client), S3Queue("b", client=client)
+    task = job(concurrency={"to": 1, "on_conflict": "discard"})(lambda: None)
+    a.enqueue(task)
+    a.fail(a.claim())
+    barrier = Barrier(2)
+
+    def retry(q: S3Queue) -> bool:
+        reserve = q._reserve
+
+        def race(row: dict[str, Any]) -> bool:
+            result = reserve(row)
+            barrier.wait(timeout=5)
+            return result
+
+        with patch.object(q, "_reserve", race):
+            return q.retry(1)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sum(pool.map(retry, [a, b])) == 1
+    assert a.enqueue(task) is None
+    assert a.run_once()
+    assert a.enqueue(task) is not None
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_expiry_scan_leaves_active_batch_alone(background: bool) -> None:
+    client = MemoryS3()
+    writer, reader = S3Cache("b", client=client), S3Cache("b", client=client)
+    writer.set_multi({"x": 1, "y": 1})
+    swap = writer.store.swap
+
+    def race(key: str, data: bytes, *, etag: str | None) -> bool:
+        result = swap(key, data, etag=etag)
+        if "transaction" in json.loads(data):
+            assert (reader.expiry.run_once() if background else reader.expire()) == 0
+        return result
+
+    with patch.object(writer.store, "swap", race):
+        writer.set_multi({"x": 2, "y": 2})
+    assert reader.get_multi(["x", "y"]) == {"x": 2, "y": 2}
+
+
+def test_multi_reads_use_one_expiry_instant() -> None:
+    cache = S3Cache("b", client=MemoryS3(), max_age=1)
+    start = now_utc()
+    with patch("firm.cache.s3.now_utc", return_value=start) as clock:
+        cache.set_multi({"x": 1, "y": 2})
+
+        def slow(key: str) -> int:
+            clock.return_value = start + timedelta(seconds=2)
+            return 42
+
+        assert cache.fetch_multi(["x", "missing", "y"], slow) == {"x": 1, "missing": 42, "y": 2}
+        clock.side_effect = [start, start + timedelta(seconds=2)]
+        assert cache.get_multi(["x", "y"]) == {"x": 1, "y": 2}
+
+
+def test_expired_claim_is_not_discarded_when_a_waiter_takes_capacity() -> None:
+    q = S3Queue("b", client=MemoryS3())
+    group = {"group": "shared", "duration": 2}
+    first = q.enqueue(job(concurrency={**group, "on_conflict": "discard"})(lambda: None))
+    assert q.claim().id == first
+    second = q.enqueue(job(concurrency=group)(lambda: None))
+    later = now_utc() + timedelta(seconds=5)
+    with (
+        patch("firm.queue.s3.now_utc", return_value=later),
+        patch("firm.queue.s3_groups.now_utc", return_value=later),
+    ):
+        claim = q.claim()
+        assert claim.id == second
+        q.acknowledge(claim)
+        assert q.claim().id == first
+
+
+def test_clear_does_not_cascade_after_reservation_expiry_across_pages() -> None:
+    q = S3Queue("b", client=MemoryS3())
+    task = job(concurrency={"duration": 2})(lambda: None)
+    q.enqueue(task)
+    q.enqueue_many([(task, (), {})] * 128)
+    later = now_utc() + timedelta(seconds=5)
+    with (
+        patch("firm.queue.s3.now_utc", return_value=later),
+        patch("firm.queue.s3_groups.now_utc", return_value=later),
+    ):
+        assert q.size() == 1
+        assert q.clear() == 1
+        assert q.summary()["blocked"] == 127
+        assert q.size() == 1
+
+
+def test_cache_partial_read_failure_preserves_hits_and_reports_strict_error() -> None:
+    errors: list[BaseException] = []
+    cache = S3Cache("b", client=MemoryS3(), on_error=errors.append)
+    cache.set_multi({"x": 1, "y": 2})
+    read = cache._validated
+
+    def unavailable(path: str) -> dict[str, Any]:
+        if path == cache._key("x"):
+            raise TimeoutError("offline")
+        return read(path)
+
+    with patch.object(cache, "_validated", unavailable):
+        assert cache.get_multi(["x", "y"]) == {"x": None, "y": 2}
+        with pytest.raises(TimeoutError):
+            cache.fetch_multi(["x", "y"], lambda _: 3)
+    assert len(errors) == 2
+    assert cache.get("x") == 1
+
+
+def test_slow_publication_does_not_discard_accepted_job() -> None:
+    client = MemoryS3()
+    a = S3Queue("b", client=client)
+    b = S3Queue("b", client=client, name="other")
+    spec = {"group": "shared", "duration": 2, "on_conflict": "discard"}
+    task = job(concurrency=spec)(lambda: None)
+    other = job(queue="other", concurrency=spec)(lambda: None)
+    put = a.store.put
+    later = now_utc() + timedelta(seconds=5)
+
+    def slow(key: str, data: bytes) -> Any:
+        if key.startswith(a._payloads):
+            with (
+                patch("firm.queue.s3.now_utc", return_value=later),
+                patch("firm.queue.s3_groups.now_utc", return_value=later),
+            ):
+                assert b.enqueue(other) == 1
+        return put(key, data)
+
+    with patch.object(a.store, "put", slow):
+        assert a.enqueue(task) == 1
+    with (
+        patch("firm.queue.s3.now_utc", return_value=later),
+        patch("firm.queue.s3_groups.now_utc", return_value=later),
+    ):
+        assert a.claim() is None
+        assert b.clear() == 1
+        assert a.claim().id == 1

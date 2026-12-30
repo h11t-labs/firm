@@ -40,28 +40,30 @@ def clear_finished(
         return len(ids)
 
 
-def _restore_failed(conn: Connection, rows: list[Row]) -> None:
+def _restore_failed(conn: Connection, rows: list[Row]) -> int:
     """A failed job released its slot. Only admitted retries may enter ready."""
     ready = []
+    ids = []
     for row in rows:
         key = row.concurrency_key
         values = {"job_id": row.job_id, "queue_name": row.queue_name, "priority": row.priority}
-        if key is not None:
-            spec = _spec_for(row.class_name)
-            if spec is None:
-                # A standalone dashboard need not have imported the job. Let the
-                # dispatcher's registered worker determine its limit.
-                conn.execute(
-                    insert(schema.scheduled_executions).values(**values, scheduled_at=now_utc())
-                )
-                continue
-            if not semaphore.acquire(conn, key, spec.limit, spec.duration):
-                # An explicit retry should never silently lose the failed job.
-                _to_blocked(conn, row, spec.duration)
-                continue
+        spec = _spec_for(row.class_name) if key is not None else None
+        if key is not None and spec is None:
+            # Unknown limits cannot be inferred safely. Keep the error and job
+            # intact until a caller with the registered job retries it.
+            continue
+        ids.append(row.job_id)
+        if spec is not None and not semaphore.acquire(conn, key, spec.limit, spec.duration):
+            # An explicit retry should never silently lose the failed job.
+            _to_blocked(conn, row, spec.duration)
+            continue
         ready.append(values)
+    if ids:
+        conn.execute(delete(_failed).where(_failed.c.job_id.in_(ids)))
+        conn.execute(update(_jobs).where(_jobs.c.id.in_(ids)).values(attempts=0, finished_at=None))
     if ready:
         conn.execute(insert(_ready), ready)
+    return len(ids)
 
 
 _retry_rows = select(
@@ -81,10 +83,7 @@ def retry_failed(runtime: Runtime, job_id: int) -> bool:
         ).first()
         if row is None:
             return False
-        conn.execute(delete(_failed).where(_failed.c.job_id == job_id))
-        conn.execute(update(_jobs).where(_jobs.c.id == job_id).values(attempts=0, finished_at=None))
-        _restore_failed(conn, [row])
-        return True
+        return bool(_restore_failed(conn, [row]))
 
 
 def discard_job(runtime: Runtime, job_id: int, *, only_failed: bool = False) -> bool:
@@ -159,11 +158,16 @@ def retry_all_failed(runtime: Runtime, batch_size: int = DEFAULT_BATCH_SIZE) -> 
     chunks walk ``job_id`` upward to the highest one failed at the start, so a job that fails
     again while this runs is not retried a second time by the same call.
     """
+    return retry_all_report(runtime, batch_size)[0]
+
+
+def retry_all_report(runtime: Runtime, batch_size: int = DEFAULT_BATCH_SIZE) -> tuple[int, int]:
+    """Return counts of retried jobs and jobs skipped for missing concurrency policies."""
     with runtime.engine.connect() as conn:
         last = conn.execute(select(func.max(_failed.c.job_id))).scalar()
     if last is None:
-        return 0
-    total = 0
+        return 0, 0
+    total = skipped = 0
     after = 0
     while True:
         with runtime.dialect.begin_claim_tx(runtime.engine) as conn:
@@ -174,12 +178,8 @@ def retry_all_failed(runtime: Runtime, batch_size: int = DEFAULT_BATCH_SIZE) -> 
                 .limit(batch_size)
             ).all()
             if not rows:
-                return total
-            ids = [row.job_id for row in rows]
-            conn.execute(delete(_failed).where(_failed.c.job_id.in_(ids)))
-            conn.execute(
-                update(_jobs).where(_jobs.c.id.in_(ids)).values(attempts=0, finished_at=None)
-            )
-            _restore_failed(conn, list(rows))
-            total += len(rows)
-            after = ids[-1]
+                return total, skipped
+            restored = _restore_failed(conn, list(rows))
+            total += restored
+            skipped += len(rows) - restored
+            after = rows[-1].job_id

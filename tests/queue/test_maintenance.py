@@ -424,3 +424,25 @@ def test_expired_blocked_jobs_are_released_by_maintenance(
     assert run_maintenance(runtime) == 1
     assert count(schema.blocked_executions) == 0
     assert count(schema.ready_executions) == 1
+
+
+def test_unknown_concurrency_spec_keeps_failed_job(
+    runtime: Runtime, count: Callable[..., int]
+) -> None:
+    from unittest.mock import patch
+
+    @bq.job(concurrency={"to": 1, "on_conflict": "discard"})
+    def fails() -> None:
+        raise ValueError("boom")
+
+    ident = fails.enqueue()
+    run_ready(runtime)
+    assert fails.enqueue() is not None
+    with patch("firm.queue.maintenance._spec_for", return_value=None):
+        assert not maintenance.retry_failed(runtime, ident)
+        assert maintenance.retry_all_failed(runtime, batch_size=1) == 0
+    assert count(schema.failed_executions) == 1
+    assert count(schema.scheduled_executions) == 0
+    assert count(schema.ready_executions) == 1
+    assert maintenance.retry_failed(runtime, ident)
+    assert count(schema.blocked_executions) == 1

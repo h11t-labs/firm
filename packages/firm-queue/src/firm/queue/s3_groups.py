@@ -7,15 +7,45 @@ from uuid import uuid4
 
 from .._core.clock import now_utc
 from .._core.s3.objects import ObjectConflict
-from .._core.s3.state import Document, Documents
+from .._core.s3.state import Document, Paged
 
 
-class Groups(Documents):
-    @staticmethod
-    def _promote(doc: Document, now: datetime) -> dict[str, str]:
+class Groups(Paged):
+    key: str
+
+    def _published_tokens(self, queue: str) -> set[str]:
+        """Only consult queue pages when a provisional reservation has expired."""
+        return {
+            row["reservation"]
+            for page, _ in self._pages(self.root + queue)
+            for row in self._read(page)[0].get("jobs", {}).values()
+            if "reservation" in row and not row["failed"] and "result" not in row
+        }
+
+    def _promote(self, doc: Document, now: datetime) -> dict[str, str]:
         """Hand free capacity to pending reservations by priority then insertion order."""
-        owners = {k: v for k, v in doc.get("owners", {}).items() if v > now.isoformat()}
-        waiting = doc.get("waiting", {})
+        waiting = doc.setdefault("waiting", {})
+        owners = doc.setdefault("owners", {})
+        tickets = doc.setdefault("tickets", {})
+        published: dict[str, set[str]] = {}
+        stamp = now.isoformat()
+        # A publisher can die after reserving but before writing its page.
+        # Give both waiting and ready reservations a bounded provisional life.
+        for token, (queue, until, duration) in list(tickets.items()):
+            if until > stamp:
+                continue
+            if queue not in published:
+                published[queue] = self._published_tokens(queue)
+            if token not in published[queue]:
+                waiting.pop(token, None)
+                owners.pop(token, None)
+                del tickets[token]
+                continue
+            expires = (now + timedelta(seconds=duration)).isoformat()
+            tickets[token][1] = expires
+            if token in owners:
+                owners[token] = expires
+        owners = {k: v for k, v in owners.items() if v > stamp}
         free = doc.get("limit", 0) - len(owners)
         if waiting and free > 0:
             for token in sorted(waiting, key=lambda k: waiting[k][0])[:free]:
@@ -33,6 +63,7 @@ class Groups(Documents):
         *,
         renew: bool = False,
         wait_priority: int | None = None,
+        duration: float | None = None,
         reservation: str = "",
     ) -> bool:
         if not group:
@@ -40,29 +71,36 @@ class Groups(Documents):
 
         def edit(doc: Document) -> tuple[bool, bool]:
             now = now_utc()
+            tickets = doc.setdefault("tickets", {})
             waiting = doc.setdefault("waiting", {})
             if deadline is None:
                 owners = doc.get("owners", {})
                 if token not in owners and token not in waiting:
                     return False, False
                 owners.pop(token, None)
+                tickets.pop(token, None)
                 waiting.pop(token, None)
                 self._promote(doc, now)
                 return True, True
+            pending = len(waiting)
             owners = self._promote(doc, now)
             if renew and token not in owners:
                 raise ObjectConflict("S3 concurrency permit expired")
             if owners and doc["limit"] != limit:
                 raise ValueError("inconsistent concurrency limit for shared group")
-            if reservation:
-                owners.pop(reservation, None)
+            if reservation in owners:
+                owners.pop(reservation)
+                tickets.pop(reservation, None)
             if token not in owners and len(owners) >= limit:
                 if wait_priority is None:
-                    return False, False
-                waiting[token] = [wait_priority, max(0.001, (deadline - now).total_seconds())]
+                    # Persist promotions even on a lost race, including legacy waiters.
+                    return pending != len(waiting), False
+                waiting[token] = [wait_priority, duration]
             else:
                 owners[token] = deadline.isoformat()
                 doc["limit"] = limit
+            if duration is not None:
+                tickets[token] = [self.key.removeprefix(self.root), deadline.isoformat(), duration]
             return True, True
 
         return self._change(self.store.prefix + "groups/v1/" + group, edit)
@@ -78,7 +116,14 @@ class Groups(Documents):
         # Remember the token before the request so even a lost reservation
         # response can be rolled back while the page is still unpublished.
         row["reservation"] = token
-        if self._permit(row["group"], token, row["limit"], deadline, wait_priority=priority):
+        if self._permit(
+            row["group"],
+            token,
+            row["limit"],
+            deadline,
+            wait_priority=priority,
+            duration=row["duration"],
+        ):
             return True
         del row["reservation"]
         return False

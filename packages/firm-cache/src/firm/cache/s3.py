@@ -117,14 +117,15 @@ class S3Cache(BatchEntries):
     def _key(self, key: str | bytes) -> str:
         return self.root + digest(normalize_key(key, self.max_key_bytesize))
 
-    def _live(self, doc: Document) -> bool:
+    def _live(self, doc: Document, at: datetime | None = None) -> bool:
         return bool(doc) and (
             self.max_age is None
-            or datetime.fromisoformat(doc["created"]) >= now_utc() - timedelta(seconds=self.max_age)
+            or datetime.fromisoformat(doc["created"])
+            >= (at or now_utc()) - timedelta(seconds=self.max_age)
         )
 
-    def _value(self, doc: Document, *, strict: bool = False) -> Any:
-        if self._live(doc):
+    def _value(self, doc: Document, *, strict: bool = False, at: datetime | None = None) -> Any:
+        if self._live(doc, at):
             try:
                 return self.coder.loads(b64decode(doc["value"], validate=True))
             except Exception as exc:
@@ -214,18 +215,34 @@ class S3Cache(BatchEntries):
         _, tag = self._read(path)
         return tag is not None and self._remove(path, tag)
 
-    def _snapshot(self, keys: Iterable[str | bytes]) -> dict[str | bytes, Document]:
+    def _snapshot(
+        self, keys: Iterable[str | bytes], *, strict: bool = True
+    ) -> tuple[dict[str | bytes, Document], datetime]:
         paths = {k: self._key(k) for k in keys}
+        unavailable: set[str] = set()
 
         def collect() -> dict[str | bytes, Document]:
-            return {k: self._validated(path) for k, path in paths.items()}
+            result = {}
+            for key, path in paths.items():
+                if path in unavailable:
+                    continue
+                try:
+                    result[key] = self._validated(path)
+                except ObjectConflict:
+                    raise
+                except Exception as exc:
+                    if strict:
+                        raise
+                    self.on_error(exc)
+                    unavailable.add(path)
+            return result
 
         def epochs(shards: set[str]) -> dict[str, str | None]:
             return {path: self._read(path)[1] for path in shards}
 
         first = collect()
         if len(paths) < 2:
-            return first
+            return first, now_utc()
         for _ in range(16):
             # Empty keys have no revision. Bracket two reads with delete epochs
             # so a create/delete cycle cannot masquerade as an unchanged miss.
@@ -238,12 +255,13 @@ class S3Cache(BatchEntries):
                     for k, doc in first.items()
                 ):
                     continue
+            instant = now_utc()
             second = collect()
             stable = all(
                 first[k].get("revision") == doc.get("revision") for k, doc in second.items()
             )
             if stable and (not missing or before == epochs(missing)):
-                return second
+                return second, instant
             first = second
         raise ObjectConflict("cache snapshot remained busy")
 
@@ -251,7 +269,7 @@ class S3Cache(BatchEntries):
         names = list(dict.fromkeys(keys))
         result: dict[Any, Any] = dict.fromkeys(names)
         try:
-            snapshot = self._snapshot(names)
+            snapshot, instant = self._snapshot(names, strict=False)
         except ObjectConflict:
             raise
         except Exception as exc:
@@ -259,7 +277,7 @@ class S3Cache(BatchEntries):
             return result
         for key, doc in snapshot.items():
             try:
-                value = self._value(doc)
+                value = self._value(doc, at=instant)
                 if value is not _MISS:
                     result[key] = value
             except Exception as exc:
@@ -284,8 +302,17 @@ class S3Cache(BatchEntries):
     ) -> dict[Any, Any]:
         result = {}
         missing = {}
-        for key, doc in self._snapshot(keys).items():
-            value = self._value(doc, strict=True)
+        try:
+            snapshot, instant = self._snapshot(keys)
+        except Exception as exc:
+            self.on_error(exc)
+            raise
+        for key, doc in snapshot.items():
+            try:
+                value = self._value(doc, strict=True, at=instant)
+            except Exception as exc:
+                self.on_error(exc)
+                raise
             if value is _MISS:
                 value = missing[key] = default(key)
             result[key] = value
@@ -387,7 +414,7 @@ class S3Cache(BatchEntries):
     def _sweep(self, expired_only: bool) -> int:
         removed = 0
         for path in self.store.iter_keys(self.root):
-            doc, tag = self._read(path)
+            doc, tag = self._maintenance_entry(path) if expired_only else self._read(path)
             if tag and (not expired_only or not self._live(doc)):
                 removed += self._remove(path, tag)
         return removed

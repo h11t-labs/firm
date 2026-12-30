@@ -195,7 +195,9 @@ or supply `--cache-s3-max-entries` and/or `--cache-s3-max-size` to firm-ui.
 conditional decision under `cache-batches/v1/` makes the batch visible.
 `fetch_multi` computes all misses before publishing them together. Concurrent
 callers can still compute the same default. `get_multi` checks revisions on
-a second pass and retries if they changed. A miss requires additional reads
+a second pass and retries if they changed. Multi-key reads evaluate expiry
+at one instant, before computing defaults. Expiry scans skip pending batches.
+A later write to a key can resolve an interrupted batch. A miss requires additional reads
 to check deletion revisions. Each deletion updates one of 256 small revision
 objects under `cache-deletes/v1/`. These persist across expiry and clear.
 After 16 unsuccessful checks the read raises `ObjectConflict`.
@@ -339,8 +341,11 @@ group, discard returns `None` and block keeps the job waiting. Batch IDs
 include accepted jobs only. Each slot goes to one waiting reservation in
 priority order, with equal priorities served in registration order. A failure
 while uploading arguments releases reservations. Scheduled jobs compete when due. Workers recheck
-capacity at claim because reservations expire. Ambiguous writes can leave a
-reservation until its configured duration expires. A heartbeat
+capacity at claim. On expiry, the adapter scans the affected queue's pages
+to distinguish published jobs from abandoned reservations, including waiters.
+Only reservations backed by a published job are renewed. Manual retries use
+the same admission path and wait if the group is full, even with a discard
+policy for new jobs. Upgrade queue producers and workers together. A heartbeat
 renews the permit and job lease at one third of the shorter duration.
 
 Set `preserve_finished_jobs=True` or `--preserve-finished-jobs` to retain

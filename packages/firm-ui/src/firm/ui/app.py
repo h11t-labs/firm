@@ -556,7 +556,10 @@ class _Handler:
                 job_id = _parse_id(m.group(1))
                 if job_id is None:
                     return self._not_found()
-                actions.retry(dash.queue, job_id)
+                if not actions.retry(dash.queue, job_id):
+                    with dash.queue.engine.connect() as conn:
+                        if queue_queries.job_ids(conn, "failed", among=[job_id]):
+                            return self._retry_skipped()
                 return _redirect(self._jobs_return(body))
             if (m := re.fullmatch(r"/job/(\d+)/discard", path)) and dash.queue is not None:
                 job_id = _parse_id(m.group(1))
@@ -567,7 +570,9 @@ class _Handler:
             if path in ("/jobs/retry", "/jobs/discard") and dash.queue is not None:
                 return self._bulk_jobs(path.rsplit("/", 1)[1], parse_qs(body.decode("utf-8")))
             if path == "/failed/retry-all" and dash.queue is not None:
-                actions.retry_all(dash.queue)
+                _, skipped = actions.retry_all_report(dash.queue)
+                if skipped:
+                    return self._retry_skipped()
                 return _redirect(self.urls.path("/jobs?state=failed"))
             if path == "/cache/clear" and dash.cache is not None:
                 actions.clear_cache(dash.cache)
@@ -1079,6 +1084,13 @@ class _Handler:
             )
         )
 
+    def _retry_skipped(self) -> UIResponse:
+        return self.error(
+            "Some jobs remain failed. Import their concurrency policies with "
+            "firm-ui --import MODULE before retrying.",
+            409,
+        )
+
     def _bulk_jobs(self, action: str, fields: dict[str, list[str]]) -> UIResponse:
         """Retry or discard failed jobs from a list's bulk form: the ticked rows (``scope``
         ``selected``) or every job the list's filters match (``matching``). Every write goes
@@ -1089,6 +1101,7 @@ class _Handler:
         assert runtime is not None
         if fields.get("state", [""])[0] != "failed":
             return self.error("Bulk actions apply to failed jobs only.", 400)
+        skipped = False
         act = actions.retry if action == "retry" else actions.discard_failed
         scope = fields.get("scope", ["selected"])[0]
         if scope == "selected":
@@ -1101,7 +1114,8 @@ class _Handler:
                 with runtime.engine.connect() as conn:
                     ids = queue_queries.job_ids(conn, "failed", among=selected, limit=len(selected))
                 for job_id in ids:
-                    act(runtime, job_id)
+                    if not act(runtime, job_id) and action == "retry":
+                        skipped = True
         elif scope == "matching":
             filters = self._job_filters(fields, "failed")
             # Never let a lost filter widen "all matching" into every failed job.
@@ -1129,10 +1143,13 @@ class _Handler:
                 if not ids:
                     break
                 for job_id in ids:
-                    act(runtime, job_id)
+                    if not act(runtime, job_id) and action == "retry":
+                        skipped = True
                 after = ids[-1]
         else:
             return self.error("Unknown bulk scope.", 400)
+        if skipped:
+            return self._retry_skipped()
         return _redirect(self._jobs_return(fields))
 
     def _job(self, job_id: int, queue: str | None) -> UIResponse:

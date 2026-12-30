@@ -50,7 +50,7 @@ class BatchEntries(Documents):
         return encode(intent)
 
     def _resolve_entry(
-        self, key: str, current: tuple[bytes, str] | None, *, write: bool
+        self, key: str, current: tuple[bytes, str] | None, *, write: bool, maintenance: bool = False
     ) -> tuple[Document, str | None]:
         # A writer must fence an unfinished transaction before replacing its intent.
         # Readers only observe the decision, never mutating a read-only bucket.
@@ -67,6 +67,9 @@ class BatchEntries(Documents):
                     raise ObjectConflict("missing cache transaction decision")
                 continue
             state = decision["state"]
+            if maintenance and state == "pending":
+                # Never turn a scan into a competing writer. Revisit next pass.
+                return {}, None
             if state not in ("pending", "commit", "abort"):
                 raise ObjectConflict("invalid cache transaction state")
             if (
@@ -97,6 +100,9 @@ class BatchEntries(Documents):
                 super()._remove(key, tag)
             current = self.store.read_tagged(key)
         raise ObjectConflict("cache batch remained busy")
+
+    def _maintenance_entry(self, key: str) -> tuple[Document, str | None]:
+        return self._resolve_entry(key, self.store.read_tagged(key), write=True, maintenance=True)
 
     def _read_metadata(self, key: str) -> tuple[Document, str | None]:
         current = self.store.read_tagged(key)

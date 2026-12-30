@@ -7,7 +7,7 @@ import random
 import re
 import socket
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .._core.clock import now_utc
 from .._core.s3.objects import ObjectConflict, digest
-from .._core.s3.state import PAGE_SIZE, Document, Paged, encode
+from .._core.s3.state import PAGE_SIZE, Document, encode
 from .job import Job
 from .s3_groups import Groups
 from .scheduler import RecurringTask
@@ -30,7 +30,7 @@ class _Publication:
     uncertain: bool = False
 
 
-class Publications(Paged, Groups):
+class Publications(Groups):
     name: str
     on_error: Callable[[BaseException], None]
     _registered = False
@@ -112,11 +112,14 @@ class Publications(Paged, Groups):
                 return ids
             finally:
                 if not ids and not publication.uncertain:
-                    for row, _ in prepared:
-                        try:
-                            self._unreserve(row)
-                        except Exception as exc:
-                            self.on_error(exc)
+                    self._rollback_reservations(row for row, _ in prepared)
+
+    def _rollback_reservations(self, rows: Iterable[Document]) -> None:
+        for row in rows:
+            try:
+                self._unreserve(row)
+            except Exception as exc:
+                self.on_error(exc)
 
     def _commit_batch(
         self,

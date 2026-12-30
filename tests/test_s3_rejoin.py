@@ -48,7 +48,9 @@ def test_rejoin_checks_every_key_and_tombstones(monkeypatch):
     assert differences(client, "b", "", expected) == {"counter", "probe"}
 
 
-def test_rejoin_requires_two_consecutive_matching_delete_markers(monkeypatch):
+def test_rejoin_requires_two_consecutive_matching_delete_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = Mock()
     listing, versions = Mock(), Mock()
     client.get_paginator.side_effect = {
@@ -65,7 +67,7 @@ def test_rejoin_requires_two_consecutive_matching_delete_markers(monkeypatch):
     assert client.get_object.call_count == 6
 
 
-def test_survivor_detects_missing_and_unexpected_tombstones():
+def test_survivor_detects_missing_and_unexpected_tombstones() -> None:
     client = Mock()
     listing, versions = Mock(), Mock()
     client.get_paginator.side_effect = {

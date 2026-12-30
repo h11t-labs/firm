@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import importlib
 import ipaddress
 import os
 from typing import Any
@@ -57,6 +58,12 @@ def main(argv: list[str] | None = None) -> None:
             "--channel-url/--audit-url), or set FIRM_DATABASE_URL (or the per-module "
             "FIRM_<MODULE>_DATABASE_URL variables)."
         )
+
+    for module in args.imports:
+        try:
+            importlib.import_module(module)
+        except ImportError as exc:
+            parser.error(f"Cannot import job module {module!r}: {exc}")
 
     from firm.cache import S3Cache
     from firm.channel import S3Channel
@@ -189,6 +196,14 @@ def _named(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="firm-ui", description="A small web dashboard for firm.")
+    parser.add_argument(
+        "--import",
+        dest="imports",
+        action="append",
+        default=[],
+        metavar="MODULE",
+        help="Import job definitions for concurrency-aware SQL retries (repeatable).",
+    )
     parser.add_argument("--version", action="version", version=f"firm-ui, version {__version__}")
     parser.add_argument(
         "--channel-trim-retention",

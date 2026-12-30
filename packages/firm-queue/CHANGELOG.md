@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Reconcile abandoned S3 waiters and reserve slots for manual retries. SQL retries
+  without a known concurrency policy leave the failed job intact.
+
 - Discover S3 queues by name and wildcard, compare priorities across queues,
   refresh claim indexes and support finished-job retention and job filters.
 - Reserve immediate S3 jobs at enqueue, promote waiting jobs as slots open,
