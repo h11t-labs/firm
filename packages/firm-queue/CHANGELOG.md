@@ -6,6 +6,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Discover S3 queues by name and wildcard, compare priorities across queues,
+  refresh claim indexes and support finished-job retention and job filters.
+- Reserve immediate S3 jobs at enqueue, promote waiting jobs as slots open,
+  and release reservations on failed staging. Discards no longer stop a drain.
+- Reacquire SQL concurrency slots on retry and transfer capacity on clear.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added

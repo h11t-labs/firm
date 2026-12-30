@@ -6,6 +6,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- S3 now publishes multi-key changes through one decision, supports large
+  replacements and checks for delete/recreate races in multi-key reads.
+  Upgrade all clients together or switch prefixes. Searches by stored cache
+  name require explicit opt-in and expose names even with value encryption.
+- Compute each distinct miss once in `fetch_multi`.
+
 ## [1.3.0] - 2026-12-21
 
 ### Fixed

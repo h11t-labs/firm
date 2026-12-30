@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Add `broadcast_many` for ordered batches. Track subscription boundaries per
+  callback, including SQL transactions that commit out of ID order.
+- Revalidate quiet S3 tails and expose per-topic message metadata.
+
 ## [1.2.0] - 2026-12-21
 
 ### Fixed

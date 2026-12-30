@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+- Add S3 job details, bulk actions, queue and cache filters, and per-topic
+  history. Sensitive job diagnostics and raw cache names require opt-in.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added

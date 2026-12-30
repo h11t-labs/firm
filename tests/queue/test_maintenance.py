@@ -106,12 +106,12 @@ def test_retry_all_failed_retries_each_job_once(
     chunks = 0
 
     @contextmanager
-    def begin() -> Iterator[Connection]:
+    def begin(engine: Engine) -> Iterator[Connection]:
         # Fast workers: by the time the next chunk starts, whatever the previous one re-readied
         # has been claimed and has failed again (for two rounds, so a regression still ends).
         nonlocal chunks
         chunks += 1
-        with real.begin() as conn:
+        with runtime.dialect.begin_claim_tx(engine) as conn:
             if 1 < chunks <= 3:
                 ready = schema.ready_executions
                 for job_id in conn.execute(select(ready.c.job_id)).scalars().all():
@@ -121,7 +121,10 @@ def test_retry_all_failed_retries_each_job_once(
                     )
             yield conn
 
-    racing = SimpleNamespace(engine=SimpleNamespace(begin=begin, connect=real.connect))
+    racing = SimpleNamespace(
+        engine=real,
+        dialect=SimpleNamespace(begin_claim_tx=begin, with_row_lock=runtime.dialect.with_row_lock),
+    )
     assert maintenance.retry_all_failed(racing, batch_size=1) == 2
 
 

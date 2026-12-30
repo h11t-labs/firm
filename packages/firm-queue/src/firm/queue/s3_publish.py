@@ -7,7 +7,8 @@ import random
 import re
 import socket
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 from typing import Any
@@ -23,8 +24,15 @@ from .scheduler import RecurringTask
 Invocation = tuple[Job, tuple[Any, ...], dict[str, Any]]
 
 
+@dataclass
+class _Publication:
+    # Only the page CAS can make the staged arguments visible to consumers.
+    uncertain: bool = False
+
+
 class Publications(Paged, Groups):
     name: str
+    on_error: Callable[[BaseException], None]
     _registered = False
     key: str
     _payloads: str
@@ -93,26 +101,28 @@ class Publications(Paged, Groups):
         with self._publish_lock:
             self.register_queue()
             accepted: list[tuple[Document, bytes]] = []
+            publication = _Publication()
+            ids: list[int] = []
             try:
                 for row, data in prepared:
                     if self._reserve(row):
                         accepted.append((row, data))
-            except Exception:
-                for row, _ in accepted:
-                    self._unreserve(row)
-                raise
-            if not accepted:
-                return []
-            # An ambiguous publication may already be visible. Its permits must
-            # survive until the consumer takes them over or the duration expires.
-            ids = self._commit_batch(accepted, cron)
-            if not ids:
-                for row, _ in accepted:
-                    self._unreserve(row)
-            return ids
+                if accepted:
+                    ids = self._commit_batch(accepted, cron, publication)
+                return ids
+            finally:
+                if not ids and not publication.uncertain:
+                    for row, _ in prepared:
+                        try:
+                            self._unreserve(row)
+                        except Exception as exc:
+                            self.on_error(exc)
 
     def _commit_batch(
-        self, prepared: list[tuple[Document, bytes]], cron: tuple[str, str, str] | None
+        self,
+        prepared: list[tuple[Document, bytes]],
+        cron: tuple[str, str, str] | None,
+        publication: _Publication,
     ) -> list[int]:
         page = self._latest(self.key)
         for attempt in range(64):
@@ -168,8 +178,10 @@ class Publications(Paged, Groups):
                     current["recurring"] = marks
                 return True, True
 
+            publication.uncertain = True
             if self._change(key, commit):
                 return ids
+            publication.uncertain = False
             # Only a definitive loss of this sequence permits immediate cleanup.
             self.store.delete_keys(self._payloads + row["payload"] for row in rows.values())
             # Another instance advanced the tail. Desynchronise before staging again.

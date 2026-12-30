@@ -23,7 +23,7 @@ from .hooks import HOOKS
 from .job import Job, perform_sync
 from .registry import REGISTRY
 from .s3_publish import Publications
-from .s3_runtime import S3Worker, handler_scope
+from .s3_runtime import S3Worker, claim_next, handler_scope
 from .serialization import deserialize, serialize
 
 
@@ -206,10 +206,7 @@ class S3Queue(Publications):
             return self._claim(shard, shards, stopping)
 
     def _claim(self, shard: int, shards: int, stopping: Callable[[], bool] | None) -> Claim | None:
-        blocked: set[str] = set()
-        # A stale candidate never authorizes a claim. Recheck under the page CAS.
-        contention = 0
-        while contention < 32 and not (stopping and stopping()):
+        def select_candidate() -> tuple[S3Queue, int] | None:
             now = now_utc()
             best = None
             candidates = {}
@@ -255,15 +252,13 @@ class S3Queue(Publications):
                     best = candidate
             if not blocked:
                 self._candidates = candidates
-            if best is None or self.paused() or (stopping and stopping()):
+            if best is None or self.paused():
                 return None
-            _, ident = best
-            result, raced = self._take(ident, blocked)
-            if raced:
-                contention += 1
-            if result is not None:
-                return result
-        return None
+            return self, best[1]
+
+        blocked: set[str] = set()
+        result = claim_next(select_candidate, stopping, {self: blocked})
+        return result[1] if result else None
 
     def _take(self, ident: int, blocked: set[str]) -> tuple[Claim | None, bool]:
         """Return the claim and whether another writer won this candidate."""
@@ -466,13 +461,8 @@ class S3Queue(Publications):
             return "claimed" if row["owner"] else "scheduled"
         if check_permits and row.get("group") and row["conflict"] == "block":
             permits = self._read(self.store.prefix + "groups/v1/" + row["group"])[0]
-            if (
-                sum(
-                    datetime.fromisoformat(v) > now and k != row.get("reservation")
-                    for k, v in permits.get("owners", {}).items()
-                )
-                >= row["limit"]
-            ):
+            owners = self._promote(permits, now)
+            if row.get("reservation") not in owners and len(owners) >= row["limit"]:
                 return "blocked"
         return "ready"
 
@@ -607,7 +597,9 @@ class S3Queue(Publications):
             self._cleanup(removed["payload"])
         return True
 
-    def _next_rank(self, shard: int, shards: int) -> tuple[int, bool, str, int] | None:
+    def _next_rank(
+        self, shard: int, shards: int, blocked: set[str] | None = None
+    ) -> tuple[int, bool, str, int] | None:
         """Rank eligible work across queues without claiming losing candidates."""
         if self.paused():
             return None
@@ -624,6 +616,8 @@ class S3Queue(Publications):
                 if floor is None or (type(floor) is int and best and floor > best[0]):
                     continue
             for ident, row in self._read(key)[0].get("jobs", {}).items():
+                if blocked and ident in blocked:
+                    continue
                 candidate = (
                     row["priority"],
                     page % shards != shard,

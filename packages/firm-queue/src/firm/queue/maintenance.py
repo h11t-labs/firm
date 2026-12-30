@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import Connection, Row, delete, func, insert, select, update
 
 from .._core.clock import now_utc
 from .._core.config import Runtime
 from . import schema, semaphore
+from .dispatcher import _spec_for, _to_blocked
 
 _jobs = schema.jobs
 _failed = schema.failed_executions
@@ -39,23 +40,50 @@ def clear_finished(
         return len(ids)
 
 
+def _restore_failed(conn: Connection, rows: list[Row]) -> None:
+    """A failed job released its slot. Only admitted retries may enter ready."""
+    ready = []
+    for row in rows:
+        key = row.concurrency_key
+        values = {"job_id": row.job_id, "queue_name": row.queue_name, "priority": row.priority}
+        if key is not None:
+            spec = _spec_for(row.class_name)
+            if spec is None:
+                # A standalone dashboard need not have imported the job. Let the
+                # dispatcher's registered worker determine its limit.
+                conn.execute(
+                    insert(schema.scheduled_executions).values(**values, scheduled_at=now_utc())
+                )
+                continue
+            if not semaphore.acquire(conn, key, spec.limit, spec.duration):
+                # An explicit retry should never silently lose the failed job.
+                _to_blocked(conn, row, spec.duration)
+                continue
+        ready.append(values)
+    if ready:
+        conn.execute(insert(_ready), ready)
+
+
+_retry_rows = select(
+    _failed.c.job_id,
+    _jobs.c.queue_name,
+    _jobs.c.priority,
+    _jobs.c.class_name,
+    _jobs.c.concurrency_key,
+).select_from(_failed.join(_jobs, _failed.c.job_id == _jobs.c.id))
+
+
 def retry_failed(runtime: Runtime, job_id: int) -> bool:
-    """Move a failed job back to ready, resetting its attempt counter."""
-    with runtime.engine.begin() as conn:
-        row = (
-            conn.execute(
-                select(_jobs.c.queue_name, _jobs.c.priority)
-                .select_from(_failed.join(_jobs, _failed.c.job_id == _jobs.c.id))
-                .where(_failed.c.job_id == job_id)
-            )
+    """Reset a failed job and re-enter concurrency admission."""
+    with runtime.dialect.begin_claim_tx(runtime.engine) as conn:
+        row = conn.execute(
+            runtime.dialect.with_row_lock(_retry_rows.where(_failed.c.job_id == job_id))
         ).first()
         if row is None:
             return False
         conn.execute(delete(_failed).where(_failed.c.job_id == job_id))
         conn.execute(update(_jobs).where(_jobs.c.id == job_id).values(attempts=0, finished_at=None))
-        conn.execute(
-            insert(_ready).values(job_id=job_id, queue_name=row.queue_name, priority=row.priority)
-        )
+        _restore_failed(conn, [row])
         return True
 
 
@@ -127,7 +155,7 @@ def retry_all_failed(runtime: Runtime, batch_size: int = DEFAULT_BATCH_SIZE) -> 
     Processes in chunks of ``batch_size`` per transaction rather than one transaction per job,
     so a dashboard "Retry all" over a large backlog doesn't fan out into thousands of serial
     commits. Each chunk mirrors :func:`retry_failed` exactly — delete the failed rows, reset the
-    jobs' ``attempts``/``finished_at``, and insert the ready rows — inside one transaction. The
+    jobs' ``attempts``/``finished_at``, and re-admit the jobs — inside one transaction. The
     chunks walk ``job_id`` upward to the highest one failed at the start, so a job that fails
     again while this runs is not retried a second time by the same call.
     """
@@ -138,10 +166,9 @@ def retry_all_failed(runtime: Runtime, batch_size: int = DEFAULT_BATCH_SIZE) -> 
     total = 0
     after = 0
     while True:
-        with runtime.engine.begin() as conn:
+        with runtime.dialect.begin_claim_tx(runtime.engine) as conn:
             rows = conn.execute(
-                select(_failed.c.job_id, _jobs.c.queue_name, _jobs.c.priority)
-                .select_from(_failed.join(_jobs, _failed.c.job_id == _jobs.c.id))
+                runtime.dialect.with_row_lock(_retry_rows)
                 .where(_failed.c.job_id > after, _failed.c.job_id <= last)
                 .order_by(_failed.c.job_id)
                 .limit(batch_size)
@@ -153,12 +180,6 @@ def retry_all_failed(runtime: Runtime, batch_size: int = DEFAULT_BATCH_SIZE) -> 
             conn.execute(
                 update(_jobs).where(_jobs.c.id.in_(ids)).values(attempts=0, finished_at=None)
             )
-            conn.execute(
-                insert(_ready),
-                [
-                    {"job_id": row.job_id, "queue_name": row.queue_name, "priority": row.priority}
-                    for row in rows
-                ],
-            )
+            _restore_failed(conn, list(rows))
             total += len(rows)
             after = ids[-1]

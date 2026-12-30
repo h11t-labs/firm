@@ -269,3 +269,36 @@ def test_clear_hands_reserved_capacity_to_blocked_work(worker):
     assert worker.clear() == 1
     assert worker.size() == 1
     assert worker.run_once() and not worker.run_once()
+
+
+def test_only_one_blocked_job_promoted_per_slot(worker):
+    task = job(concurrency={"to": 1})(lambda: None)
+    for _ in range(3):
+        worker.enqueue(task)
+    assert worker.run_once()
+    assert worker.size() == 1
+    assert worker.clear() == 1
+    assert worker.size() == 1
+    assert worker.run_once() and not worker.run_once()
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_retry_then_clear_does_not_inflate_capacity(worker, bulk):
+    from firm.queue import maintenance
+
+    @job(concurrency={"to": 1, "on_conflict": "discard"})
+    def fails():
+        raise ValueError("boom")
+
+    ident = worker.enqueue(fails)
+    assert worker.run_once()
+    if isinstance(worker, SQLQueue):
+        if bulk:
+            assert maintenance.retry_all_failed(worker.runtime) == 1
+        else:
+            assert maintenance.retry_failed(worker.runtime, ident)
+    else:
+        assert worker.retry_all() == 1 if bulk else worker.retry(ident)
+    assert worker.clear() == 1
+    assert worker.enqueue(fails) is not None
+    assert worker.enqueue(fails) is None

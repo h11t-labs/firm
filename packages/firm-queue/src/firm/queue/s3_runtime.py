@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -13,7 +13,7 @@ from .._core.poller import InterruptiblePoller
 from .hooks import HOOKS
 
 if TYPE_CHECKING:
-    from .s3 import S3Queue
+    from .s3 import Claim, S3Queue
 
 _routes: ContextVar[dict[str, S3Queue] | None] = ContextVar("firm_s3_queues", default=None)
 
@@ -99,6 +99,25 @@ class _IndexRefresh(InterruptiblePoller):
         return 0
 
 
+def claim_next(
+    select_candidate: Callable[[], tuple[S3Queue, int] | None],
+    stopping: Callable[[], bool] | None,
+    blocked: dict[S3Queue, set[str]],
+) -> tuple[S3Queue, Claim] | None:
+    """Only lost races consume the retry budget. Discards make forward progress."""
+    races = 0
+    while races < 32 and not (stopping and stopping()):
+        selected = select_candidate()
+        if selected is None or (stopping and stopping()):
+            break
+        queue, ident = selected
+        claim, raced = queue._take(ident, blocked[queue])
+        if claim is not None:
+            return queue, claim
+        races += raced
+    return None
+
+
 class S3Worker(InterruptiblePoller):
     """Poll named queues in order. Each execution lane claims its own lease."""
 
@@ -178,27 +197,27 @@ class S3Worker(InterruptiblePoller):
         """Revalidate the whole selection before competing for one exact job."""
         queues[0]._check_sync()
 
-        def rank():
+        blocked: dict[S3Queue, set[str]] = {q: set() for q in queues}
+
+        def rank() -> list[tuple[tuple[int, bool, str, int], str, S3Queue]]:
             return [
                 (rank, q.name, q)
                 for q in queues
-                if (rank := q._next_rank(self.shard, self.shards)) is not None
+                if (rank := q._next_rank(self.shard, self.shards, blocked[q])) is not None
             ]
 
-        for _ in range(32):
-            if self.stopping:
-                return False
-            ranked = rank()
-            if not ranked:
-                return False
-            best, _, selected = min(ranked, key=lambda item: item[:2])
-            # A matching winner alone is insufficient if a different queue changed.
-            if rank() != ranked or self.stopping:
-                continue
-            claim, _ = selected._take(best[-1], set())
-            if claim is not None:
-                return selected._execute(claim)
-        return False
+        def select_candidate() -> tuple[S3Queue, int] | None:
+            for _ in range(32):
+                ranked = rank()
+                if not ranked or self.stopping:
+                    return None
+                if rank() == ranked:
+                    best, _, selected = min(ranked, key=lambda item: item[:2])
+                    return selected, best[-1]
+            return None
+
+        result = claim_next(select_candidate, lambda: self.stopping, blocked)
+        return bool(result and result[0]._execute(result[1]))
 
     def drain(self, limit: int = 100) -> int:
         if limit < 0:

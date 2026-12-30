@@ -195,13 +195,19 @@ or supply `--cache-s3-max-entries` and/or `--cache-s3-max-size` to firm-ui.
 conditional decision under `cache-batches/v1/` makes the batch visible.
 `fetch_multi` computes all misses before publishing them together. Concurrent
 callers can still compute the same default. `get_multi` checks revisions on
-a second pass and retries if they changed. Under sustained contention it
-can report misses via the normal cache error policy.
+a second pass and retries if they changed. A miss requires additional reads
+to check deletion revisions. Each deletion updates one of 256 small revision
+objects under `cache-deletes/v1/`. These persist across expiry and clear.
+After 16 unsuccessful checks the read raises `ObjectConflict`.
+
+When both encoded versions together exceed 16 MiB, Firm stages each version
+in a separate temporary object. Each encoded entry must still fit individually.
 
 Readers follow the decision even if a publisher stops before cleanup. A
 conflicting writer can abort an unfinished batch, causing the publisher to
-raise a conflict. Interrupted or aborted batches may leave decision objects.
-Do not expire decisions independently of their entries. Upgrade all readers,
+raise a conflict. Interrupted or aborted batches may leave decisions
+and temporary values. Do not expire those objects independently of their entries
+or remove deletion revisions while clients are running. Upgrade all readers,
 writers and maintenance processes together or choose a fresh cache prefix.
 
 Set `searchable_keys=True` on writers and inspectors to use
@@ -330,7 +336,9 @@ Use the same decorator concurrency options as SQL. Permits are shared across
 queues in one bucket and prefix by group and key. Configure identical limits
 for a shared key. Immediate jobs reserve capacity at enqueue. With a full
 group, discard returns `None` and block keeps the job waiting. Batch IDs
-include accepted jobs only. Scheduled jobs compete when due. Workers recheck
+include accepted jobs only. Each slot goes to one waiting reservation in
+priority order, with equal priorities served in registration order. A failure
+while uploading arguments releases reservations. Scheduled jobs compete when due. Workers recheck
 capacity at claim because reservations expire. Ambiguous writes can leave a
 reservation until its configured duration expires. A heartbeat
 renews the permit and job lease at one third of the shorter duration.

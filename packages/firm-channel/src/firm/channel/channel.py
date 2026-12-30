@@ -75,7 +75,7 @@ class Channel:
 
         self._lock = threading.Lock()
         # Each callback has its own subscription boundary, even on an active channel.
-        self._subscribers: dict[bytes, list[tuple[Callback, int]]] = {}
+        self._subscribers: dict[bytes, list[tuple[Callback, set[int]]]] = {}
         # Scan floor: every id <= floor was either delivered or has out-waited commit_grace.
         # The listener re-queries everything above it and de-duplicates via _delivered, which
         # holds the already-dispatched ids still inside the re-scan window.
@@ -114,8 +114,8 @@ class Channel:
         with self._lock:
             self._ensure_listener_locked()
             with transaction(self.engine) as conn:
-                anchor = messages.current_max_id(conn)
-            self._subscribers.setdefault(ch, []).append((callback, anchor))
+                visible = messages.visible_ids(conn, ch, self._scan_floor)
+            self._subscribers.setdefault(ch, []).append((callback, visible))
 
     def unsubscribe(self, channel: str | bytes, callback: Callback) -> None:
         """Remove a previously registered ``callback``. The listener keeps running for the rest."""
@@ -152,11 +152,12 @@ class Channel:
     # -- internals ---------------------------------------------------------------------------
 
     def _ensure_listener_locked(self) -> None:
-        """Start the listener thread once, anchoring the scan floor at the current max id so
-        no pre-existing message is delivered. Caller holds ``self._lock``."""
+        """Start the listener at the settled floor. Caller holds ``self._lock``."""
         if self._listener is None:
             with transaction(self.engine) as conn:
-                self._scan_floor = messages.current_max_id(conn)
+                self._scan_floor = messages.settled_id(
+                    conn, now_utc() - timedelta(seconds=self.commit_grace)
+                )
             self._listener = Listener(self, self.polling_interval)
             self._listener.start()
 
@@ -195,14 +196,19 @@ class Channel:
                 if callbacks is None or message_id in self._delivered:
                     continue
                 self._delivered.add(message_id)
-                targets = [cb for cb, anchor in callbacks if message_id > anchor]
+                targets = [cb for cb, visible in callbacks if message_id not in visible]
+                for _, visible in callbacks:
+                    visible.discard(message_id)
             for callback in targets:
                 # A subscriber error never breaks the listener or the other subscribers.
                 with contextlib.suppress(Exception):
                     callback(payload)
                 delivered += 1
         with self._lock:
-            if confirmed_floor > self._scan_floor:
+            if confirmed_floor > self._scan_floor and self._subscribers.keys() <= set(channels):
+                for subscribers in self._subscribers.values():
+                    for _, visible in subscribers:
+                        visible.difference_update({i for i in visible if i <= confirmed_floor})
                 self._scan_floor = confirmed_floor
                 self._delivered = {i for i in self._delivered if i > confirmed_floor}
         return delivered

@@ -151,7 +151,12 @@ def test_cache_workload():
         patch("firm.cache.s3.now_utc", lambda: expired),
         client.measure("cache_expire"),
     ):
-        assert cold.expire() == N and not client.data
+        assert cold.expire() == N
+        # The only retained metadata is a bounded set of deletion revisions.
+        assert 0 < len(client.data) <= 256
+        for key, (body, _) in client.data.items():
+            assert key.startswith(cold.store.prefix + "cache-deletes/v1/")
+            assert set(json.loads(body)) == {"revision"}
         assert client.count["DELETE"] == N and client.count["LIST"] == (N + 999) // 1000
 
 

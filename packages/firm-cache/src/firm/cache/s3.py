@@ -216,12 +216,33 @@ class S3Cache(BatchEntries):
 
     def _snapshot(self, keys: Iterable[str | bytes]) -> dict[str | bytes, Document]:
         paths = {k: self._key(k) for k in keys}
-        first = {k: self._validated(path) for k, path in paths.items()}
+
+        def collect() -> dict[str | bytes, Document]:
+            return {k: self._validated(path) for k, path in paths.items()}
+
+        def epochs(shards: set[str]) -> dict[str, str | None]:
+            return {path: self._read(path)[1] for path in shards}
+
+        first = collect()
         if len(paths) < 2:
             return first
         for _ in range(16):
-            second = {k: self._validated(path) for k, path in paths.items()}
-            if all(first[k].get("revision") == doc.get("revision") for k, doc in second.items()):
+            # Empty keys have no revision. Bracket two reads with delete epochs
+            # so a create/delete cycle cannot masquerade as an unchanged miss.
+            missing = {self._delete_epoch(paths[k]) for k, doc in first.items() if not doc}
+            if missing:
+                before = epochs(missing)
+                first = collect()
+                if any(
+                    not doc and self._delete_epoch(paths[k]) not in missing
+                    for k, doc in first.items()
+                ):
+                    continue
+            second = collect()
+            stable = all(
+                first[k].get("revision") == doc.get("revision") for k, doc in second.items()
+            )
+            if stable and (not missing or before == epochs(missing)):
                 return second
             first = second
         raise ObjectConflict("cache snapshot remained busy")
@@ -231,6 +252,8 @@ class S3Cache(BatchEntries):
         result: dict[Any, Any] = dict.fromkeys(names)
         try:
             snapshot = self._snapshot(names)
+        except ObjectConflict:
+            raise
         except Exception as exc:
             self.on_error(exc)
             return result
