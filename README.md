@@ -58,7 +58,7 @@ uv run python -m benchmarks.report sqlite.jsonl
 ### S3 operational checks
 
 The primary S3 backends remain **alpha**. See [recovery and qualification](docs/s3-backends.md#beta-qualification)
-for version checks on returning nodes, the 24-hour test and overload coverage.
+for the eight-hour beta results, failover checks and 24-hour GA requirements.
 [Worker sharding](docs/s3-backends.md#spread-workers-across-queue-pages)
 spreads equal-priority jobs across pages with automatic stealing. Physical
 audit segments remain an [isolated experiment](docs/backend-benchmarks.md#packed-audit-slots).

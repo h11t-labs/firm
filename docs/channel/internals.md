@@ -36,7 +36,7 @@ called. Each cycle, every `polling_interval` seconds, it:
 2. runs `SELECT id, channel, payload, created_at WHERE channel_hash IN (subscribed) AND id > floor
    ORDER BY id`;
 3. for each row not yet delivered (a small in-memory set of already-dispatched ids above the
-   floor), calls every callback registered for that exact channel;
+   floor), calls callbacks registered before the message became visible on that channel;
 4. advances the floor past every fetched row older than `commit_grace` seconds (default 5), and
    drops remembered ids at or below the new floor.
 
@@ -49,8 +49,11 @@ commits within `commit_grace` seconds of executing the insert** (and broadcaster
 agree within that margin — both sides use the same naive-UTC clock). Tune
 `Channel(commit_grace=…)` if your broadcasters hold transactions open longer.
 
-A **per-channel** subscription anchor (the max id at `subscribe` time) additionally ensures a
-channel subscribed later never receives messages that predate its subscription. A subscriber
+Each callback records the IDs visible on its topic above the settled floor at
+`subscribe` time. A batch that commits later can contain IDs on both sides of
+another writer's already visible ID. The listener delivers the entire batch
+within the grace window and skips the already visible messages. It drops the
+remembered IDs as it processes them or advances the floor. A subscriber
 error is swallowed so it can't break the listener or the others.
 
 The listener thread sleeps on a `threading.Event`, so `close()` interrupts it immediately rather

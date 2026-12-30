@@ -3241,3 +3241,15 @@ def s3_page(
         following=page["next"],
         **context,
     )
+
+
+def s3_job_page(detail: dict[str, Any], **context: Any) -> str:
+    """Render a single job using the adapter's configured disclosure policy."""
+    return _render(
+        "s3_job.html",
+        title=f"S3 job {detail['id']}",
+        active_part="s3",
+        detail=detail,
+        refresh=None,
+        **context,
+    )

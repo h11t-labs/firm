@@ -13,6 +13,13 @@ Snapshot = dict[str, list[str]]
 
 def snapshot(client: Any, bucket: str, prefix: str) -> Snapshot:
     """Capture current versions and delete markers. Never request a pinned version."""
+    versions = _latest(client, bucket, prefix)
+    if not versions:
+        raise ValueError("empty recovery snapshot")
+    return versions
+
+
+def _latest(client: Any, bucket: str, prefix: str) -> Snapshot:
     versions: Snapshot = {}
     pages = client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix)
     for page in pages:
@@ -25,13 +32,11 @@ def snapshot(client: Any, bucket: str, prefix: str) -> Snapshot:
                 if key in versions or not version or version == "null":
                     raise ValueError("expected unique current versions in a versioned prefix")
                 versions[key] = [version, field]
-    if not versions:
-        raise ValueError("empty recovery snapshot")
     return versions
 
 
 def differences(client: Any, bucket: str, prefix: str, expected: Snapshot) -> set[str]:
-    """Independently verify LIST and unpinned GET, including deleted keys."""
+    """Verify LIST, unpinned GET and current versions, including delete markers."""
     pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
     listed = {item["Key"] for page in pages for item in page.get("Contents", [])}
     live = {k for k, (_, field) in expected.items() if field == "Versions"}
@@ -50,6 +55,9 @@ def differences(client: Any, bucket: str, prefix: str, expected: Snapshot) -> se
                 pass
         if field != "Versions" or result.get("VersionId") != version:
             stale.add(key)
+    # A missing key and an unreplicated delete marker both produce a 404.
+    current = _latest(client, bucket, prefix)
+    stale.update(k for k in current.keys() | expected.keys() if current.get(k) != expected.get(k))
     return stale
 
 

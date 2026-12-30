@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import random
 import re
+import socket
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 from typing import Any
@@ -13,17 +16,47 @@ from uuid import uuid4
 
 from .._core.clock import now_utc
 from .._core.s3.objects import ObjectConflict, digest
-from .._core.s3.state import PAGE_SIZE, Document, Paged, encode
+from .._core.s3.state import PAGE_SIZE, Document, encode
 from .job import Job
+from .s3_groups import Groups
 from .scheduler import RecurringTask
 
 Invocation = tuple[Job, tuple[Any, ...], dict[str, Any]]
 
 
-class Publications(Paged):
+@dataclass
+class _Publication:
+    # Only the page CAS can make the staged arguments visible to consumers.
+    uncertain: bool = False
+
+
+class Publications(Groups):
+    name: str
+    on_error: Callable[[BaseException], None]
+    _registered = False
     key: str
     _payloads: str
     _publish_lock: Lock
+
+    def register_queue(self) -> None:
+        """Register a queue once, including existing queues created before discovery."""
+        if not self._registered:
+            key = self.store.prefix + "queue-names/v1/" + digest(self.name.encode())
+            self.store.put(key, encode({"name": self.name}))
+            self._registered = True
+
+    def queue_names(self) -> list[str]:
+        """Discover named queues in this bucket and prefix, including idle ones."""
+        import json
+
+        root = self.store.prefix + "queue-names/v1/"
+        names: list[str] = []
+        for key in self.store.iter_keys(root):
+            name = json.loads(self.store.read(key)[0])["name"]
+            if not isinstance(name, str) or not name or root + digest(name.encode()) != key:
+                raise ObjectConflict("invalid S3 queue registration")
+            names.append(name)
+        return sorted(names)
 
     def _prepare(
         self, when: datetime, job: Job, args: tuple[Any, ...], kwargs: dict[str, Any]
@@ -66,10 +99,33 @@ class Publications(Paged):
         # Staged keys depend on the sequence. Let one local publisher reserve
         # and commit that sequence at a time, after admission and serialization.
         with self._publish_lock:
-            return self._commit_batch(prepared, cron)
+            self.register_queue()
+            accepted: list[tuple[Document, bytes]] = []
+            publication = _Publication()
+            ids: list[int] = []
+            try:
+                for row, data in prepared:
+                    if self._reserve(row):
+                        accepted.append((row, data))
+                if accepted:
+                    ids = self._commit_batch(accepted, cron, publication)
+                return ids
+            finally:
+                if not ids and not publication.uncertain:
+                    self._rollback_reservations(row for row, _ in prepared)
+
+    def _rollback_reservations(self, rows: Iterable[Document]) -> None:
+        for row in rows:
+            try:
+                self._unreserve(row)
+            except Exception as exc:
+                self.on_error(exc)
 
     def _commit_batch(
-        self, prepared: list[tuple[Document, bytes]], cron: tuple[str, str, str] | None
+        self,
+        prepared: list[tuple[Document, bytes]],
+        cron: tuple[str, str, str] | None,
+        publication: _Publication,
     ) -> list[int]:
         page = self._latest(self.key)
         for attempt in range(64):
@@ -125,8 +181,10 @@ class Publications(Paged):
                     current["recurring"] = marks
                 return True, True
 
+            publication.uncertain = True
             if self._change(key, commit):
                 return ids
+            publication.uncertain = False
             # Only a definitive loss of this sequence permits immediate cleanup.
             self.store.delete_keys(self._payloads + row["payload"] for row in rows.values())
             # Another instance advanced the tail. Desynchronise before staging again.
@@ -207,7 +265,14 @@ class Publications(Paged):
             if threads is None:
                 active.pop(ident, None)
             else:
-                active[ident] = {"threads": threads, "heartbeat": now_utc().isoformat()}
+                now = now_utc().isoformat()
+                active[ident] = {
+                    "threads": threads,
+                    "heartbeat": now,
+                    "started": active.get(ident, {}).get("started", now),
+                    "pid": os.getpid(),
+                    "host": socket.gethostname(),
+                }
                 if shards > 1:
                     active[ident]["affinity"] = f"{shard}/{shards}"
             doc["workers"] = active

@@ -14,7 +14,7 @@ from .s3 import S3Cache
 from .serialization import JSONCoder, MsgpackCoder, PickleCoder, generate_key
 from .store import Cache
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = [
     "Cache",

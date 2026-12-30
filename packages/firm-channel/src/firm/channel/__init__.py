@@ -12,6 +12,6 @@ from __future__ import annotations
 from .channel import Channel
 from .s3 import S3Channel
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = ["Channel", "S3Channel", "__version__"]

@@ -38,16 +38,21 @@ with current_runtime().engine.connect() as conn:
 
 ## Manual retry
 
-Move failed jobs back to ready with the `maintenance` helpers:
+Use the `maintenance` helpers to retry failed jobs.
 
 ```python
 from firm.queue import maintenance
 
-maintenance.retry_failed(current_runtime(), job_id)   # one job; returns True if it was failed
+maintenance.retry_failed(current_runtime(), job_id)   # True if the job was re-admitted
 maintenance.retry_all_failed(current_runtime())       # everything; returns how many were retried
 ```
 
-Retrying resets the attempt counter and clears `finished_at`, so the job runs fresh.
+Retrying resets the attempt counter and clears `finished_at`. An explicit retry
+waits for capacity even if the original enqueue policy was discard. When a job
+has a concurrency key, import its definition in the process requesting the
+retry. For a standalone dashboard use `firm-ui --import myapp.jobs`. Without that definition the job stays
+failed with its error intact. Single retries return `False` and bulk retries
+skip that job and count only jobs re-admitted.
 
 ## Unregistered jobs
 

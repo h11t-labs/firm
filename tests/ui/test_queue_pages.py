@@ -8,9 +8,11 @@ from urllib.parse import urlencode
 from sqlalchemy import func, insert, select
 
 from firm._core.clock import now_utc
+from firm._core.config import Runtime
 from firm.queue import schema
 from firm.ui import render
 from firm.ui.app import DashboardApp, Headers, UIRequest
+from firm.ui.context import Dashboard
 
 PARTS = ["queue"]
 
@@ -418,3 +420,22 @@ def test_job_detail_shows_the_exception_and_folds_the_traceback(dashboard, runti
     assert 'action="/job/{}/retry"><button>'.format(ids["mail"]) in body
     assert '<button class="danger">' in body
     assert '<span class="mono" title="app.SendWelcome">app.SendWelcome</span> on' in body
+
+
+def test_unregistered_concurrency_retry_reports_skipped_jobs(
+    dashboard: Dashboard, runtime: Runtime
+) -> None:
+    from sqlalchemy import update
+
+    from firm.ui.cli import _build_parser
+
+    assert _build_parser().parse_args(["--import", "myapp.jobs"]).imports == ["myapp.jobs"]
+    ident = _failures(runtime)["mail"]
+    with runtime.engine.begin() as conn:
+        conn.execute(
+            update(schema.jobs).where(schema.jobs.c.id == ident).values(concurrency_key="shared")
+        )
+    for path in [f"/job/{ident}/retry", "/jobs/retry", "/failed/retry-all"]:
+        response = _app_post(dashboard, path, [("state", "failed"), ("job", str(ident))])
+        assert response.status == 409 and b"--import" in response.body
+        assert ident in _failed_ids(runtime)

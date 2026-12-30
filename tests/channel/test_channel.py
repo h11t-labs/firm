@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from sqlalchemy import Connection
 
 import firm.channel.messages as messages_mod
 from firm import channel as channel_pkg
@@ -286,3 +287,77 @@ def test_explicit_trim_budget_across_topics(bus):
     for i in range(5):
         bus.broadcast(str(i % 2), str(i))
     assert [bus.trim() for _ in range(4)] == [2, 2, 1, 0]
+
+
+def test_late_subscriber_sees_only_new_messages_across_page_boundary(
+    bus: Channel | S3Channel, wait_for: Callable
+) -> None:
+    first: list[bytes] = []
+    late: list[bytes] = []
+    bus.subscribe("ordered", first.append)
+    messages = [str(i).encode() for i in range(130)]
+    for payload in messages[:127]:
+        bus.broadcast("ordered", payload)
+    bus.subscribe("ordered", late.append)
+    for payload in messages[127:]:
+        bus.broadcast("ordered", payload)
+    assert wait_for(lambda: first == messages and late == messages[127:])
+
+
+def test_ordered_batch_crosses_page_boundary(bus: Channel | S3Channel, wait_for: Callable) -> None:
+    seen: list[bytes] = []
+    bus.subscribe("batch", seen.append)
+    bus.broadcast_many("batch", [b"a"] * 127)
+    bus.broadcast_many("batch", ["b", b"c"])
+    assert wait_for(lambda: seen == [b"a"] * 127 + [b"b", b"c"], timeout=10)
+    with pytest.raises(ValueError):
+        bus.broadcast_many("batch", [b"d"] * 129)
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_subscribe_during_interleaved_batch(
+    channel: Channel, backend: str, monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    """A lower uncommitted id belongs to the same batch as the following higher id."""
+    from firm.channel.channel import Listener
+
+    monkeypatch.setattr(Listener, "start", lambda self: None)
+    received = []
+    if active:
+        channel.subscribe("room", lambda _: None)
+    if backend == "sqlite":
+        # SQLite serializes writers. Simulate an id gap filled after subscribe.
+        from sqlalchemy import insert
+
+        from firm.channel.keys import channel_hash
+        from firm.channel.schema import messages
+
+        def write(ident: int, payload: bytes) -> None:
+            with channel.engine.begin() as conn:
+                conn.execute(
+                    insert(messages).values(
+                        id=ident,
+                        channel=b"room",
+                        channel_hash=channel_hash(b"room"),
+                        payload=payload,
+                    )
+                )
+
+        write(2, b"old")
+        channel.subscribe("room", received.append)
+        write(1, b"a")
+        write(3, b"b")
+    else:
+        original = messages_mod.insert_message
+
+        def interleave(conn: Connection, name: bytes, data: bytes) -> None:
+            original(conn, name, data)
+            if data == b"a":
+                channel.broadcast("room", b"old")
+                channel.subscribe("room", received.append)
+
+        monkeypatch.setattr(messages_mod, "insert_message", interleave)
+        channel.broadcast_many("room", [b"a", b"b"])
+    channel._dispatch_new()
+    channel._dispatch_new()
+    assert received == [b"a", b"b"]

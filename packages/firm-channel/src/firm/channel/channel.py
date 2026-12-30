@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 
 from sqlalchemy import Engine
@@ -74,10 +74,8 @@ class Channel:
             schema.create_all(self.engine)
 
         self._lock = threading.Lock()
-        self._subscribers: dict[bytes, list[Callback]] = {}
-        # Per-channel subscription anchor: only ids above it are delivered, so a fresh
-        # subscription never replays the pre-existing backlog.
-        self._channel_anchor: dict[bytes, int] = {}
+        # Each callback has its own subscription boundary, even on an active channel.
+        self._subscribers: dict[bytes, list[tuple[Callback, set[int]]]] = {}
         # Scan floor: every id <= floor was either delivered or has out-waited commit_grace.
         # The listener re-queries everything above it and de-duplicates via _delivered, which
         # holds the already-dispatched ids still inside the re-scan window.
@@ -96,22 +94,28 @@ class Channel:
         if self.auto_trim:
             self.trimmer.maybe_trigger(1)
 
+    def broadcast_many(self, channel: str | bytes, payloads: Sequence[str | bytes]) -> None:
+        """Publish up to 128 ordered messages to one topic in one transaction."""
+        if isinstance(payloads, (str, bytes)) or not 1 <= len(payloads) <= 128:
+            raise ValueError("expected a batch of 1 to 128 messages")
+        ch = normalize_channel(channel)
+        with transaction(self.engine) as conn:
+            for payload in payloads:
+                messages.insert_message(
+                    conn, ch, payload.encode() if isinstance(payload, str) else payload
+                )
+        if self.auto_trim:
+            self.trimmer.maybe_trigger(len(payloads))
+
     def subscribe(self, channel: str | bytes, callback: Callback) -> None:
         """Call ``callback(payload)`` for each future message on ``channel``. Starts the background
         listener on the first subscription."""
         ch = normalize_channel(channel)
         with self._lock:
             self._ensure_listener_locked()
-            if ch not in self._subscribers:
-                self._subscribers[ch] = []
-                # A fresh channel only sees messages from now on, not the existing backlog.
-                # Anchor at the current max id: broadcasts committed by subscribe time are
-                # excluded, but ``current_max_id`` sees only committed ids, so a broadcast whose
-                # insert is still in flight (commits after this) has a higher id and will be
-                # delivered.
-                with transaction(self.engine) as conn:
-                    self._channel_anchor[ch] = messages.current_max_id(conn)
-            self._subscribers[ch].append(callback)
+            with transaction(self.engine) as conn:
+                visible = messages.visible_ids(conn, ch, self._scan_floor)
+            self._subscribers.setdefault(ch, []).append((callback, visible))
 
     def unsubscribe(self, channel: str | bytes, callback: Callback) -> None:
         """Remove a previously registered ``callback``. The listener keeps running for the rest."""
@@ -120,11 +124,12 @@ class Channel:
             callbacks = self._subscribers.get(ch)
             if not callbacks:
                 return
-            with contextlib.suppress(ValueError):
-                callbacks.remove(callback)
+            for index, (registered, _) in enumerate(callbacks):
+                if registered == callback:
+                    callbacks.pop(index)
+                    break
             if not callbacks:
                 del self._subscribers[ch]
-                self._channel_anchor.pop(ch, None)
 
     def trim(self) -> int:
         """Delete a batch of messages older than ``message_retention``. Returns how many."""
@@ -147,11 +152,12 @@ class Channel:
     # -- internals ---------------------------------------------------------------------------
 
     def _ensure_listener_locked(self) -> None:
-        """Start the listener thread once, anchoring the scan floor at the current max id so
-        no pre-existing message is delivered. Caller holds ``self._lock``."""
+        """Start the listener at the settled floor. Caller holds ``self._lock``."""
         if self._listener is None:
             with transaction(self.engine) as conn:
-                self._scan_floor = messages.current_max_id(conn)
+                self._scan_floor = messages.settled_id(
+                    conn, now_utc() - timedelta(seconds=self.commit_grace)
+                )
             self._listener = Listener(self, self.polling_interval)
             self._listener.start()
 
@@ -187,18 +193,22 @@ class Channel:
                 confirmed_floor = max(confirmed_floor, message_id)
             with self._lock:
                 callbacks = self._subscribers.get(ch)
-                anchor = self._channel_anchor.get(ch, 0)
-                if callbacks is None or message_id <= anchor or message_id in self._delivered:
+                if callbacks is None or message_id in self._delivered:
                     continue
                 self._delivered.add(message_id)
-                targets = list(callbacks)
+                targets = [cb for cb, visible in callbacks if message_id not in visible]
+                for _, visible in callbacks:
+                    visible.discard(message_id)
             for callback in targets:
                 # A subscriber error never breaks the listener or the other subscribers.
                 with contextlib.suppress(Exception):
                     callback(payload)
                 delivered += 1
         with self._lock:
-            if confirmed_floor > self._scan_floor:
+            if confirmed_floor > self._scan_floor and self._subscribers.keys() <= set(channels):
+                for subscribers in self._subscribers.values():
+                    for _, visible in subscribers:
+                        visible.difference_update({i for i in visible if i <= confirmed_floor})
                 self._scan_floor = confirmed_floor
                 self._delivered = {i for i in self._delivered if i > confirmed_floor}
         return delivered

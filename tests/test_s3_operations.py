@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from firm._core.clock import now_utc
 from firm._core.s3.objects import ObjectConflict
 from firm.queue import S3Queue, job
+from firm.queue.s3 import Claim
 from firm.queue.scheduler import RecurringTask
 from firm.ui import build_dashboard
 from firm.ui.app import DashboardApp, UIRequest
@@ -449,7 +451,11 @@ def test_hot_queue_stages_each_argument_once_and_drains_across_pages():
         with ThreadPoolExecutor(64) as pool:
             with patch.object(queue.store, "put", side_effect=stage) as uploads:
                 batches = list(pool.map(publish, range(64)))
-            assert uploads.call_count == 192
+            assert (
+                sum(call.args[0].startswith(queue._payloads) for call in uploads.call_args_list)
+                == 192
+            )
+            assert uploads.call_count == 193  # One immutable queue registration.
             ids = {i for batch in batches for i in batch}
             assert len(ids) == 192
             assert set(pool.map(consume, range(192))) == ids
@@ -498,3 +504,169 @@ def test_stop_skips_waiting_claims():
             worker.request_stop()
         assert [lane.result() for lane in lanes] == [False] * 3
     assert q.size() == 1
+
+
+def test_selectors_priority_pause_and_order() -> None:
+    from firm.queue import S3Worker
+    from firm.queue.cli import _selected
+
+    seen = []
+
+    @job(queue="reports-z", priority=-10)
+    def urgent() -> None:
+        seen.append("urgent")
+
+    @job(queue="reports-a")
+    def normal() -> None:
+        seen.append("normal")
+
+    q = S3Queue("b", client=MemoryS3())
+    a, z = _selected(q, "reports-a,reports-*", False)
+    assert [a.name, z.name] == ["reports-a", "reports-z"]
+    a.enqueue(normal)
+    z.enqueue(urgent)
+    assert S3Worker(a, z).run_once()
+    a.enqueue(normal)
+    worker = S3Worker(a, z, global_priority=True)
+    assert worker.run_once()
+    z.enqueue(urgent)
+    z.set_paused(True)
+    assert worker.run_once() and not worker.run_once()
+    assert seen == ["normal", "urgent", "normal"]
+
+
+def test_s3_filtered_actions_are_state_guarded() -> None:
+    q = S3Queue("b", client=MemoryS3())
+    work = job()(lambda n: n)
+    q.enqueue_many([(work, ("private",), {})] * 3)
+    q.fail(q.claim(), error=ValueError("private"))
+    q.fail(q.claim(), error=RuntimeError("private"))
+    app = DashboardApp(build_dashboard(queue_s3=q))
+    view = app.handle(UIRequest("GET", "/s3/queue", query="exception=ValueError"))
+    assert view.status == 200 and b"Retry selected" in view.body
+    assert b"private" not in view.body and b"RuntimeError" not in view.body
+    assert q.inspect_page(search="LAMBDA", class_name=work.class_name, exception="ValueError")[
+        "rows"
+    ] == [q.job_detail(1)]
+    active = q.claim()
+    assert not q.discard_job(active.id)
+    assert app.handle(UIRequest("POST", "/s3/queue/3/discard-ready")).status == 409
+    assert (
+        app.handle(UIRequest("POST", "/s3/queue/bulk", body=b"id=1&id=3&action=retry")).status
+        == 303
+    )
+    assert q.job_detail(1)["state"] == "ready" and q.job_detail(3)["state"] == "claimed"
+    assert (
+        app.handle(UIRequest("POST", "/s3/queue/bulk", body=b"id=1&id=2&action=discard")).status
+        == 303
+    )
+    assert q.job_detail(1) and q.job_detail(2) is None
+    q.acknowledge(active)
+    assert app.handle(UIRequest("POST", "/s3/queue/1/discard-ready")).status == 303
+    assert q.job_detail(1) is None
+
+
+def test_background_refresh_and_worker_presence() -> None:
+    from threading import Event
+
+    q = S3Queue("b", client=MemoryS3())
+    refreshed = Event()
+    worker = q.worker(index_interval=0.1)
+    with patch.object(q, "refresh_claim_index", side_effect=lambda: refreshed.set()):
+        worker.start()
+        try:
+            assert refreshed.wait(5)
+            info = next(iter(q.workers().values()))
+            assert info["pid"] and info["host"] and info["started"]
+        finally:
+            worker.stop(timeout=None)
+    assert not q.workers()
+
+
+def test_job_discard_loses_to_concurrent_claim() -> None:
+    client = MemoryS3()
+    q = S3Queue("b", client=client)
+    other = S3Queue("b", client=client)
+    q.enqueue(job()(lambda: None))
+    swap = q.store.swap
+    claimed = []
+
+    def race(*args: Any, **kwargs: Any) -> bool:
+        claimed.append(other.claim())
+        return swap(*args, **kwargs)
+
+    with patch.object(q.store, "swap", side_effect=race):
+        assert not q.discard_job(1, state="ready")
+    other.acknowledge(claimed[0])
+
+
+def test_s3_filtered_cache_and_topic_history() -> None:
+    from firm.cache import S3Cache
+    from firm.channel import S3Channel
+
+    client = MemoryS3()
+    cache = S3Cache("b", client=client)
+    cache.set("private-key", "private-value")
+    cache.set("other", "x" * 2048)
+    channel = S3Channel("b", client=client)
+    channel.broadcast_many("private-topic", ["private-message"] * 128)
+    channel.broadcast("private-topic", "last")
+    app = DashboardApp(build_dashboard(cache_s3=cache, channel_s3=channel))
+    digest = cache._key("private-key").removeprefix(cache.root)
+    view = app.handle(UIRequest("GET", "/s3/cache", query=f"hash={digest}&size=lt1k&age=1h"))
+    assert view.status == 200 and b"private" not in view.body and b"live" in view.body
+    assert app.handle(UIRequest("GET", "/s3/cache", query="hash=../")).status == 400
+    assert cache.inspect_page(key_prefix=digest, min_byte_size=1024)["rows"] == []
+    topic = channel.inspect_page()["rows"][0]["topic"]
+    view = app.handle(UIRequest("GET", "/s3/channels", query=f"topic={topic}"))
+    assert view.status == 200 and b"private" not in view.body and b"cursor=105" in view.body
+    assert channel.message_page(topic, "105")["rows"][0]["sequence"] == 104
+    assert not channel.message_page(topic, until="2000-01-01T00:00")["rows"]
+    assert app.handle(UIRequest("GET", "/s3/channels", query="topic=../")).status == 400
+
+
+def test_s3_queue_totals_group_failures() -> None:
+    q = S3Queue("b", client=MemoryS3())
+    task = job()(lambda: None)
+    q.enqueue(task)
+    q.fail(q.claim(), error=RuntimeError("private"))
+    view = DashboardApp(build_dashboard(queue_s3=q)).handle(UIRequest("POST", "/s3/queue/summary"))
+    assert view.status == 200 and b"Failed jobs by exception" in view.body
+    assert q.overview()["exceptions"] == [{"exception": "RuntimeError", "failed": 1}]
+    assert q.overview()["top"] == [{"job": task.class_name, "jobs": 1}]
+
+
+def test_global_worker_rechecks_priority_after_lost_claim() -> None:
+    from firm.queue import S3Worker
+
+    seen = []
+    client = MemoryS3()
+    a = S3Queue("b", client=client)
+    b = S3Queue("b", name="other", client=client)
+
+    @job(priority=0)
+    def first() -> None:
+        seen.append(0)
+
+    @job(queue="other", priority=1)
+    def second() -> None:
+        seen.append(1)
+
+    @job(priority=2)
+    def third() -> None:
+        seen.append(2)
+
+    a.enqueue(first)
+    a.enqueue(third)
+    b.enqueue(second)
+    worker = S3Worker(a, b, global_priority=True)
+    take = a._take
+
+    def race(ident: int, blocked: set[str]) -> tuple[Claim | None, bool]:
+        assert S3Queue("b", client=client).run_once()
+        return take(ident, blocked)
+
+    with patch.object(a, "_take", side_effect=race):
+        assert worker.run_once()
+    assert seen == [0, 1]
+    assert worker.run_once() and seen == [0, 1, 2]

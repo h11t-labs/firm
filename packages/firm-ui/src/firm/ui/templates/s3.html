@@ -6,7 +6,7 @@
 {% if summary %}
 <div class="tw"><table>{% for k,v in summary.items() %}<tr><th>{{ k | replace("_"," ") | title }}</th><td class="mono">{{ v }}</td></tr>{% endfor %}</table></div>
 {% endif %}
-{% for heading,items in [("Busiest channels",busiest),("Recent entries" if kind == "cache" else "Recent messages",recent)] %}
+{% for heading,items in [("Job classes" if kind == "queue" else "Busiest channels",busiest),("Failed jobs by exception",exceptions),("Recent entries" if kind == "cache" else "Recent messages",recent)] %}
 {% if items %}
 <Section title={{ heading }} />
 <div class="tw"><table><tr>{% for field in items[0] %}<th>{{ field | replace("_"," ") | title }}</th>{% endfor %}</tr>
@@ -18,15 +18,37 @@
 {% if kind == "cache" and limits != (none, none) %}
 <form method="post" action="{{ urls.prefix }}/s3/cache/trim"{{ confirm("Evict expired and oldest entries under the configured limits?") }}><button>Trim one batch</button> Limits · {{ limits[0] if limits[0] is not none else "unlimited" }} entries · {{ limits[1] if limits[1] is not none else "unlimited" }} bytes</form>
 {% endif %}
+{% if kind == "cache" %}
+<form method="get" action="{{ urls.prefix }}/s3/cache">
+{% if searchable_keys %}<label>Key pattern <input name="pattern" placeholder="user:123:*" value="{{ filters.get('pattern','') }}"></label>{% endif %}
+<label>Key hash prefix <input name="hash" value="{{ filters.get('hash','') }}"></label>
+{% for field,choices in [("size",cache_sizes),("age",cache_ages)] %}
+<label>{{ field | title }} <select name="{{ field }}"><option value="">All</option>{% for k,item in choices.items() %}<option value="{{ k }}"{% if filters.get(field) == k %} selected{% endif %}>{{ item[0] }}</option>{% endfor %}</select></label>
+{% endfor %}
+<button>Filter entries</button></form>
+{% endif %}
+{% if topic %}
+<a href="{{ urls.prefix }}/s3/channels">All topics</a>
+<form method="get" action="{{ urls.prefix }}/s3/channels">
+<input type="hidden" name="topic" value="{{ topic }}">
+{% for field in ("since","until") %}<label>{{ field | title }} (UTC) <input type="datetime-local" name="{{ field }}" value="{{ filters.get(field,'') }}"></label>{% endfor %}
+<button>Filter messages</button></form>
+{% endif %}
 {% if states %}
-<form method="get" action="{{ urls.prefix }}/s3/queue"><label>State <select name="state"><option value="">All jobs</option>{% for s in states %}<option value="{{ s }}"{% if selected_state == s %} selected{% endif %}>{{ s | title }}</option>{% endfor %}</select></label> <button>Filter jobs</button></form>
+<form method="get" action="{{ urls.prefix }}/s3/queue"><label>State <select name="state"><option value="">All jobs</option>{% for s in states %}<option value="{{ s }}"{% if selected_state == s %} selected{% endif %}>{{ s | title }}</option>{% endfor %}</select></label>
+<label>Job or ID <input name="search" value="{{ filters.search }}"></label>
+<label>Exact class <input name="class_name" value="{{ filters.class_name }}"></label>
+<label>Exception <input name="exception" value="{{ filters.exception }}"></label>
+<button>Filter jobs</button></form>
 <p class="secondary">Filtering may scan all pages. {% if workers is none %}<a href="{{ urls.prefix }}/s3/queue?workers=1">Show worker heartbeats</a>{% else %}Worker heartbeats · {{ workers | length }} active{% endif %}</p>
-{% if workers %}<div class="tw"><table><tr><th>Worker</th><th>Threads</th><th>Preferred shard</th><th>Last seen (UTC)</th></tr>
-{% for ident,worker in workers.items() %}<tr><td class="mono">{{ ident[:12] }}</td><td>{{ worker.threads }}</td><td>{{ worker.affinity | default("All") }}</td><td>{{ worker.heartbeat[:19] | replace("T"," ") }}</td></tr>{% endfor %}
+{% if workers %}<div class="tw"><table><tr><th>Worker</th><th>Host</th><th>PID</th><th>Started (UTC)</th><th>Threads</th><th>Preferred shard</th><th>Last seen (UTC)</th></tr>
+{% for ident,worker in workers.items() %}<tr><td class="mono">{{ ident[:12] }}</td><td>{{ worker.host | default("—") }}</td><td>{{ worker.pid | default("—") }}</td><td>{{ (worker.started | default("—"))[:19] | replace("T"," ") }}</td><td>{{ worker.threads }}</td><td>{{ worker.affinity | default("All") }}</td><td>{{ worker.heartbeat[:19] | replace("T"," ") }}</td></tr>{% endfor %}
 </table></div>{% endif %}
 {% endif %}
 <div class="storage-controls"><Section title="Current page"><div class="actions">
 {% if kind == "queue" %}
+<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/refresh-index"><button>Refresh priority index</button></form>
+{% if selected_state == "finished" %}<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/clear-finished"{{ confirm("Delete up to 500 retained results across this queue?") }}><button class="danger">Clear finished batch</button></form>{% endif %}
 {% if paused %}<strong>Paused</strong>{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ 'resume' if paused else 'pause' }}"><button>{{ 'Resume' if paused else 'Pause' }}</button></form>
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/retry-all"{{ confirm("Retry every failed job in this queue?") }}><button>Retry all failed</button></form>
@@ -38,23 +60,32 @@
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/channels/trim"{{ confirm("Remove expired messages from every topic?") }}><button>Trim older than {{ retention }}s</button></form>
 {% endif %}
 </div></Section></div>
+{% if rows and selected_state == "failed" %}
+<form id="s3-bulk" method="post" action="{{ urls.prefix }}/s3/queue/bulk"{{ confirm("Apply this action to the selected failed jobs?") }}>
+<button name="action" value="retry">Retry selected</button>
+<button class="danger" name="action" value="discard">Discard selected</button>
+</form>
+{% endif %}
 {% if rows %}
 <div class="tw"><table><tr>
 {% for column in rows[0] %}<th>{{ column | replace("_"," ") | title }}</th>{% endfor %}
 {% if kind == "queue" %}<th>Actions</th>{% endif %}</tr>
 {% for row in rows %}<tr>
-{% for column,value in row.items() %}<td class="mono">{% if column in ("topic","key") %}<span title="{{ value }}">{{ value[:16] }}…</span>{% elif column in ("due","last_at","created") %}{{ value[:19] | replace("T"," ") }}{% else %}{{ value }}{% endif %}</td>{% endfor %}
+{% for column,value in row.items() %}<td class="mono">{% if column == "id" and kind == "queue" %}<a href="{{ urls.prefix }}/s3/queue/{{ value }}">{{ value }}</a>{% elif column == "topic" %}<a title="{{ value }}" href="{{ urls.prefix }}/s3/channels?topic={{ value }}">{{ value[:16] }}…</a>{% elif column == "key" %}<span title="{{ value }}">{{ value[:16] }}…</span>{% elif column in ("due","last_at","created") %}{{ value[:19] | replace("T"," ") }}{% else %}{{ value }}{% endif %}</td>{% endfor %}
 {% if kind == "queue" %}<td>{% if row.state == "failed" %}
+{% if selected_state == "failed" %}<input form="s3-bulk" type="checkbox" name="id" value="{{ row.id }}" aria-label="Select job {{ row.id }}">{% endif %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/retry"><button>Retry</button></form>
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/discard"{{ confirm("Discard this failed S3 job?") }}><button class="danger">Discard</button></form>
+{% elif row.state in ("ready", "scheduled", "blocked") %}
+<form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/discard-{{ row.state }}"{{ confirm("Discard this job if still unclaimed?") }}><button class="danger">Discard</button></form>
 {% elif row.state == "finished" %}
 <form class="inline" method="post" action="{{ urls.prefix }}/s3/queue/{{ row.id }}/forget"{{ confirm("Delete this stored result?") }}><button class="danger">Forget result</button></form>
 {% endif %}</td>{% endif %}</tr>{% endfor %}
 </table></div>
 {% else %}<Empty text="No entries on this page." />{% endif %}
 <div class="actions">
-{% if cursor %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}{% if selected_state %}?state={{ selected_state }}{% endif %}">First page</a>{% endif %}
-{% if following %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}?cursor={{ following }}{% if selected_state %}&amp;state={{ selected_state }}{% endif %}">Next page</a>{% endif %}
+{% if cursor %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}{% if filter_query %}?{{ filter_query }}{% endif %}">First page</a>{% endif %}
+{% if following %}<a class="btn" href="{{ urls.prefix }}/s3/{{ kind }}?cursor={{ following }}{% if filter_query %}&amp;{{ filter_query }}{% endif %}">Next page</a>{% endif %}
 </div>
 <p class="secondary">Times in UTC. {% if kind == "channels" %}Message counts cover the latest page of each topic. {% endif %}Automatic refresh incurs S3 requests.</p>
 {% if recurring %}

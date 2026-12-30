@@ -106,12 +106,12 @@ def test_retry_all_failed_retries_each_job_once(
     chunks = 0
 
     @contextmanager
-    def begin() -> Iterator[Connection]:
+    def begin(engine: Engine) -> Iterator[Connection]:
         # Fast workers: by the time the next chunk starts, whatever the previous one re-readied
         # has been claimed and has failed again (for two rounds, so a regression still ends).
         nonlocal chunks
         chunks += 1
-        with real.begin() as conn:
+        with runtime.dialect.begin_claim_tx(engine) as conn:
             if 1 < chunks <= 3:
                 ready = schema.ready_executions
                 for job_id in conn.execute(select(ready.c.job_id)).scalars().all():
@@ -121,7 +121,10 @@ def test_retry_all_failed_retries_each_job_once(
                     )
             yield conn
 
-    racing = SimpleNamespace(engine=SimpleNamespace(begin=begin, connect=real.connect))
+    racing = SimpleNamespace(
+        engine=real,
+        dialect=SimpleNamespace(begin_claim_tx=begin, with_row_lock=runtime.dialect.with_row_lock),
+    )
     assert maintenance.retry_all_failed(racing, batch_size=1) == 2
 
 
@@ -421,3 +424,25 @@ def test_expired_blocked_jobs_are_released_by_maintenance(
     assert run_maintenance(runtime) == 1
     assert count(schema.blocked_executions) == 0
     assert count(schema.ready_executions) == 1
+
+
+def test_unknown_concurrency_spec_keeps_failed_job(
+    runtime: Runtime, count: Callable[..., int]
+) -> None:
+    from unittest.mock import patch
+
+    @bq.job(concurrency={"to": 1, "on_conflict": "discard"})
+    def fails() -> None:
+        raise ValueError("boom")
+
+    ident = fails.enqueue()
+    run_ready(runtime)
+    assert fails.enqueue() is not None
+    with patch("firm.queue.maintenance._spec_for", return_value=None):
+        assert not maintenance.retry_failed(runtime, ident)
+        assert maintenance.retry_all_failed(runtime, batch_size=1) == 0
+    assert count(schema.failed_executions) == 1
+    assert count(schema.scheduled_executions) == 0
+    assert count(schema.ready_executions) == 1
+    assert maintenance.retry_failed(runtime, ident)
+    assert count(schema.blocked_executions) == 1

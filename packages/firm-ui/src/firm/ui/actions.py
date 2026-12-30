@@ -30,6 +30,10 @@ def retry_all(runtime: Runtime) -> int:
     return maintenance.retry_all_failed(runtime)
 
 
+def retry_all_report(runtime: Runtime) -> tuple[int, int]:
+    return maintenance.retry_all_report(runtime)
+
+
 def discard(runtime: Runtime, job_id: int) -> bool:
     """Delete a job and everything attached to it; refused while the job is running."""
     return maintenance.discard_job(runtime, job_id)

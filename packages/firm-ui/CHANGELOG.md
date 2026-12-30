@@ -6,6 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
+- Require compatible queue, cache and channel versions for dashboard actions and S3 views.
+
+- Load SQL job policies with `--import` and report skipped manual retries.
+
+- Add S3 job details, bulk actions, queue and cache filters, and per-topic
+  history. Sensitive job diagnostics and raw cache names require opt-in.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added

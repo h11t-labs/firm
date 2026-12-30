@@ -189,6 +189,7 @@ channel = Channel("sqlite:///cable.db", engine=None, polling_interval=0.1,
                   create_schema=True)
 
 channel.broadcast(name, payload)    # name/payload: str|bytes (str payloads are UTF-8 encoded)
+channel.broadcast_many(name, [payload, b"next"])  # one topic, 1–128 messages
 channel.subscribe(name, callback)   # callback(payload: bytes); only future messages; per-process
 channel.unsubscribe(name, callback)
 channel.trim()                      # -> int

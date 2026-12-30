@@ -31,6 +31,22 @@ def current_max_id(conn: Connection) -> int:
     return conn.execute(select(func.max(_messages.c.id))).scalar() or 0
 
 
+def settled_id(conn: Connection, cutoff: datetime) -> int:
+    """Keep the live commit window open even on the first subscription."""
+    stmt = select(func.max(_messages.c.id)).where(_messages.c.created_at <= cutoff)
+    return conn.execute(stmt).scalar() or 0
+
+
+def visible_ids(conn: Connection, channel: bytes, floor: int) -> set[int]:
+    """Take a single statement snapshot of this topic above the settled floor."""
+    stmt = select(_messages.c.id).where(
+        _messages.c.channel_hash == channel_hash(channel),
+        _messages.c.channel == channel,
+        _messages.c.id > floor,
+    )
+    return set(conn.execute(stmt).scalars())
+
+
 def message_count(conn: Connection) -> int:
     return conn.execute(select(func.count()).select_from(_messages)).scalar() or 0
 

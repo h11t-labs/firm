@@ -13,7 +13,7 @@ from sqlalchemy import delete, insert, select
 
 from .._core.clock import now_utc
 from .._core.config import Runtime
-from . import queries, schema
+from . import queries, schema, semaphore
 
 _ready = schema.ready_executions
 _pauses = schema.pauses
@@ -62,13 +62,18 @@ def clear(runtime: Runtime, queue: str) -> int:
     dialect = runtime.dialect
     with dialect.begin_claim_tx(runtime.engine) as conn:
         stmt = dialect.with_skip_locked(
-            select(_ready.c.id, _ready.c.job_id).where(_ready.c.queue_name == queue)
+            select(_ready.c.id, _ready.c.job_id, _jobs.c.concurrency_key)
+            .join(_jobs, _jobs.c.id == _ready.c.job_id)
+            .where(_ready.c.queue_name == queue)
         )
         rows = conn.execute(stmt).all()
         if not rows:
             return 0
         conn.execute(delete(_ready).where(_ready.c.id.in_([row.id for row in rows])))
         conn.execute(delete(_jobs).where(_jobs.c.id.in_([row.job_id for row in rows])))
+        # Transfer each released slot only after deleting the original selection.
+        for key in sorted(row.concurrency_key for row in rows if row.concurrency_key is not None):
+            semaphore.forfeit_slot(conn, dialect, key)
         return len(rows)
 
 

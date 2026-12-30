@@ -151,7 +151,12 @@ def test_cache_workload():
         patch("firm.cache.s3.now_utc", lambda: expired),
         client.measure("cache_expire"),
     ):
-        assert cold.expire() == N and not client.data
+        assert cold.expire() == N
+        # The only retained metadata is a bounded set of deletion revisions.
+        assert 0 < len(client.data) <= 256
+        for key, (body, _) in client.data.items():
+            assert key.startswith(cold.store.prefix + "cache-deletes/v1/")
+            assert set(json.loads(body)) == {"revision"}
         assert client.count["DELETE"] == N and client.count["LIST"] == (N + 999) // 1000
 
 
@@ -289,3 +294,135 @@ def test_claim_shard_preserves_priority_and_steals():
     assert next(iter(queue.workers().values()))["affinity"] == "1/2"
     worker._heartbeat.on_stop()
     assert not queue.workers()
+
+
+def test_queue_index_refresh_only_reads_changed_pages() -> None:
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    work = job()(lambda i: i)
+    for start in range(0, 513, 128):
+        queue.enqueue_many([(work, (i,), {}) for i in range(start, min(start + 128, 513))])
+    assert queue.refresh_claim_index() == 4
+    with client.measure("queue_index_unchanged"):
+        assert S3Queue("b", client=client).refresh_claim_index() == 4
+        assert client.count["GET"] == 1 and client.count["PUT"] == 0
+    queue.enqueue(work, 513)
+    with client.measure("queue_index_one_change"):
+        assert S3Queue("b", client=client).refresh_claim_index() == 4
+        assert client.count["GET"] == 2 and client.count["PUT"] == 1
+
+
+def test_expiry_scan_reuses_only_current_metadata() -> None:
+    client = Meter()
+    cache = S3Cache("b", client=client)
+    cache.set_multi({"a": 1, "b": 2})
+    assert cache.summary()["entries"] == 2
+    with client.measure("expiry_unchanged"):
+        assert cache.expiry.run_once() == 0
+        assert client.count["GET"] == 0 and client.count["LIST"] == 1
+    S3Cache("b", client=client).set("b", 3)
+    with client.measure("expiry_changed"):
+        assert cache.summary()["entries"] == 2
+        assert client.count["GET"] == 1
+    with patch("firm.cache.s3.now_utc", return_value=now_utc() + timedelta(days=15)):
+        assert cache.expiry.run_once() == 2
+
+
+def test_channel_batch_single_publication() -> None:
+    client = Meter()
+    bus = S3Channel("b", client=client)
+    with client.measure("channel_batch"):
+        bus.broadcast_many("topic", ["test"] * 128)
+        assert client.count["PUT"] == 1
+    assert bus.summary()["messages"] == 128
+
+
+def test_blocked_poll_reads_group_once_without_writes():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"to": 1})(lambda: None)
+    ids = queue.enqueue_many([(task, (), {})] * 61)
+    held = queue.claim()
+    client.count.clear()
+    assert queue.claim() is None
+    assert client.count["PUT"] == 0
+    assert client.count["GET"] <= 4
+    queue.acknowledge(held)
+    assert queue.claim().id == ids[1]
+
+
+def test_due_retries_share_free_capacity():
+    queue = S3Queue("b", client=Meter())
+    task = job(concurrency={"to": 1})(lambda: None)
+    ids = []
+    for _ in range(3):
+        ids.append(queue.enqueue(task))
+        queue.fail(queue.claim(), retry_after=60)
+    later = now_utc() + timedelta(seconds=61)
+    with (
+        patch("firm.queue.s3.now_utc", return_value=later),
+        patch("firm.queue.s3_groups.now_utc", return_value=later),
+    ):
+        assert queue.size() == 1
+        assert queue.summary()["blocked"] == 2
+        assert queue.job_detail(ids[1])["state"] == "blocked"
+        assert queue.clear() == 1
+        assert queue.claim().id == ids[1]
+
+
+def test_channel_time_bounds_use_utc_instants():
+    channel = S3Channel("b", client=Meter())
+    stamp = now_utc().replace(microsecond=123456)
+    with patch("firm.channel.s3.now_utc", return_value=stamp):
+        channel.broadcast("topic", "value")
+    topic = channel.inspect_page()["rows"][0]["topic"]
+    start = stamp.isoformat(timespec="seconds") + "Z"
+    assert channel.message_page(topic, since=start)["rows"]
+    assert not channel.message_page(topic, until=start)["rows"]
+    offset = (stamp + timedelta(hours=1)).isoformat() + "+01:00"
+    assert channel.message_page(topic, since=offset)["rows"]
+    assert not channel.message_page(topic, until=offset)["rows"]
+
+
+def test_claim_checks_only_competitive_groups():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"to": 1, "key": lambda i: i})(lambda i: None)
+    for start in range(0, 1024, 128):
+        queue.enqueue_many([(task, (i,), {}) for i in range(start, start + 128)])
+    client.count.clear()
+    assert queue.claim().id == 1
+    assert client.count["GET"] <= 14
+    assert queue.claim(shard=1, shards=2).id == 129
+
+
+def test_clear_reuses_due_ranks_across_pages():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"to": 1, "key": lambda i: i})(lambda i: None)
+    due = now_utc() + timedelta(hours=1)
+    for start in range(0, 1024, 128):
+        queue._publish([(task, (i,), {}) for i in range(start, start + 128)], due)
+    with patch("firm.queue.s3.now_utc", return_value=due):
+        client.count.clear()
+        assert queue.job_detail(1)["state"] == "ready"
+        assert client.count["GET"] <= 10
+        client.count.clear()
+        assert queue.clear() == 1024
+        assert client.count["LIST"] == 2
+        assert client.count["GET"] <= 2 * 1024 + 3 * 8
+
+
+def test_expired_groups_share_publication_scan_only_within_one_view():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"duration": 2, "key": lambda i: i})(lambda i: None)
+    for start in (0, 128):
+        queue.enqueue_many([(task, (i,), {}) for i in range(start, start + 128)])
+    later = now_utc() + timedelta(seconds=30)
+    with patch("firm.queue.s3.now_utc", return_value=later):
+        for _ in range(2):
+            client.count.clear()
+            assert queue.size() == 256
+            assert client.count["LIST"] == 2
+            assert client.count["GET"] == 260

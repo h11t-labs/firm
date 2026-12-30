@@ -17,7 +17,7 @@ from .job import Job, job
 from .s3 import S3Queue
 from .s3_runtime import S3Worker, use_s3
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = [
     "Job",
