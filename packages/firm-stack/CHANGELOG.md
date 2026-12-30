@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-30
+
+- Upgrade selected extras together to keep S3 and dashboard APIs compatible.
+
 ## [1.3.0] - 2026-12-21
 
 ### Fixed

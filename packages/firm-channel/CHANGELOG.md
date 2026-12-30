@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
+- Normalize ISO time bounds to UTC for S3 message pages.
+
 - Add `broadcast_many` for ordered batches. Track subscription boundaries per
   callback, including SQL transactions that commit out of ID order.
 - Revalidate quiet S3 tails and expose per-topic message metadata.

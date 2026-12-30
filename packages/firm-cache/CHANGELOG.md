@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-30
+
+- Require firm-core 1.3 for digest prefix scans.
+
 - Use one expiry cutoff per multi-read and leave pending batches alone during expiry
   scans.
 

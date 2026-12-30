@@ -335,3 +335,50 @@ def test_channel_batch_single_publication() -> None:
         bus.broadcast_many("topic", ["test"] * 128)
         assert client.count["PUT"] == 1
     assert bus.summary()["messages"] == 128
+
+
+def test_blocked_poll_reads_group_once_without_writes():
+    client = Meter()
+    queue = S3Queue("b", client=client)
+    task = job(concurrency={"to": 1})(lambda: None)
+    ids = queue.enqueue_many([(task, (), {})] * 61)
+    held = queue.claim()
+    client.count.clear()
+    assert queue.claim() is None
+    assert client.count["PUT"] == 0
+    assert client.count["GET"] <= 4
+    queue.acknowledge(held)
+    assert queue.claim().id == ids[1]
+
+
+def test_due_retries_share_free_capacity():
+    queue = S3Queue("b", client=Meter())
+    task = job(concurrency={"to": 1})(lambda: None)
+    ids = []
+    for _ in range(3):
+        ids.append(queue.enqueue(task))
+        queue.fail(queue.claim(), retry_after=60)
+    later = now_utc() + timedelta(seconds=61)
+    with (
+        patch("firm.queue.s3.now_utc", return_value=later),
+        patch("firm.queue.s3_groups.now_utc", return_value=later),
+    ):
+        assert queue.size() == 1
+        assert queue.summary()["blocked"] == 2
+        assert queue.job_detail(ids[1])["state"] == "blocked"
+        assert queue.clear() == 1
+        assert queue.claim().id == ids[1]
+
+
+def test_channel_time_bounds_use_utc_instants():
+    channel = S3Channel("b", client=Meter())
+    stamp = now_utc().replace(microsecond=123456)
+    with patch("firm.channel.s3.now_utc", return_value=stamp):
+        channel.broadcast("topic", "value")
+    topic = channel.inspect_page()["rows"][0]["topic"]
+    start = stamp.isoformat(timespec="seconds") + "Z"
+    assert channel.message_page(topic, since=start)["rows"]
+    assert not channel.message_page(topic, until=start)["rows"]
+    offset = (stamp + timedelta(hours=1)).isoformat() + "+01:00"
+    assert channel.message_page(topic, since=offset)["rows"]
+    assert not channel.message_page(topic, until=offset)["rows"]

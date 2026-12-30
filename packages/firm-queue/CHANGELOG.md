@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project a
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
+- Skip blocked jobs before writing leases and account for due retries in ready counts and clear.
+
 - Reconcile abandoned S3 waiters and reserve slots for manual retries. SQL retries
   without a known concurrency policy leave the failed job intact.
 

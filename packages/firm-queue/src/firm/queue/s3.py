@@ -22,6 +22,7 @@ from .concurrency import ConcurrencySpec
 from .hooks import HOOKS
 from .job import Job, perform_sync
 from .registry import REGISTRY
+from .s3_groups import AdmissionView
 from .s3_publish import Publications
 from .s3_runtime import S3Worker, claim_next, handler_scope
 from .serialization import deserialize, serialize
@@ -208,6 +209,7 @@ class S3Queue(Publications):
     def _claim(self, shard: int, shards: int, stopping: Callable[[], bool] | None) -> Claim | None:
         def select_candidate() -> tuple[S3Queue, int] | None:
             now = now_utc()
+            view = AdmissionView(self, now, claiming=True)
             best = None
             candidates = {}
             pages = self._pages(self.key)
@@ -244,6 +246,12 @@ class S3Queue(Publications):
                         due = datetime.fromisoformat(row["due"])
                         if due > now:
                             future.append(due)
+                        elif row.get("group") and row["conflict"] == "block":
+                            # Another page or queue can release a permit without
+                            # changing this page's ETag. Recheck on the next poll.
+                            future.append(now)
+                            if view.eligible(row):
+                                ready.append((row["priority"], int(ident)))
                         else:
                             ready.append((row["priority"], int(ident)))
                     candidates[key] = (current, min(ready, default=None), min(future, default=None))
@@ -456,18 +464,19 @@ class S3Queue(Publications):
 
     states = ("ready", "scheduled", "claimed", "failed", "finished", "blocked")
 
-    def _state(self, row: Document, now: datetime, *, check_permits: bool = True) -> str:
+    def _state(self, row: Document, now: datetime, view: AdmissionView | None = None) -> str:
         if "result" in row:
             return "finished"
         if row["failed"]:
             return "failed"
         if datetime.fromisoformat(row["due"]) > now:
             return "claimed" if row["owner"] else "scheduled"
-        if check_permits and row.get("group") and row["conflict"] == "block":
-            permits = self._read(self.store.prefix + "groups/v1/" + row["group"])[0]
-            owners = self._promote(permits, now)
-            if row.get("reservation") not in owners and len(owners) >= row["limit"]:
-                return "blocked"
+        if (
+            row.get("group")
+            and row["conflict"] == "block"
+            and not (view or AdmissionView(self, now)).eligible(row)
+        ):
+            return "blocked"
         return "ready"
 
     def latest_page_status(self) -> dict[str, int | bool]:
@@ -495,12 +504,13 @@ class S3Queue(Publications):
         classes: Counter[str] = Counter()
         exceptions: Counter[str] = Counter()
         now = now_utc()
+        view = AdmissionView(self, now)
         oldest = now
         counts = dict.fromkeys(self.states, 0)
         pages = self.store.iter_objects(self._prefix(self.key), skip_empty=True)
         for key, _ in chain(pages, [(self.key, None)]):
             for row in self._read(key)[0].get("jobs", {}).values():
-                state = self._state(row, now)
+                state = self._state(row, now, view)
                 counts[state] += 1
                 if limit:
                     classes[row["name"]] += 1
@@ -529,13 +539,14 @@ class S3Queue(Publications):
 
         # Expired reservations are reconciled against published pages. Freeze
         # the selection before deleting any page, then recheck under each CAS.
+        view = AdmissionView(self, cutoff)
         selected: dict[str, set[str]] = {}
         for key, _ in self._pages(self.key):
             jobs = self._read(key)[0].get("jobs", {})
             ids = {
                 k
                 for k, row in jobs.items()
-                if not row["owner"] and self._state(row, cutoff) == "ready"
+                if not row["owner"] and self._state(row, cutoff, view) == "ready"
             }
             if ids:
                 selected[key] = ids
@@ -545,10 +556,13 @@ class S3Queue(Publications):
 
             def remove(doc: Document, candidates: set[str] = ids) -> tuple[bool, list[Document]]:
                 jobs = doc.get("jobs", {})
+                current = AdmissionView(self, cutoff)
                 victims = [
                     k
                     for k, row in jobs.items()
-                    if k in candidates and not row["owner"] and self._state(row, cutoff) == "ready"
+                    if k in candidates
+                    and not row["owner"]
+                    and self._state(row, cutoff, current) == "ready"
                 ]
                 payloads = [jobs.pop(k) for k in victims]
                 if victims:
@@ -618,6 +632,7 @@ class S3Queue(Publications):
         if self.paused():
             return None
         now = now_utc()
+        view = AdmissionView(self, now, claiming=True)
         best = None
         pages = self._pages(self.key)
         if len(pages) >= 5 and self._bounds is None:
@@ -638,7 +653,7 @@ class S3Queue(Publications):
                     row.get("created", row["due"]),
                     int(ident),
                 )
-                if (best is None or candidate < best) and self._state(row, now) == "ready":
+                if (best is None or candidate < best) and self._state(row, now, view) == "ready":
                     best = candidate
         return best
 
@@ -698,6 +713,7 @@ class S3Queue(Publications):
         before = int(cursor) if cursor else None
         rows = []
         now = now_utc()
+        view = AdmissionView(self, now)
         prefix = self._prefix(self.key)
         after = self._page(self.key, (before - 1) // PAGE_SIZE + 1) if before else ""
         pages = self.store.iter_objects(prefix, after=after, skip_empty=True)
@@ -713,7 +729,7 @@ class S3Queue(Publications):
                     continue
                 if search and search != ident and search.casefold() not in row["name"].casefold():
                     continue
-                state = self._state(row, now)
+                state = self._state(row, now, view)
                 if status and state != status:
                     continue
                 if len(rows) == limit:

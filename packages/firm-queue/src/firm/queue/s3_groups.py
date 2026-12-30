@@ -131,3 +131,54 @@ class Groups(Paged):
     def _unreserve(self, row: Document) -> None:
         if token := row.get("reservation"):
             self._permit(row["group"], token, row["limit"], None)
+
+
+class AdmissionView:
+    """One scan's permit snapshot. Only the conditional permit write grants a lease."""
+
+    def __init__(self, queue: Groups, now: datetime, *, claiming: bool = False) -> None:
+        self.queue = queue
+        self.now = now
+        self.claiming = claiming
+        self.owners: dict[str, dict[str, str]] = {}
+        self.ranks: dict[str, int] | None = None
+
+    def _owners(self, group: str) -> dict[str, str]:
+        if group not in self.owners:
+            doc = self.queue._read(self.queue.store.prefix + "groups/v1/" + group)[0]
+            self.owners[group] = self.queue._promote(doc, now_utc() if self.claiming else self.now)
+        return self.owners[group]
+
+    def eligible(self, row: Document) -> bool:
+        owners = self._owners(row["group"])
+        if row.get("reservation") in owners:
+            return True
+        free = row["limit"] - len(owners)
+        if free <= 0 or self.claiming:
+            return free > 0
+        # A claim selects one winner itself. Read-only views and clear must
+        # project each free slot only once, independently of page/filter order.
+        if self.ranks is None:
+            self.ranks = self._due_ranks()
+        return self.ranks.get(row["payload"], free) < free
+
+    def _due_ranks(self) -> dict[str, int]:
+        pending: dict[str, list[tuple[int, int, str]]] = {}
+        for page, _ in self.queue._pages(self.queue.key):
+            for ident, row in self.queue._read(page)[0].get("jobs", {}).items():
+                group = row.get("group")
+                if (
+                    not group
+                    or row["conflict"] != "block"
+                    or row["failed"]
+                    or "result" in row
+                    or datetime.fromisoformat(row["due"]) > self.now
+                    or row.get("reservation") in self._owners(group)
+                ):
+                    continue
+                pending.setdefault(group, []).append((row["priority"], int(ident), row["payload"]))
+        return {
+            payload: rank
+            for rows in pending.values()
+            for rank, (_, _, payload) in enumerate(sorted(rows))
+        }

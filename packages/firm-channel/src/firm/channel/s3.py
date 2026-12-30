@@ -11,7 +11,7 @@ import threading
 from base64 import b64decode, b64encode
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import chain
 from typing import Any
 
@@ -21,6 +21,15 @@ from .._core.s3.objects import digest
 from .._core.s3.state import PAGE_SIZE, Document, Paged, encode
 from .channel import ONE_DAY_SECONDS, Callback
 from .keys import normalize_channel
+
+
+def _utc_bound(value: str) -> str:
+    if not value:
+        return ""
+    instant = datetime.fromisoformat(value)
+    if instant.tzinfo is not None:
+        instant = instant.astimezone(UTC).replace(tzinfo=None)
+    return instant.isoformat(timespec="microseconds")
 
 
 @dataclass(eq=False)
@@ -118,6 +127,7 @@ class S3Channel(Paged):
             raise ValueError("invalid topic or page size")
         if cursor and not re.fullmatch("[1-9][0-9]{0,21}", cursor):
             raise ValueError("invalid cursor")
+        since, until = _utc_bound(since), _utc_bound(until)
         base = self.root + topic
         before = int(cursor) if cursor else None
         after = self._page(base, (before - 1) // PAGE_SIZE + 1) if before else ""
