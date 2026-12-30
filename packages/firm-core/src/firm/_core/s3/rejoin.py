@@ -13,6 +13,13 @@ Snapshot = dict[str, list[str]]
 
 def snapshot(client: Any, bucket: str, prefix: str) -> Snapshot:
     """Capture current versions and delete markers. Never request a pinned version."""
+    versions = _latest(client, bucket, prefix)
+    if not versions:
+        raise ValueError("empty recovery snapshot")
+    return versions
+
+
+def _latest(client: Any, bucket: str, prefix: str) -> Snapshot:
     versions: Snapshot = {}
     pages = client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix)
     for page in pages:
@@ -25,8 +32,6 @@ def snapshot(client: Any, bucket: str, prefix: str) -> Snapshot:
                 if key in versions or not version or version == "null":
                     raise ValueError("expected unique current versions in a versioned prefix")
                 versions[key] = [version, field]
-    if not versions:
-        raise ValueError("empty recovery snapshot")
     return versions
 
 
@@ -63,6 +68,11 @@ def wait_ready(
     clean = 0
     while True:
         stale = differences(client, bucket, prefix, expected)
+        # A missing key and an unreplicated delete marker both produce a 404.
+        current = _latest(client, bucket, prefix)
+        stale.update(
+            k for k in current.keys() | expected.keys() if current.get(k) != expected.get(k)
+        )
         elapsed = time.monotonic() - start
         if elapsed >= timeout:
             raise TimeoutError(f"rejoin failed after {elapsed:.2f}s with {len(stale)} stale keys")

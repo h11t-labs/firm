@@ -18,11 +18,15 @@ def test_rejoin_checks_every_key_and_tombstones(monkeypatch):
             "DeleteMarkers": [{"Key": "old", "VersionId": "d", "IsLatest": True}],
         },
     ]
+    versions = client.get_paginator.return_value
+    listing = Mock()
+    client.get_paginator.side_effect = {
+        "list_object_versions": versions,
+        "list_objects_v2": listing,
+    }.__getitem__
     expected = snapshot(client, "b", "")
     assert len(expected) == 3
-    client.get_paginator.return_value.paginate.return_value = [
-        {"Contents": [{"Key": "probe"}, {"Key": "counter"}]}
-    ]
+    listing.paginate.return_value = [{"Contents": [{"Key": "probe"}, {"Key": "counter"}]}]
     current = {"probe": "p", "counter": "1", "old": "1"}
 
     def get(Bucket, Key):
@@ -40,5 +44,22 @@ def test_rejoin_checks_every_key_and_tombstones(monkeypatch):
     client.get_object.reset_mock()
     wait_ready(client, "b", "", expected)
     assert client.get_object.call_count == 6
-    client.get_paginator.return_value.paginate.return_value = []
+    listing.paginate.return_value = []
     assert differences(client, "b", "", expected) == {"counter", "probe"}
+
+
+def test_rejoin_requires_two_consecutive_matching_delete_markers(monkeypatch):
+    client = Mock()
+    listing, versions = Mock(), Mock()
+    client.get_paginator.side_effect = {
+        "list_object_versions": versions,
+        "list_objects_v2": listing,
+    }.__getitem__
+    listing.paginate.return_value = []
+    client.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+    marker = [{"DeleteMarkers": [{"Key": "gone", "VersionId": "v2", "IsLatest": True}]}]
+    older = [{"DeleteMarkers": [{"Key": "gone", "VersionId": "v1", "IsLatest": True}]}]
+    versions.paginate.side_effect = [marker, [], marker, older, marker, marker]
+    monkeypatch.setattr("firm._core.s3.rejoin.time.sleep", lambda _: None)
+    wait_ready(client, "b", "", {"gone": ["v2", "DeleteMarkers"]})
+    assert client.get_object.call_count == 6
