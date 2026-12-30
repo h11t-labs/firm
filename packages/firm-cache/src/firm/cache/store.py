@@ -210,7 +210,7 @@ class Cache:
         )
 
     def get_multi(self, keys: Iterable[str | bytes]) -> dict[Any, Any]:
-        key_list = list(keys)
+        key_list = list(dict.fromkeys(keys))
         kb_map = {key: self._kb(key) for key in key_list}
         hashes = [key_hash(kb) for kb in kb_map.values()]
         result: dict[Any, Any] = dict.fromkeys(key_list)
@@ -236,7 +236,7 @@ class Cache:
     ) -> dict[Any, Any]:
         """Return a value for every key: the cached one where present, else ``default(key)`` —
         which is computed, written back, and included. A stored ``None`` counts as a hit."""
-        key_list = list(keys)
+        key_list = list(dict.fromkeys(keys))
         kb_map = {key: self._kb(key) for key in key_list}
         hashes = [key_hash(kb) for kb in kb_map.values()]
         with transaction(self.engine) as conn:

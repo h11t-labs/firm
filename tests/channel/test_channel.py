@@ -286,3 +286,18 @@ def test_explicit_trim_budget_across_topics(bus):
     for i in range(5):
         bus.broadcast(str(i % 2), str(i))
     assert [bus.trim() for _ in range(4)] == [2, 2, 1, 0]
+
+
+def test_late_subscriber_sees_only_new_messages_across_page_boundary(
+    bus: Channel | S3Channel, wait_for: Callable
+) -> None:
+    first: list[bytes] = []
+    late: list[bytes] = []
+    bus.subscribe("ordered", first.append)
+    messages = [str(i).encode() for i in range(130)]
+    for payload in messages[:127]:
+        bus.broadcast("ordered", payload)
+    bus.subscribe("ordered", late.append)
+    for payload in messages[127:]:
+        bus.broadcast("ordered", payload)
+    assert wait_for(lambda: first == messages and late == messages[127:])

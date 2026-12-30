@@ -74,10 +74,8 @@ class Channel:
             schema.create_all(self.engine)
 
         self._lock = threading.Lock()
-        self._subscribers: dict[bytes, list[Callback]] = {}
-        # Per-channel subscription anchor: only ids above it are delivered, so a fresh
-        # subscription never replays the pre-existing backlog.
-        self._channel_anchor: dict[bytes, int] = {}
+        # Each callback has its own subscription boundary, even on an active channel.
+        self._subscribers: dict[bytes, list[tuple[Callback, int]]] = {}
         # Scan floor: every id <= floor was either delivered or has out-waited commit_grace.
         # The listener re-queries everything above it and de-duplicates via _delivered, which
         # holds the already-dispatched ids still inside the re-scan window.
@@ -102,16 +100,9 @@ class Channel:
         ch = normalize_channel(channel)
         with self._lock:
             self._ensure_listener_locked()
-            if ch not in self._subscribers:
-                self._subscribers[ch] = []
-                # A fresh channel only sees messages from now on, not the existing backlog.
-                # Anchor at the current max id: broadcasts committed by subscribe time are
-                # excluded, but ``current_max_id`` sees only committed ids, so a broadcast whose
-                # insert is still in flight (commits after this) has a higher id and will be
-                # delivered.
-                with transaction(self.engine) as conn:
-                    self._channel_anchor[ch] = messages.current_max_id(conn)
-            self._subscribers[ch].append(callback)
+            with transaction(self.engine) as conn:
+                anchor = messages.current_max_id(conn)
+            self._subscribers.setdefault(ch, []).append((callback, anchor))
 
     def unsubscribe(self, channel: str | bytes, callback: Callback) -> None:
         """Remove a previously registered ``callback``. The listener keeps running for the rest."""
@@ -120,11 +111,12 @@ class Channel:
             callbacks = self._subscribers.get(ch)
             if not callbacks:
                 return
-            with contextlib.suppress(ValueError):
-                callbacks.remove(callback)
+            for index, (registered, _) in enumerate(callbacks):
+                if registered == callback:
+                    callbacks.pop(index)
+                    break
             if not callbacks:
                 del self._subscribers[ch]
-                self._channel_anchor.pop(ch, None)
 
     def trim(self) -> int:
         """Delete a batch of messages older than ``message_retention``. Returns how many."""
@@ -187,11 +179,10 @@ class Channel:
                 confirmed_floor = max(confirmed_floor, message_id)
             with self._lock:
                 callbacks = self._subscribers.get(ch)
-                anchor = self._channel_anchor.get(ch, 0)
-                if callbacks is None or message_id <= anchor or message_id in self._delivered:
+                if callbacks is None or message_id in self._delivered:
                     continue
                 self._delivered.add(message_id)
-                targets = list(callbacks)
+                targets = [cb for cb, anchor in callbacks if message_id > anchor]
             for callback in targets:
                 # A subscriber error never breaks the listener or the other subscribers.
                 with contextlib.suppress(Exception):

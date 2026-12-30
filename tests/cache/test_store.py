@@ -369,3 +369,18 @@ def test_encrypted_cache_reopen(contract_backend):
     with factory(**contract_backend, encrypt_key=key, auto_expire=False) as second:
         assert second.get("a") == {"payload": 42}
         assert second.decrement("i") == 1
+
+
+def test_fetch_multi_computes_each_distinct_miss_once(store: Cache | S3Cache) -> None:
+    calls: list[str] = []
+
+    def compute(key: str) -> int:
+        calls.append(key)
+        return len(calls)
+
+    store.set("nil", None)
+    keys = iter(["a", "nil", "b", "a", "nil"])
+    expected = {"a": 1, "nil": None, "b": 2}
+    assert store.fetch_multi(keys, compute) == expected
+    assert calls == ["a", "b"]
+    assert store.get_multi(expected) == expected

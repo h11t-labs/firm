@@ -206,7 +206,7 @@ class S3Cache(Documents):
         return tag is not None and self._remove(path, tag)
 
     def get_multi(self, keys: Iterable[str | bytes]) -> dict[Any, Any]:
-        return {key: self.get(key) for key in keys}
+        return {key: self.get(key) for key in dict.fromkeys(keys)}
 
     def set_multi(self, mapping: Mapping[str | bytes, Any]) -> None:
         for key, value in mapping.items():
@@ -215,7 +215,7 @@ class S3Cache(Documents):
     def fetch_multi(
         self, keys: Iterable[str | bytes], default: Callable[[Any], Any]
     ) -> dict[Any, Any]:
-        return {key: self.fetch(key, lambda k=key: default(k)) for key in keys}
+        return {key: self.fetch(key, lambda k=key: default(k)) for key in dict.fromkeys(keys)}
 
     def delete_multi(self, keys: Iterable[str | bytes]) -> int:
         return sum(self.delete(key) for key in keys)
