@@ -193,3 +193,23 @@ def test_quiet_channel_uses_one_get_per_topic():
         before = client.request_count
         assert channel._dispatch_new() == 0
         assert client.request_count - before == 10
+
+
+def test_quiet_channel_revalidates_tail_without_downloading_payload():
+    client = MemoryS3()
+    seen = []
+    with (
+        S3Channel("b", client=client, auto_trim=False) as bus,
+        patch.object(bus._listener, "start"),
+    ):
+        bus.subscribe("room", seen.append)
+        bus.broadcast("room", b"first")
+        assert bus._dispatch_new() == 1
+        with patch.object(client, "get_object", wraps=client.get_object) as get:
+            assert bus._dispatch_new() == 0
+            assert get.call_count == 1 and get.call_args.kwargs["IfNoneMatch"]
+        bus.broadcast("room", b"second")
+        assert bus._dispatch_new() == 1
+        assert seen == [b"first", b"second"]
+        bus.unsubscribe("room", seen.append)
+        assert not bus._tails

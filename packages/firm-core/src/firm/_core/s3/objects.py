@@ -226,12 +226,22 @@ class ObjectStore:
     ) -> tuple[bytes, str] | None:
         """Revalidate optional immutable bytes with the server on every read."""
         self._check_key(key)
-        condition = {"IfNoneMatch": cached[1]} if cached else {}
+        return self._get_tagged(key, cached[1] if cached else None, cached)
+
+    def read_changed(self, key: str, etag: str | None) -> tuple[bytes, str] | None:
+        """Return a body only for an existing, changed object."""
+        self._check_key(key)
+        return self._get_tagged(key, etag, None)
+
+    def _get_tagged(
+        self, key: str, etag: str | None, unchanged: tuple[bytes, str] | None
+    ) -> tuple[bytes, str] | None:
+        condition = {"IfNoneMatch": etag} if etag else {}
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=key, **condition)
         except Exception as exc:
-            if cached and error_code(exc) in {"NotModified", "304"}:
-                return cached
+            if etag and error_code(exc) in {"NotModified", "304"}:
+                return unchanged
             if error_code(exc) in {"NoSuchKey", "404"}:
                 return None
             raise

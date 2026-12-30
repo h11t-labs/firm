@@ -68,6 +68,7 @@ class S3Channel(Paged):
         self._subscriptions: dict[str, list[_Subscription]] = {}
         self.on_error = on_error if on_error is not None else default_on_error
         self._listener = _Listener(self, polling_interval, self.on_error)
+        self._tails: dict[str, tuple[int, str]] = {}
         self._started = False
         self._closed = False
 
@@ -215,6 +216,7 @@ class S3Channel(Paged):
                     break
             if not subs:
                 self._subscriptions.pop(key, None)
+                self._tails.pop(key, None)
 
     def _dispatch_new(self) -> int:
         with self._lock:
@@ -229,12 +231,23 @@ class S3Channel(Paged):
                     if not subs:
                         continue
                     first = min(sub.cursor for sub in subs) // PAGE_SIZE
+                    tail = self._tails.get(key)
                 # A successor cannot exist before this page is sealed. Probe the
                 # cursor directly, even across byte gaps and zero-byte fences.
                 for number in range(first, first + 64):
-                    doc, _ = self._read(self._page(key, number))
+                    path = self._page(key, number)
+                    etag = tail[1] if tail and tail[0] == number else None
+                    current = self.store.read_changed(path, etag)
+                    if current is None:
+                        break
+                    doc, _ = self._decode(path, current)
                     delivered += self._dispatch_page(key, doc)
                     if doc.get("sequence", 0) < (number + 1) * PAGE_SIZE:
+                        # Only skip a page after every current subscriber has caught up.
+                        with self._lock:
+                            active = self._subscriptions.get(key)
+                            if active and all(sub.cursor >= doc["sequence"] for sub in active):
+                                self._tails[key] = (number, current[1])
                         break
                 else:
                     self._listener.wake()
@@ -277,6 +290,7 @@ class S3Channel(Paged):
                 return
             self._closed = True
             self._subscriptions.clear()
+            self._tails.clear()
         if self._started:
             self._listener.stop(timeout=None)
         super().close()
