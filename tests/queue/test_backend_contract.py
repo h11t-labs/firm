@@ -181,3 +181,31 @@ def test_failure_after_await_retries(worker):
     worker.enqueue(work)
     assert worker.run_once() and worker.run_once() and not worker.run_once()
     assert attempts == [1, 1]
+
+
+def test_discard_scheduled_and_retain_finished(contract_backend):
+    from firm.queue import maintenance
+
+    if "bucket" in contract_backend:
+        worker = S3Queue(**contract_backend, preserve_finished_jobs=True)
+        discard = worker.discard_job
+        clear = worker.clear_finished
+    else:
+        worker = SQLQueue(contract_backend["database_url"])
+        from functools import partial
+
+        discard = partial(maintenance.discard_job, worker.runtime)
+        clear = partial(maintenance.clear_finished, worker.runtime)
+    try:
+        task = job()(lambda: object())
+        future = worker.enqueue_in(timedelta(days=1), task)
+        assert discard(future) and not discard(future)
+        worker.enqueue(task)
+        worker.enqueue(task)
+        assert worker.drain(3) == 2
+        assert clear(older_than=timedelta(days=1)) == 0
+        assert clear(batch_size=1) == 1
+        assert clear() == 1
+        assert clear() == 0
+    finally:
+        worker.close()

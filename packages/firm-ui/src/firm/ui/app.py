@@ -23,7 +23,7 @@ from http.cookies import SimpleCookie
 from importlib import metadata, resources
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 import sqlalchemy
 from sqlalchemy import Engine
@@ -463,6 +463,34 @@ class _Handler:
         if not self._origin_ok():
             return self.error("Cross-origin POST rejected (CSRF guard).", 403)
         try:
+            if path == "/s3/queue/clear-finished" and dash.queue_s3 is not None:
+                dash.queue_s3.clear_finished()
+                return _redirect(self.urls.path("/s3/queue"))
+            if path == "/s3/queue/refresh-index" and dash.queue_s3 is not None:
+                dash.queue_s3.refresh_claim_index()
+                return _redirect(self.urls.path("/s3/queue"))
+            if (
+                m := re.fullmatch(
+                    r"/s3/queue/([1-9][0-9]{0,21})/discard-(ready|scheduled|blocked)", path
+                )
+            ) and dash.queue_s3 is not None:
+                if not dash.queue_s3.discard_job(int(m[1]), state=m[2]):
+                    return self.error("Job changed or already claimed.", 409)
+                return _redirect(self.urls.path("/s3/queue"))
+            if path == "/s3/queue/bulk" and dash.queue_s3 is not None:
+                form = parse_qs(body.decode("utf-8"))
+                ids = form.get("id", [])
+                operation = form.get("action", [""])[0]
+                if (
+                    operation not in ("retry", "discard")
+                    or not 1 <= len(ids) <= 100
+                    or any(not re.fullmatch("[1-9][0-9]{0,21}", i) for i in ids)
+                ):
+                    return self.error("Select up to 100 failed jobs.", 400)
+                action = dash.queue_s3.retry if operation == "retry" else dash.queue_s3.discard
+                for ident in dict.fromkeys(ids):
+                    action(int(ident))
+                return _redirect(self.urls.path("/s3/queue?state=failed"))
             if path == "/s3/queue/retry-all" and dash.queue_s3 is not None:
                 dash.queue_s3.retry_all()
                 return _redirect(self.urls.path("/s3/queue"))
@@ -642,14 +670,68 @@ class _Handler:
         status = self.request.params.get("state", [""])[0] if queue else ""
         if queue and status and status not in queue.states:
             return self.error("Invalid job state.", 400)
+        topic = self.request.params.get("topic", [""])[0] if kind == "channels" else ""
+        if topic and not re.fullmatch("[a-f0-9]{64}", topic):
+            return self.error("Invalid topic.", 400)
         if cursor and not re.fullmatch(
-            "[1-9][0-9]{0,18}" if kind == "queue" else "[a-f0-9]{64}", cursor
+            "[1-9][0-9]{0,21}" if queue or topic else "[a-f0-9]{64}", cursor
         ):
             return self.error("Invalid S3 cursor.", 400)
+        filters = (
+            {
+                k: self.request.params.get(k, [""])[0].strip()
+                for k in ("search", "class_name", "exception")
+            }
+            if queue
+            else {}
+        )
+        if queue and filters["exception"]:
+            if status and status != "failed":
+                return self.error("Exception filters require failed jobs.", 400)
+            status = "failed"
+        if queue:
+            page = queue.inspect_page(
+                cursor,
+                status=status,
+                search=filters["search"],
+                class_name=filters["class_name"],
+                exception=filters["exception"],
+            )
+        elif topic and self.dash.channel_s3:
+            filters = {"topic": topic}
+            for field in ("since", "until"):
+                value = self.request.params.get(field, [""])[0]
+                if value:
+                    try:
+                        datetime.strptime(value, "%Y-%m-%dT%H:%M")
+                    except ValueError:
+                        return self.error("Invalid UTC date.", 400)
+                    filters[field] = value
+            page = self.dash.channel_s3.message_page(
+                topic, cursor, since=filters.get("since", ""), until=filters.get("until", "")
+            )
+        elif kind == "cache" and self.dash.cache_s3:
+            filters = {
+                k: v
+                for k, v in render.cache_filters(self.request.params).items()
+                if k in ("age", "size")
+            }
+            filters["hash"] = self.request.params.get("hash", [""])[0]
+            if not re.fullmatch("[a-f0-9]{0,64}", filters["hash"]) or (
+                cursor and not cursor.startswith(filters["hash"])
+            ):
+                return self.error("Invalid cache hash prefix or cursor.", 400)
+            args = render.cache_query_args(filters, now_utc())
+            page = self.dash.cache_s3.inspect_page(
+                cursor, key_prefix=filters["hash"], **args["size"], **args["scan"]
+            )
+        else:
+            page = source.inspect_page(cursor)
+        query = urlencode({k: v for k, v in {**filters, "state": status}.items() if v})
         overview = {}
         if totals:
             if queue:
-                overview = {"summary": queue.summary()}
+                overview = queue.overview()
             elif kind == "channels" and self.dash.channel_s3:
                 overview = self.dash.channel_s3.overview()
             elif kind == "cache" and self.dash.cache_s3:
@@ -664,11 +746,15 @@ class _Handler:
                 retention=getattr(source, "max_age", getattr(source, "message_retention", None)),
                 summary=overview.get("summary"),
                 busiest=overview.get("top", []),
+                exceptions=overview.get("exceptions", []),
                 recent=overview.get("recent", []),
                 limits=(getattr(source, "max_entries", None), getattr(source, "max_size", None)),
-                page=queue.inspect_page(cursor, status=status)
-                if queue
-                else source.inspect_page(cursor),
+                filters=filters,
+                filter_query=query,
+                page=page,
+                cache_sizes=render.CACHE_SIZE_FILTERS,
+                cache_ages=render.CACHE_AGE_FILTERS,
+                topic=topic,
                 states=queue.states if queue else (),
                 selected_state=status,
                 workers=queue.workers()
@@ -682,7 +768,7 @@ class _Handler:
                 if kind == "queue" and self.dash.queue_s3
                 else {},
                 cursor=cursor,
-                refresh=0 if totals or status else self._refresh_seconds(default=0),
+                refresh=0 if totals or query else self._refresh_seconds(default=0),
                 request_path=self.urls.path(f"/s3/{kind}") if totals else self.request.full_path,
                 theme=self._theme(),
                 urls=self.urls,

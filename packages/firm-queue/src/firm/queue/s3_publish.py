@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import random
 import re
+import socket
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -207,7 +209,14 @@ class Publications(Paged):
             if threads is None:
                 active.pop(ident, None)
             else:
-                active[ident] = {"threads": threads, "heartbeat": now_utc().isoformat()}
+                now = now_utc().isoformat()
+                active[ident] = {
+                    "threads": threads,
+                    "heartbeat": now,
+                    "started": active.get(ident, {}).get("started", now),
+                    "pid": os.getpid(),
+                    "host": socket.gethostname(),
+                }
                 if shards > 1:
                     active[ident]["affinity"] = f"{shard}/{shards}"
             doc["workers"] = active

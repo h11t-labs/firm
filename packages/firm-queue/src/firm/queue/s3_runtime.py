@@ -79,6 +79,26 @@ class _Heartbeat(InterruptiblePoller):
                 queue.on_error(exc)
 
 
+class _IndexRefresh(InterruptiblePoller):
+    """Refresh hints independently of job execution and heartbeat deadlines."""
+
+    def __init__(self, queues: tuple[S3Queue, ...], interval: float) -> None:
+        if not 0 < interval < float("inf"):
+            raise ValueError("positive index interval required")
+        super().__init__(interval, name="firm-s3-index", on_error=queues[0].on_error)
+        self.queues = queues
+
+    def poll(self) -> int:
+        for queue in self.queues:
+            if self.stopping:
+                break
+            try:
+                queue.refresh_claim_index()
+            except Exception as exc:
+                queue.on_error(exc)
+        return 0
+
+
 class S3Worker(InterruptiblePoller):
     """Poll named queues in order. Each execution lane claims its own lease."""
 
@@ -89,6 +109,8 @@ class S3Worker(InterruptiblePoller):
         polling_interval: float = 1.0,
         shard: int = 0,
         shards: int = 1,
+        global_priority: bool = False,
+        index_interval: float | None = None,
     ) -> None:
         if not queues or len({q.name for q in queues}) != len(queues):
             raise ValueError("provide distinct named S3 queues")
@@ -100,6 +122,8 @@ class S3Worker(InterruptiblePoller):
             raise ValueError("expected 0 <= shard < shards")
         self.shard = shard
         self.shards = shards
+        self.global_priority = global_priority
+        self._index = _IndexRefresh(queues, index_interval) if index_interval is not None else None
         self._heartbeat = _Heartbeat(queues, threads, shard, shards)
         self._pool: ThreadPoolExecutor | None = None
         super().__init__(
@@ -111,6 +135,8 @@ class S3Worker(InterruptiblePoller):
             self._pool = ThreadPoolExecutor(self.threads, thread_name_prefix="firm-s3-job")
         self._heartbeat.register()
         self._heartbeat.start()
+        if self._index:
+            self._index.start()
         HOOKS.fire("worker_start")
 
     def on_stop(self) -> None:
@@ -118,11 +144,17 @@ class S3Worker(InterruptiblePoller):
         if self._pool:
             self._pool.shutdown(wait=True)
             self._pool = None
+        if self._index:
+            self._index.stop(timeout=None)
         self._heartbeat.stop(timeout=None)
         HOOKS.fire("worker_exit")
 
     def run_once(self) -> bool:
+        if self.stopping:
+            return False
         with use_s3(*self.queues):
+            if self.global_priority and len(self.queues) > 1:
+                return self._run_global()
             return any(
                 not self.stopping
                 and q.run_once(
@@ -130,6 +162,27 @@ class S3Worker(InterruptiblePoller):
                 )
                 for q in self.queues
             )
+
+    def _run_global(self) -> bool:
+        """Compete only for the chosen ID. Re-rank after losing a claim."""
+        self.queues[0]._check_sync()
+        for _ in range(32):
+            if self.stopping:
+                return False
+            ranked = [
+                (rank, queue.name, queue)
+                for queue in self.queues
+                if (rank := queue._next_rank(self.shard, self.shards)) is not None
+            ]
+            if not ranked:
+                return False
+            best, _, selected = min(ranked, key=lambda item: item[:2])
+            if selected.paused() or self.stopping:
+                continue
+            claim, _ = selected._take(best[-1], set())
+            if claim is not None:
+                return selected._execute(claim)
+        return False
 
     def drain(self, limit: int = 100) -> int:
         if limit < 0:

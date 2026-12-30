@@ -305,3 +305,28 @@ def test_queue_index_refresh_only_reads_changed_pages():
     with client.measure("queue_index_one_change"):
         assert S3Queue("b", client=client).refresh_claim_index() == 4
         assert client.count["GET"] == 2 and client.count["PUT"] == 1
+
+
+def test_expiry_scan_reuses_only_current_metadata():
+    client = Meter()
+    cache = S3Cache("b", client=client)
+    cache.set_multi({"a": 1, "b": 2})
+    assert cache.summary()["entries"] == 2
+    with client.measure("expiry_unchanged"):
+        assert cache.expiry.run_once() == 0
+        assert client.count["GET"] == 0 and client.count["LIST"] == 1
+    S3Cache("b", client=client).set("b", 3)
+    with client.measure("expiry_changed"):
+        assert cache.summary()["entries"] == 2
+        assert client.count["GET"] == 1
+    with patch("firm.cache.s3.now_utc", return_value=now_utc() + timedelta(days=15)):
+        assert cache.expiry.run_once() == 2
+
+
+def test_channel_batch_single_publication():
+    client = Meter()
+    bus = S3Channel("b", client=client)
+    with client.measure("channel_batch"):
+        bus.broadcast_many("topic", ["test"] * 128)
+        assert client.count["PUT"] == 1
+    assert bus.summary()["messages"] == 128

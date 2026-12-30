@@ -5,10 +5,11 @@ from __future__ import annotations
 import contextlib
 import heapq
 import math
+import re
 import secrets
 import threading
 from base64 import b64decode, b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import chain
@@ -109,6 +110,28 @@ class S3Channel(Paged):
             )
         return {"rows": rows, "next": following}
 
+    def message_page(
+        self, topic: str, cursor: str = "", limit: int = 25, *, since: str = "", until: str = ""
+    ) -> Document:
+        """Newest message metadata for a topic digest. Times are UTC ISO strings."""
+        if not re.fullmatch("[a-f0-9]{64}", topic) or not 1 <= limit <= 100:
+            raise ValueError("invalid topic or page size")
+        if cursor and not re.fullmatch("[1-9][0-9]{0,21}", cursor):
+            raise ValueError("invalid cursor")
+        base = self.root + topic
+        before = int(cursor) if cursor else None
+        after = self._page(base, (before - 1) // PAGE_SIZE + 1) if before else ""
+        pages = self.store.iter_objects(self._prefix(base), after=after, skip_empty=True)
+        rows = []
+        for key, _ in chain(pages, [(base, None)]):
+            for seq, stamp, data in reversed(self._read(key)[0].get("messages", [])):
+                if (before and seq >= before) or stamp < since or (until and stamp >= until):
+                    continue
+                if len(rows) == limit:
+                    return {"rows": rows, "next": str(rows[-1]["sequence"])}
+                rows.append({"sequence": seq, "created": stamp, "bytes": len(b64decode(data))})
+        return {"rows": rows, "next": ""}
+
     def trim(self, channel: str | bytes | None = None) -> int:
         """Keep the sequence even after the last message expires."""
         topics = [self._topic(channel)] if channel is not None else self.store.iter_keys(self.root)
@@ -164,23 +187,31 @@ class S3Channel(Paged):
         }
 
     def broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
-        with self._publish_slot():
-            self._broadcast(channel, payload)
+        self.broadcast_many(channel, [payload])
 
-    def _broadcast(self, channel: str | bytes, payload: str | bytes) -> None:
-        data = b64encode(payload.encode() if isinstance(payload, str) else payload).decode()
+    def broadcast_many(self, channel: str | bytes, payloads: Sequence[str | bytes]) -> None:
+        """Commit a batch on one page. Seal a short preceding page if necessary."""
+        if isinstance(payloads, (str, bytes)) or not 1 <= len(payloads) <= PAGE_SIZE:
+            raise ValueError("expected a batch of 1 to 128 messages")
+        with self._publish_slot():
+            data = [b64encode(p.encode() if isinstance(p, str) else p).decode() for p in payloads]
+            self._broadcast(channel, data)
+
+    def _broadcast(self, channel: str | bytes, data: list[str]) -> None:
         key = self._topic(channel)
+        size = sum(map(len, data))
 
         def append(doc: Document, seq: int) -> bool:
             messages = doc.setdefault("messages", [])
-            if messages and len(encode(messages)) + len(data) > 256 * 1024:
+            if messages and len(encode(messages)) + size > 256 * 1024:
                 return False
-            messages.append([seq, now_utc().isoformat(timespec="microseconds"), data])
+            stamp = now_utc().isoformat(timespec="microseconds")
+            messages.extend([seq + offset, stamp, item] for offset, item in enumerate(data))
             if self.auto_trim:
                 self._trim(doc)
             return True
 
-        seq = self._append(key, append)
+        seq = self._append(key, append, count=len(data))
         self._listener.wake()
         # Sweep at most one older segment per broadcast. A maintenance
         # failure after publication must not cause the producer to resend.

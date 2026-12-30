@@ -92,11 +92,13 @@ class Documents(Publisher):
             doc, tag = self._decode(key, saved)
         raise ObjectConflict("S3 state remained busy after 32 conditional writes")
 
-    def _directory(self, cursor: str, limit: int) -> tuple[list[str], str]:
+    def _directory(self, cursor: str, limit: int, *, prefix: str = "") -> tuple[list[str], str]:
         if (cursor and not re.fullmatch("[0-9a-f]{64}", cursor)) or not 1 <= limit <= 100:
             raise ValueError("invalid cursor or page size")
+        if not re.fullmatch("[0-9a-f]{0,64}", prefix) or (cursor and not cursor.startswith(prefix)):
+            raise ValueError("invalid digest prefix or cursor")
         keys, end = self.store.list_keys(
-            self.root, after=self.root + cursor if cursor else "", limit=limit
+            self.root + prefix, after=self.root + cursor if cursor else "", limit=limit
         )
         return keys, "" if end else keys[-1].removeprefix(self.root)
 
@@ -150,7 +152,7 @@ class Paged(Documents):
         pages.reverse()
         return [(base, None), *pages]
 
-    def _append(self, base: str, insert: Callable[[Document, int], bool]) -> int:
+    def _append(self, base: str, insert: Callable[[Document, int], bool], *, count: int = 1) -> int:
         number = self._latest(base)
         while True:
 
@@ -158,8 +160,8 @@ class Paged(Documents):
                 ident = doc.get("sequence", page * PAGE_SIZE) + 1
                 if ident > (page + 1) * PAGE_SIZE:
                     return False, 0
-                doc["sequence"] = ident
-                if not insert(doc, ident):
+                doc["sequence"] = ident + count - 1
+                if doc["sequence"] > (page + 1) * PAGE_SIZE or not insert(doc, ident):
                     # End a byte-limited page early. Unused sequence numbers are gaps.
                     doc["sequence"] = (page + 1) * PAGE_SIZE
                     return True, 0

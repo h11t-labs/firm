@@ -301,3 +301,13 @@ def test_late_subscriber_sees_only_new_messages_across_page_boundary(
     for payload in messages[127:]:
         bus.broadcast("ordered", payload)
     assert wait_for(lambda: first == messages and late == messages[127:])
+
+
+def test_ordered_batch_crosses_page_boundary(bus: Channel | S3Channel, wait_for: Callable) -> None:
+    seen: list[bytes] = []
+    bus.subscribe("batch", seen.append)
+    bus.broadcast_many("batch", [b"a"] * 127)
+    bus.broadcast_many("batch", ["b", b"c"])
+    assert wait_for(lambda: seen == [b"a"] * 127 + [b"b", b"c"], timeout=10)
+    with pytest.raises(ValueError):
+        bus.broadcast_many("batch", [b"d"] * 129)

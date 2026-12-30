@@ -7,6 +7,7 @@ import math
 import re
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -56,6 +57,7 @@ class S3Queue(Publications, Groups):
         endpoint_url: str | None = None,
         lease_seconds: float = 300,
         keep_results: bool = False,
+        preserve_finished_jobs: bool = False,
         max_publishers: int | None = None,
         on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
@@ -79,6 +81,7 @@ class S3Queue(Publications, Groups):
         # Error hooks for malformed jobs may synchronously poll this queue again.
         self._claim_lock = threading.RLock()
         self.keep_results = keep_results
+        self.preserve_finished_jobs = preserve_finished_jobs
         self.name = name
         self.key = self.root + digest(name.encode())
         self.on_error = on_error if on_error is not None else HOOKS.fire_error
@@ -105,6 +108,7 @@ class S3Queue(Publications, Groups):
         row: Document = {
             "name": job.class_name,
             "priority": job.priority,
+            "created": now_utc().isoformat(),
             "due": when.isoformat(),
             "owner": None,
             "attempt": 0,
@@ -355,10 +359,13 @@ class S3Queue(Publications, Groups):
             self.on_error(exc)
 
     def acknowledge(self, claim: Claim, result: Any = None) -> None:
-        if not self.keep_results:
+        if self.keep_results:
+            self._complete(claim, self._encode_result(result))
+        elif self.preserve_finished_jobs:
+            # Keep the existing result marker readable by older workers, without storing output.
+            self._complete(claim, self._encode_result(None))
+        else:
             self._discard_claim(claim)
-            return
-        self._complete(claim, self._encode_result(result))
 
     def _encode_result(self, result: Any) -> str:
         encoded = serialize((result,), {})
@@ -385,14 +392,7 @@ class S3Queue(Publications, Groups):
         return deserialize(row["result"])[0][0]
 
     def forget(self, ident: int) -> bool:
-        def remove(doc: Document) -> tuple[bool, bool]:
-            if "result" not in doc.get("jobs", {}).get(str(ident), {}):
-                return False, False
-            del doc["jobs"][str(ident)]
-            self._retire_if_empty(doc, "jobs")
-            return True, True
-
-        return self._change(self._job_page(ident), remove)
+        return self.discard_job(ident, state="finished")
 
     def _discard_claim(self, claim: Claim) -> None:
         def finish(doc: Document) -> tuple[bool, str]:
@@ -484,6 +484,14 @@ class S3Queue(Publications, Groups):
 
     def summary(self) -> dict[str, int | float]:
         """One metadata scan, with no argument or result values in the response."""
+        return self.overview(0)["summary"]
+
+    def overview(self, limit: int = 25) -> Document:
+        """Group job classes and failures during an explicit totals scan."""
+        if not 0 <= limit <= 100:
+            raise ValueError("invalid overview limit")
+        classes: Counter[str] = Counter()
+        exceptions: Counter[str] = Counter()
         now = now_utc()
         oldest = now
         counts = dict.fromkeys(self.states, 0)
@@ -492,9 +500,20 @@ class S3Queue(Publications, Groups):
             for row in self._read(key)[0].get("jobs", {}).values():
                 state = self._state(row, now)
                 counts[state] += 1
+                if limit:
+                    classes[row["name"]] += 1
+                    if state == "failed":
+                        exceptions[row.get("error_type", "Unknown")] += 1
                 if state == "ready":
                     oldest = min(oldest, datetime.fromisoformat(row["due"]))
-        return {**counts, "latency_seconds": (now - oldest).total_seconds()}
+        return {
+            "summary": {**counts, "latency_seconds": (now - oldest).total_seconds()},
+            "top": [{"job": name, "jobs": count} for name, count in classes.most_common(limit)],
+            "exceptions": [
+                {"exception": name, "failed": count}
+                for name, count in exceptions.most_common(limit)
+            ],
+        }
 
     def size(self) -> int:
         return int(self.summary()["ready"])
@@ -523,12 +542,111 @@ class S3Queue(Publications, Groups):
                 removed += 1
         return removed
 
-    def inspect_page(self, cursor: str = "", limit: int = 25, *, status: str = "") -> Document:
+    def clear_finished(self, older_than: timedelta | None = None, batch_size: int = 500) -> int:
+        """Remove at most one batch of retained results, rechecking each page on conflict."""
+        if batch_size < 1 or (older_than is not None and older_than < timedelta(0)):
+            raise ValueError("positive batch size and nonnegative retention required")
+        cutoff = now_utc() - older_than if older_than is not None else None
+        removed = 0
+
+        def prune(doc: Document) -> tuple[bool, int]:
+            jobs = doc.get("jobs", {})
+            victims = [
+                k
+                for k, row in jobs.items()
+                if "result" in row
+                and (cutoff is None or datetime.fromisoformat(row["due"]) < cutoff)
+            ][: batch_size - removed]
+            for k in victims:
+                del jobs[k]
+            if victims:
+                self._retire_if_empty(doc, "jobs")
+            return bool(victims), len(victims)
+
+        for key, _ in self._pages(self.key):
+            removed += self._change(key, prune)
+            if removed == batch_size:
+                break
+        return removed
+
+    def discard_job(self, ident: int, *, state: str = "") -> bool:
+        """Remove an unowned job only if it still matches the requested state."""
+        if state and state not in self.states:
+            raise ValueError("invalid job state")
+
+        def remove(doc: Document) -> tuple[bool, tuple[bool, str | None]]:
+            jobs = doc.get("jobs", {})
+            row = jobs.get(str(ident))
+            if not row or row["owner"] or (state and self._state(row, now_utc()) != state):
+                return False, (False, None)
+            del jobs[str(ident)]
+            self._retire_if_empty(doc, "jobs")
+            return True, (True, row.get("payload"))
+
+        removed, payload = self._change(self._job_page(ident), remove)
+        if payload:
+            self._cleanup(payload)
+        return removed
+
+    def _next_rank(self, shard: int, shards: int) -> tuple[int, bool, str, int] | None:
+        """Rank eligible work across queues without claiming losing candidates."""
+        if self.paused():
+            return None
+        now = now_utc()
+        return min(
+            (
+                (
+                    row["priority"],
+                    self._number(key) % shards != shard,
+                    row.get("created", row["due"]),
+                    int(ident),
+                )
+                for key, _ in self._pages(self.key)
+                for ident, row in self._read(key)[0].get("jobs", {}).items()
+                if self._state(row, now) == "ready"
+            ),
+            default=None,
+        )
+
+    def job_detail(self, ident: int) -> Document | None:
+        """Read one job directly without downloading arguments or exposing leases."""
+        row = self._read(self._job_page(ident))[0].get("jobs", {}).get(str(ident))
+        if not row:
+            return None
+        return self._metadata(ident, row, self._state(row, now_utc()))
+
+    @staticmethod
+    def _metadata(ident: int, row: Document, state: str) -> Document:
+        return {
+            "id": ident,
+            "job": row["name"],
+            "state": state,
+            "priority": row["priority"],
+            "attempts": row["attempt"],
+            "last_error": row.get("error_type", ""),
+            "due": row["due"],
+            "created": row.get("created", ""),
+        }
+
+    def inspect_page(
+        self,
+        cursor: str = "",
+        limit: int = 25,
+        *,
+        status: str = "",
+        search: str = "",
+        exception: str = "",
+        class_name: str = "",
+    ) -> Document:
         """Newest first. Never fetch job arguments or return ownership tokens."""
         if (cursor and not re.fullmatch("[1-9][0-9]{0,21}", cursor)) or not 1 <= limit <= 100:
             raise ValueError("invalid cursor or page size")
         if status and status not in self.states:
             raise ValueError("invalid job state")
+        if exception:
+            if status and status != "failed":
+                raise ValueError("exception requires failed jobs")
+            status = "failed"
         before = int(cursor) if cursor else None
         rows = []
         now = now_utc()
@@ -541,22 +659,18 @@ class S3Queue(Publications, Groups):
                 if before and int(ident) >= before:
                     continue
                 row = jobs[ident]
+                if class_name and row["name"] != class_name:
+                    continue
+                if exception and row.get("error_type") != exception:
+                    continue
+                if search and search != ident and search.casefold() not in row["name"].casefold():
+                    continue
                 state = self._state(row, now)
                 if status and state != status:
                     continue
                 if len(rows) == limit:
                     return {"rows": rows, "next": str(rows[-1]["id"])}
-                rows.append(
-                    {
-                        "id": int(ident),
-                        "job": row["name"],
-                        "state": state,
-                        "priority": row["priority"],
-                        "attempts": row["attempt"],
-                        "last_error": row.get("error_type", ""),
-                        "due": row["due"],
-                    }
-                )
+                rows.append(self._metadata(int(ident), row, state))
         return {"rows": rows, "next": ""}
 
     def failed(self) -> dict[int, str]:
@@ -567,23 +681,16 @@ class S3Queue(Publications, Groups):
             if row["failed"]
         }
 
-    def _resolve(self, ident: int, retry: bool) -> bool:
-        def resolve(doc: Document) -> tuple[bool, str | None]:
+    def retry(self, ident: int) -> bool:
+        def resolve(doc: Document) -> tuple[bool, bool]:
             row = doc.get("jobs", {}).get(str(ident))
             if not row or not row["failed"]:
-                return False, None
-            if retry:
-                row.pop("error_type", None)
-                row.update(due=now_utc().isoformat(), failed=False, attempt=0)
-            else:
-                del doc["jobs"][str(ident)]
-                self._retire_if_empty(doc, "jobs")
-            return True, row["payload"]
+                return False, False
+            row.pop("error_type", None)
+            row.update(due=now_utc().isoformat(), failed=False, attempt=0)
+            return True, True
 
-        payload = self._change(self._job_page(ident), resolve)
-        if payload and not retry:
-            self._cleanup(payload)
-        return payload is not None
+        return self._change(self._job_page(ident), resolve)
 
     def retry_all(self) -> int:
         """Reset failed jobs per page, leaving active leases and completed jobs alone."""
@@ -597,11 +704,8 @@ class S3Queue(Publications, Groups):
 
         return sum(self._change(key, edit) for key, _ in self._pages(self.key))
 
-    def retry(self, ident: int) -> bool:
-        return self._resolve(ident, True)
-
     def discard(self, ident: int) -> bool:
-        return self._resolve(ident, False)
+        return self.discard_job(ident, state="failed")
 
     def _perform(self, job: Job, claim: Claim) -> Any:
         """Keep renewing until the handler returns. A crash stops renewal."""
@@ -630,15 +734,22 @@ class S3Queue(Publications, Groups):
         self, *, shard: int = 0, shards: int = 1, _stopping: Callable[[], bool] | None = None
     ) -> bool:
         """Execute at most one registered job. Lease expiry allows redelivery."""
+        self._check_sync()
+        claim = self._next_claim(shard, shards, _stopping)
+        if claim is None:
+            return False
+        return self._execute(claim)
+
+    @staticmethod
+    def _check_sync() -> None:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             pass
         else:
             raise RuntimeError("run the S3 worker outside the event loop, e.g. asyncio.to_thread")
-        claim = self._next_claim(shard, shards, _stopping)
-        if claim is None:
-            return False
+
+    def _execute(self, claim: Claim) -> bool:
         job = None
         try:
             job = REGISTRY.lookup(claim.class_name)
@@ -659,11 +770,22 @@ class S3Queue(Publications, Groups):
         return True
 
     def worker(
-        self, *, polling_interval: float = 1.0, threads: int = 1, shard: int = 0, shards: int = 1
+        self,
+        *,
+        polling_interval: float = 1.0,
+        threads: int = 1,
+        shard: int = 0,
+        shards: int = 1,
+        index_interval: float | None = None,
     ) -> S3Worker:
         """Return a stopped worker. Stop it before closing this queue."""
         return S3Worker(
-            self, polling_interval=polling_interval, threads=threads, shard=shard, shards=shards
+            self,
+            polling_interval=polling_interval,
+            threads=threads,
+            shard=shard,
+            shards=shards,
+            index_interval=index_interval,
         )
 
     def drain(self, limit: int = 100) -> int:

@@ -175,8 +175,10 @@ the version they read. A concurrent replacement survives. Set `max_size` (estima
 `cache.expiry.run_once()` to remove up to `expiry_batch_size` expired entries first,
 then the oldest insertions until the limits are met. Replacements retain FIFO position.
 Older objects use their creation timestamp and encoded value length as estimates.
-Each pass scans all keys and reads their objects, so the limits and automatic passes
-are opt-in. Use `background_expiry=True` with `expiry_interval` in seconds or
+Each pass lists all keys. Expiry and overview scans reuse metadata for up to
+10,000 entries when the listed ETag still matches. They check age again on
+every pass and condition deletion on that version. No values are cached by
+this optimization. Limits and automatic passes are opt-in. Use `background_expiry=True` with `expiry_interval` in seconds or
 `auto_expire=True` for probabilistic passes after writes. Pending triggers coalesce.
 Concurrent mutations can leave the cache above a limit until a later pass.
 Use `firm-cache s3 --bucket my-bucket --max-entries 5000 --batch-size 100 trim`
@@ -195,6 +197,11 @@ with S3Channel("my-bucket", message_retention=300) as channel:
     channel.broadcast("updates", b"refresh")
     received.wait(5)
 ```
+
+Both channel backends support `broadcast_many(topic, payloads)` for 1–128
+ordered messages. SQL uses one transaction. S3 publishes one page with a
+conditional write, sealing the preceding page first if necessary. A batch
+occupies one publisher slot and must fit the object size limit after encoding.
 
 Listeners read directly from the cursor page. A quiet subscription takes one
 GET per poll. A poll processes up to 64 pages per topic and wakes immediately
@@ -254,7 +261,13 @@ remain independent of heartbeat status. One-shot calls have no persistent regist
 Use `queue.drain(limit=100)` or `firm-queue s3 --bucket my-bucket drain --import myapp.jobs`
 to drain ready jobs. Continuous `work` accepts `--threads` and `--polling-interval`.
 Both commands accept `--queues urgent,default` for explicitly ordered queue names.
-This overrides the group name. S3 does not expand SQL queue wildcards. Use
+This overrides the group name. Quote selectors such as `--queues 'urgent,reports-*'`.
+Prefixes expand alphabetically against registered jobs after module imports.
+A bare `--queues '*'` ranks eligible jobs across those queues by priority and
+creation time. Older jobs without a creation time use the due time. For Python
+workers pass `S3Worker(first, second, global_priority=True)`. Global selection
+scans metadata before claiming. It cannot provide an atomic order across
+independent S3 objects. Queues without imported jobs need explicit names. Use
 `retry-all` to requeue failed jobs across all pages, preserving active claims.
 Use `jobs --state failed` or the dashboard filter for ready, scheduled, claimed,
 blocked, failed or finished jobs. Filters may scan all pages. Failed attempts expose
@@ -284,6 +297,14 @@ queues in one bucket and prefix by group and key. Configure identical limits
 for a shared key. Conflict handling happens at claim time. Blocked jobs stay
 eligible, while discard removes the job when the group is full. A heartbeat
 renews the permit and job lease at one third of the shorter duration.
+
+Set `preserve_finished_jobs=True` or `--preserve-finished-jobs` to retain
+completion metadata without serializing handler output. The result reads as
+`None` unless `keep_results` is enabled. Use `queue.clear_finished(older_than=age,
+batch_size=500)` with a timedelta or `clear-finished --older-than 86400` in
+seconds. Each invocation removes at most one batch. `queue.discard_job(id,
+state="scheduled")` rechecks state at write time and refuses owned jobs.
+CLI `discard ID --state scheduled` defaults to failed jobs if the flag is omitted.
 
 Use `queue.set_paused(True)` to stop new polls from claiming work. Claims already
 in progress can finish. Use `keep_results=True` on workers or `work --keep-results`
@@ -317,7 +338,15 @@ pause flag (one LIST and two GETs). Failures on earlier pages need an explicit
 totals scan. A read failure shows unknown status. Cache and channel storage
 stay unchecked on the overview. Publisher counters cover the attached
 instances only. Open the queue and select **Show worker heartbeats** for
-worker presence and shard preferences.
+worker presence, host, PID, registration time and shard preferences.
+
+Use `jobs --search TEXT`, `--class-name NAME` or `--exception TYPE` for job
+filters, and `detail ID` or `queue.job_detail(id)` for a single metadata record.
+The dashboard supports selected failed-job retries and discards, and groups
+classes and exceptions on the totals view. Cache size and age filters apply
+within each directory page. Key prefix lookup uses the displayed hash because
+raw keys are absent from storage. Choose a topic hash to inspect message
+timestamps and sizes across pages and filter by UTC time range.
 
 The S3 tab at `/s3` shows up to 25 rows at a time with auto-refresh off by default.
 CLI `stats` returns the same metadata as JSON.
@@ -399,6 +428,9 @@ job arguments, exception text or result values. It cannot inspect SQL process ta
 
 ### Cold queue workers
 
+For automatic refresh, configure `worker(index_interval=60)` on a queue or
+pass `work --index-interval 60` to one continuous worker. Refresh runs on a
+separate thread, immediately and then after each interval in seconds.
 After bulk loading, run `queue.refresh_claim_index()` or the S3 CLI command
 `refresh-index` once. This explicit scan writes one replaceable object per named
 queue with priority floors for up to 65,536 active nonzero pages. New workers

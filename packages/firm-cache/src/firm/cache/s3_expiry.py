@@ -23,6 +23,8 @@ class S3Expiry(InterruptiblePoller):
         self.background = background
         self._pending = background
         self._lock = Lock()
+        # Immutable, bounded metadata snapshots. No cache payloads are retained.
+        self._metadata: dict[str, tuple[str, str, datetime, int]] = {}
 
     def maybe_trigger(self, writes: int = 1) -> None:
         if random.random() < writes * EXPIRY_MULTIPLIER / self.cache.expiry_batch_size:
@@ -61,16 +63,30 @@ class S3Expiry(InterruptiblePoller):
         }
 
     def _scan(self, counts: dict[str, int]) -> Iterator[tuple[bool, datetime, str, str, int]]:
-        for path in self.cache.store.iter_keys(self.cache.root):
-            doc, tag = self.cache._read(path)
-            if tag is None:
-                continue
-            live = self.cache._live(doc)
-            size = int(doc.get("byte_size", len(doc["value"])))
+        previous = self._metadata
+        current = {}
+        for path, listed_tag in self.cache.store.iter_objects(self.cache.root):
+            entry = previous.get(path)
+            if not listed_tag or not entry or entry[0] != listed_tag:
+                doc, tag = self.cache._read(path)
+                if tag is None:
+                    continue
+                size = int(doc.get("byte_size", len(doc["value"])))
+                entry = (
+                    tag,
+                    doc["created"],
+                    datetime.fromisoformat(doc.get("inserted", doc["created"])),
+                    size,
+                )
+            if len(current) < 10000:
+                current[path] = entry
+            tag, created, inserted, size = entry
+            live = self.cache._live({"created": created})
             counts["entries"] += 1
             counts["estimated_bytes"] += size
             counts["expired"] += int(not live)
-            yield live, datetime.fromisoformat(doc.get("inserted", doc["created"])), path, tag, size
+            yield live, inserted, path, tag, size
+        self._metadata = current
 
     def run_once(self) -> int:
         cache = self.cache

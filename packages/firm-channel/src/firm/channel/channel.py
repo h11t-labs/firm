@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 
 from sqlalchemy import Engine
@@ -93,6 +93,19 @@ class Channel:
             messages.insert_message(conn, ch, data)
         if self.auto_trim:
             self.trimmer.maybe_trigger(1)
+
+    def broadcast_many(self, channel: str | bytes, payloads: Sequence[str | bytes]) -> None:
+        """Publish up to 128 ordered messages to one topic in one transaction."""
+        if isinstance(payloads, (str, bytes)) or not 1 <= len(payloads) <= 128:
+            raise ValueError("expected a batch of 1 to 128 messages")
+        ch = normalize_channel(channel)
+        with transaction(self.engine) as conn:
+            for payload in payloads:
+                messages.insert_message(
+                    conn, ch, payload.encode() if isinstance(payload, str) else payload
+                )
+        if self.auto_trim:
+            self.trimmer.maybe_trigger(len(payloads))
 
     def subscribe(self, channel: str | bytes, callback: Callback) -> None:
         """Call ``callback(payload)`` for each future message on ``channel``. Starts the background

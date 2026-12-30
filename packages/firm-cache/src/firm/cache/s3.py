@@ -220,20 +220,43 @@ class S3Cache(Documents):
     def delete_multi(self, keys: Iterable[str | bytes]) -> int:
         return sum(self.delete(key) for key in keys)
 
-    def inspect_page(self, cursor: str = "", limit: int = 25) -> Document:
-        keys, following = self._directory(cursor, limit)
+    def inspect_page(
+        self,
+        cursor: str = "",
+        limit: int = 25,
+        *,
+        min_byte_size: int | None = None,
+        max_byte_size: int | None = None,
+        created_before: datetime | None = None,
+        created_after: datetime | None = None,
+        key_prefix: str = "",
+    ) -> Document:
+        """Filter one directory page without disclosing keys or decoding values."""
+        keys, following = self._directory(cursor, limit, prefix=key_prefix)
         rows = []
         for key in keys:
+            label = key.removeprefix(self.root)
             doc, _ = self._read(key)
-            if doc:
-                rows.append(
-                    {
-                        "key": key.removeprefix(self.root),
-                        "created": doc["created"],
-                        "state": "live" if self._live(doc) else "expired",
-                        "encoded_bytes": len(doc["value"]),
-                    }
-                )
+            if not doc:
+                continue
+            size = int(doc.get("byte_size", len(doc["value"])))
+            created = datetime.fromisoformat(doc["created"])
+            if (
+                (min_byte_size is not None and size < min_byte_size)
+                or (max_byte_size is not None and size >= max_byte_size)
+                or (created_before is not None and created >= created_before)
+                or (created_after is not None and created < created_after)
+            ):
+                continue
+            rows.append(
+                {
+                    "key": label,
+                    "created": doc["created"],
+                    "state": "live" if self._live(doc) else "expired",
+                    "encoded_bytes": len(doc["value"]),
+                    "byte_size": size,
+                }
+            )
         return {"rows": rows, "next": following}
 
     def _sweep(self, expired_only: bool) -> int:

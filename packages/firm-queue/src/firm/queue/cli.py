@@ -22,6 +22,7 @@ from .config import configure
 from .dispatcher import dispatch_once, run_maintenance
 from .hooks import HOOKS
 from .recovery import ReaperLoop, reap_dead_processes, recover_orphaned_claims
+from .registry import REGISTRY
 from .s3 import S3Queue
 from .s3_runtime import S3Worker
 from .supervisor import (
@@ -210,19 +211,49 @@ def s3_refresh_index(queue: S3Queue) -> None:
 @s3.command("jobs")
 @click.option("--state", type=click.Choice(S3Queue.states))
 @click.option("--cursor", default="")
+@click.option("--search", default="")
+@click.option("--exception", default="")
+@click.option("--class-name", default="")
 @click.pass_obj
-def s3_jobs(queue: S3Queue, state: str | None, cursor: str) -> None:
-    click.echo(json.dumps(queue.inspect_page(cursor, status=state or "")))
+def s3_jobs(
+    queue: S3Queue, state: str | None, cursor: str, search: str, exception: str, class_name: str
+) -> None:
+    if exception and state and state != "failed":
+        raise click.UsageError("--exception applies to failed jobs only")
+    click.echo(
+        json.dumps(
+            queue.inspect_page(
+                cursor,
+                status=state or "",
+                search=search,
+                exception=exception,
+                class_name=class_name,
+            )
+        )
+    )
 
 
-def _selected(queue: S3Queue, names: str | None, keep: bool) -> list[S3Queue]:
+def _selected(
+    queue: S3Queue, names: str | None, keep: bool, preserve: bool = False
+) -> list[S3Queue]:
     """Borrow one SDK client for all named queues during this CLI invocation."""
     queue.keep_results = keep
+    queue.preserve_finished_jobs = preserve
     if names is None:
         return [queue]
-    ordered = [name.strip() for name in names.split(",")]
-    if not all(ordered) or len(ordered) != len(set(ordered)) or any("*" in n for n in ordered):
-        raise click.UsageError("pass distinct explicit queue names")
+    patterns = [name.strip() for name in names.split(",")]
+    if not all(patterns) or any("*" in n[:-1] for n in patterns):
+        raise click.UsageError("use queue names, prefix* or *")
+    available = sorted({task.queue_name for task in REGISTRY.all().values()})
+    ordered: list[str] = []
+    for pattern in patterns:
+        if pattern.endswith("*"):
+            matches = [n for n in available if n.startswith(pattern[:-1])]
+        else:
+            matches = [pattern]
+        ordered.extend(n for n in matches if n not in ordered)
+    if not ordered:
+        raise click.UsageError("no imported jobs match the queue selector")
     return [
         queue
         if name == queue.name
@@ -232,23 +263,63 @@ def _selected(queue: S3Queue, names: str | None, keep: bool) -> list[S3Queue]:
             prefix=queue.store.prefix,
             name=name,
             keep_results=keep,
+            preserve_finished_jobs=preserve,
         )
         for name in ordered
     ]
 
 
+def _global(names: str | None) -> bool:
+    return bool(names and any(n.strip() == "*" for n in names.split(",")))
+
+
+@s3.command("detail")
+@click.argument("ident", type=click.IntRange(min=1))
+@click.pass_obj
+def s3_detail(queue: S3Queue, ident: int) -> None:
+    detail = queue.job_detail(ident)
+    if detail is None:
+        raise click.ClickException("Job not found")
+    click.echo(json.dumps(detail))
+
+
+@s3.command("clear-finished")
+@click.option("--older-than", type=click.IntRange(min=0), help="Minimum age in seconds")
+@click.option("--batch-size", type=click.IntRange(min=1), default=500)
+@click.confirmation_option(prompt="Delete a batch of retained job results?")
+@click.pass_obj
+def s3_clear_finished(queue: S3Queue, older_than: int | None, batch_size: int) -> None:
+    from datetime import timedelta
+
+    age = timedelta(seconds=older_than) if older_than is not None else None
+    click.echo(queue.clear_finished(age, batch_size))
+
+
 @s3.command("drain")
-@click.option("--queues", help="Comma-separated queue names in priority order")
+@click.option("--queues", help="Queue names or prefix* in order, or * for global priority")
 @click.option("--import", "imports", multiple=True, required=True)
 @click.option("--limit", type=click.IntRange(min=0), default=100)
 @click.option("--keep-results", is_flag=True)
+@click.option(
+    "--preserve-finished-jobs",
+    is_flag=True,
+    help="Keep completion metadata without storing return values",
+)
 @click.pass_obj
 def s3_drain(
-    queue: S3Queue, queues: str | None, imports: tuple[str, ...], limit: int, keep_results: bool
+    queue: S3Queue,
+    queues: str | None,
+    imports: tuple[str, ...],
+    limit: int,
+    keep_results: bool,
+    preserve_finished_jobs: bool,
 ) -> None:
     for module in imports:
         importlib.import_module(module)
-    worker = S3Worker(*_selected(queue, queues, keep_results))
+    worker = S3Worker(
+        *_selected(queue, queues, keep_results, preserve_finished_jobs),
+        global_priority=_global(queues),
+    )
     click.echo(f"processed {worker.drain(limit)} job(s)")
 
 
@@ -261,15 +332,25 @@ def s3_clear(queue: S3Queue) -> None:
 
 @s3.command("work")
 @click.option(
+    "--index-interval",
+    type=click.IntRange(min=1),
+    help="Seconds between automatic priority index refreshes",
+)
+@click.option(
     "--shard", type=click.IntRange(min=0), default=0, help="Zero-based preferred page shard"
 )
 @click.option("--shards", type=click.IntRange(min=1), default=1, help="Number of page shards")
-@click.option("--queues", help="Comma-separated queue names in priority order")
+@click.option("--queues", help="Queue names or prefix* in order, or * for global priority")
 @click.option("--threads", type=click.IntRange(min=1), default=1)
 @click.option("--polling-interval", type=click.FloatRange(min=0, min_open=True), default=1.0)
 @click.option("--import", "imports", multiple=True, required=True)
 @click.option("--once", is_flag=True)
 @click.option("--keep-results", is_flag=True)
+@click.option(
+    "--preserve-finished-jobs",
+    is_flag=True,
+    help="Keep completion metadata without storing return values",
+)
 @click.option("--tasks", help="RecurringTask sequence in module:attribute form")
 @click.option(
     "--sweep-interval", type=click.IntRange(min=1), help="Seconds between argument sweeps"
@@ -283,8 +364,10 @@ def s3_work(
     threads: int,
     polling_interval: float,
     keep_results: bool,
+    preserve_finished_jobs: bool,
     tasks: str | None,
     sweep_interval: int | None,
+    index_interval: int | None,
     shard: int,
     shards: int,
 ) -> None:
@@ -292,18 +375,24 @@ def s3_work(
 
     for module in imports:
         importlib.import_module(module)
-    selected = _selected(queue, queues, keep_results)
-    if shard >= shards:
-        raise click.UsageError("--shard must be smaller than --shards")
-    worker = S3Worker(
-        *selected, threads=threads, polling_interval=polling_interval, shard=shard, shards=shards
-    )
     recurring = ()
     if tasks:
         module, _, attr = tasks.partition(":")
         recurring = tuple(getattr(importlib.import_module(module), attr))
-        if {t.job.queue_name for t in recurring} - {q.name for q in selected}:
-            raise click.UsageError("recurring task refers to an unselected queue")
+    selected = _selected(queue, queues, keep_results, preserve_finished_jobs)
+    if shard >= shards:
+        raise click.UsageError("--shard must be smaller than --shards")
+    worker = S3Worker(
+        *selected,
+        global_priority=_global(queues),
+        index_interval=index_interval,
+        threads=threads,
+        polling_interval=polling_interval,
+        shard=shard,
+        shards=shards,
+    )
+    if {t.job.queue_name for t in recurring} - {q.name for q in selected}:
+        raise click.UsageError("recurring task refers to an unselected queue")
 
     def maintenance() -> None:
         nonlocal next_tick, next_sweep
@@ -375,11 +464,17 @@ def s3_retry(queue: S3Queue, ident: int) -> None:
 
 @s3.command("discard")
 @click.argument("ident", type=click.IntRange(min=1))
-@click.confirmation_option(prompt="Discard this failed job?")
+@click.option(
+    "--state",
+    type=click.Choice(["failed", "ready", "scheduled", "blocked", "finished"]),
+    default="failed",
+    show_default=True,
+)
+@click.confirmation_option(prompt="Discard this job if its state still matches?")
 @click.pass_obj
-def s3_discard(queue: S3Queue, ident: int) -> None:
-    if not queue.discard(ident):
-        raise click.ClickException("Job is not failed")
+def s3_discard(queue: S3Queue, ident: int, state: str) -> None:
+    if not queue.discard_job(ident, state=state):
+        raise click.ClickException("Job missing, claimed or in another state")
 
 
 @s3.command("pause")
