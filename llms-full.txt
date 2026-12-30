@@ -272,6 +272,27 @@ on your endpoint. Four independent pods with one such instance each can have
 
 ## Beta qualification
 
+Beta requires an eight-hour replica test on each provider, a successful
+multi-node failover exercise and sustained overload tests. Keep the alpha
+warning until all three checks pass. The 24-hour test is a separate requirement
+for general availability (GA).
+
+On 30 December 2026, both providers passed `test_live_s3_replica_cycles`
+in parallel on a single Mac using separate Docker containers and versioned
+buckets. The tested code corresponds to [PR #110 at e5d3d89](https://github.com/h11t-labs/firm/commit/e5d3d894f76681ecc9ef68f83a78e817cd72d8fe).
+The durations below exclude final reconciliation and cleanup.
+
+| Provider | Sustained load | Cycles | Audit events reconciled |
+| --- | ---: | ---: | ---: |
+| MinIO (7aac2a2c5b7c) | 8h 00m 09s | 1,689 | 81,072 |
+| RustFS 1.1.0 | 8h 00m 20s | 1,796 | 86,208 |
+
+Both runs verified cache counters, queue deliveries, channel ordering and
+audit history with four concurrent producers. The final scan matched every
+producer sequence. These runs did not exercise sustained overload.
+The separate [MinIO failover rerun](https://github.com/h11t-labs/firm/actions/runs/52647292881/job/162925764517)
+passed the seed, degraded and rejoined checks on the same revision.
+
 The PR matrix exercises competing writers, crash recovery after a committed
 audit page, expired queue claims, counter persistence and channel catch-up on
 MinIO and RustFS. The RustFS job also stops and restarts its disposable server
@@ -303,7 +324,21 @@ Require provider recovery and quorum checks too. Firm cannot isolate nodes
 behind your load balancer. This test does not exercise host or network failure.
 
 Weekly runs repeat concurrent producer cycles and overload bursts for five
-minutes each. To qualify a provider on a dedicated long-lived runner, set
+minutes each. For beta, run the live replica and pressure tests against each
+dedicated versioned test bucket with the settings below. Use the same bucket,
+endpoint and credential variables described in the GA instructions.
+
+```bash
+FIRM_TEST_S3_REQUIRED=1 FIRM_S3_SOAK_SECONDS=28800 FIRM_S3_OVERLOAD_SECONDS=1800 \
+  uv run --locked python -m pytest -sv tests/test_s3_live_recovery.py \
+  -k 'live_s3_replica_cycles or live_s3_pressure'
+```
+
+## General availability
+
+Before promoting beta to GA, repeat the provider checks on the release
+candidate with a continuous 24-hour run per provider. Keep the beta failover
+and overload requirements. On a dedicated long-lived runner, set
 `FIRM_TEST_S3_BUCKET`, `FIRM_TEST_S3_ENDPOINT` and SDK credentials as described
 in [testing](testing-and-contributing.md). Use a separate deployment and run
 for each provider. Replace `minio` with `rustfs` for the RustFS run.
@@ -329,8 +364,7 @@ The subscriber starts at the current tail. Queues drain between cycles, so run
 the separate backlog benchmarks too. The offline regression crosses both the
 128-item queue/channel boundary and the 256-event audit boundary.
 
-Keep the alpha warning until a full soak on both providers, a multi-node failover
-exercise and sustained overload tests pass. Require zero missing confirmed writes,
+At both stages, require zero missing confirmed writes,
 no duplicate audit events after prepared replay, no stale claim acknowledgements
 and recovery without restarting healthy clients. Queue handlers must remain idempotent.
 
